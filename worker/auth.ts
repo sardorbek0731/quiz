@@ -1,0 +1,38 @@
+export interface Env {
+  VITE_FIREBASE_API_KEY: string;
+  VITE_FIREBASE_PROJECT_ID: string;
+}
+
+export async function getAdmin(request: Request, env: Env) {
+  const header = request.headers.get("Authorization");
+  if (!header?.startsWith("Bearer ")) return null;
+  const token = header.slice(7);
+
+  // 1. Token haqiqiymi?
+  const lookup = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${env.VITE_FIREBASE_API_KEY}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ idToken: token }),
+    },
+  );
+  if (!lookup.ok) return null;
+
+  const { users } = (await lookup.json()) as { users?: { localId: string }[] };
+  const uid = users?.[0]?.localId;
+  if (!uid) return null;
+
+  // 2. Roli adminmi?
+  const profile = await fetch(
+    `https://firestore.googleapis.com/v1/projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${uid}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!profile.ok) return null;
+
+  const data = (await profile.json()) as {
+    fields?: { role?: { stringValue?: string } };
+  };
+
+  return data.fields?.role?.stringValue === "admin" ? { uid } : null;
+}
