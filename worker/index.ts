@@ -5,6 +5,7 @@ import { createTeacher, listTeachers } from "./users";
 import { registerStudent } from "./students";
 import { handleMembers } from "./members";
 import { handleStudentGroups } from "./studentGroups";
+import { createQuestion, listQuestions } from "./questions";
 
 export default {
   async fetch(request: Request, env: Env & ServiceEnv): Promise<Response> {
@@ -59,6 +60,16 @@ export default {
         return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
       }
       return handleStudentGroups(request, env, student.uid);
+    }
+
+    if (pathname === "/api/teacher/questions") {
+      const teacher = await getUser(request, env, "teacher");
+      if (!teacher) {
+        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+      }
+      if (request.method === "GET") return listQuestions(env, teacher.uid);
+      if (request.method === "POST")
+        return createQuestion(request, env, teacher.uid);
     }
 
     return Response.json({ error: "Topilmadi" }, { status: 404 });

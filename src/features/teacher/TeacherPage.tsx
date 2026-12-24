@@ -4,6 +4,7 @@ import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
 import { GroupMembers } from "./GroupMembers";
+import { QuestionBank } from "./QuestionBank";
 
 interface Group {
   id: string;
@@ -69,6 +70,8 @@ export function TeacherPage() {
           </li>
         ))}
       </ul>
+
+      <QuestionBank />
 
       <button onClick={() => signOut(auth)}>Chiqish</button>
     </div>
