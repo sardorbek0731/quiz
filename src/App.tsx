@@ -3,6 +3,7 @@ import { DashboardPage } from "./app/DashboardPage";
 import { ProtectedRoute } from "./app/ProtectedRoute";
 import { useAuth } from "./features/auth/authContext";
 import { LoginPage } from "./features/auth/LoginPage";
+import { AdminPage } from "./features/admin/AdminPage";
 
 function App() {
   const { user, loading } = useAuth();
@@ -16,7 +17,7 @@ function App() {
         element={user ? <Navigate to="/" replace /> : <LoginPage />}
       />
       <Route element={<ProtectedRoute role="admin" />}>
-        <Route path="/admin" element={<DashboardPage title="Admin paneli" />} />
+        <Route path="/admin" element={<AdminPage />} />
       </Route>
       <Route element={<ProtectedRoute role="teacher" />}>
         <Route
