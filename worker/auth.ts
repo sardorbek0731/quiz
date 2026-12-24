@@ -6,7 +6,7 @@ export interface Env {
 export async function getUser(
   request: Request,
   env: Env,
-  role: "admin" | "teacher",
+  role: "admin" | "teacher" | "student",
 ) {
   const header = request.headers.get("Authorization");
   if (!header?.startsWith("Bearer ")) return null;

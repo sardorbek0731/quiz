@@ -4,6 +4,7 @@ import { getAccessToken, type ServiceEnv } from "./google";
 import { createTeacher, listTeachers } from "./users";
 import { registerStudent } from "./students";
 import { handleMembers } from "./members";
+import { handleStudentGroups } from "./studentGroups";
 
 export default {
   async fetch(request: Request, env: Env & ServiceEnv): Promise<Response> {
@@ -50,6 +51,14 @@ export default {
         return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
       }
       return handleMembers(request, env, teacher.uid);
+    }
+
+    if (pathname === "/api/student/groups") {
+      const student = await getUser(request, env, "student");
+      if (!student) {
+        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+      }
+      return handleStudentGroups(request, env, student.uid);
     }
 
     return Response.json({ error: "Topilmadi" }, { status: 404 });

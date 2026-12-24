@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes } from "react-router";
-import { DashboardPage } from "./app/DashboardPage";
+import { StudentPage } from "./features/student/StudentPage";
 import { ProtectedRoute } from "./app/ProtectedRoute";
 import { useAuth } from "./features/auth/authContext";
 import { LoginPage } from "./features/auth/LoginPage";
@@ -29,10 +29,7 @@ function App() {
         <Route path="/teacher" element={<TeacherPage />} />
       </Route>
       <Route element={<ProtectedRoute role="student" />}>
-        <Route
-          path="/student"
-          element={<DashboardPage title="O'quvchi paneli" />}
-        />
+        <Route path="/student" element={<StudentPage />} />
       </Route>
       <Route path="*" element={<ProtectedRoute />} />
     </Routes>
