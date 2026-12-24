@@ -1,7 +1,8 @@
 import { getAdmin, type Env } from "./auth";
+import { getAccessToken, type ServiceEnv } from "./google";
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env & ServiceEnv): Promise<Response> {
     const { pathname } = new URL(request.url);
 
     if (pathname === "/api/health") {
@@ -13,7 +14,8 @@ export default {
       if (!admin) {
         return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
       }
-      return Response.json(admin);
+      await getAccessToken(env);
+      return Response.json({ ...admin, service: true });
     }
 
     return Response.json({ error: "Topilmadi" }, { status: 404 });
