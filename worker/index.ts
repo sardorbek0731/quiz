@@ -3,6 +3,7 @@ import { createGroup, listGroups } from "./groups";
 import { getAccessToken, type ServiceEnv } from "./google";
 import { createTeacher, listTeachers } from "./users";
 import { registerStudent } from "./students";
+import { handleMembers } from "./members";
 
 export default {
   async fetch(request: Request, env: Env & ServiceEnv): Promise<Response> {
@@ -41,6 +42,14 @@ export default {
 
     if (pathname === "/api/register" && request.method === "POST") {
       return registerStudent(request, env);
+    }
+
+    if (pathname === "/api/teacher/members") {
+      const teacher = await getUser(request, env, "teacher");
+      if (!teacher) {
+        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+      }
+      return handleMembers(request, env, teacher.uid);
     }
 
     return Response.json({ error: "Topilmadi" }, { status: 404 });

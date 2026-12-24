@@ -3,6 +3,7 @@ import { signOut } from "firebase/auth";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
+import { GroupMembers } from "./GroupMembers";
 
 interface Group {
   id: string;
@@ -64,6 +65,7 @@ export function TeacherPage() {
         {groups?.map((group) => (
           <li key={group.id}>
             {group.name}, kod: <strong>{group.code}</strong>
+            <GroupMembers groupId={group.id} />
           </li>
         ))}
       </ul>
