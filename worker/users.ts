@@ -68,3 +68,50 @@ export async function createTeacher(request: Request, env: Env & ServiceEnv) {
 
   return Response.json({ uid: localId }, { status: 201 });
 }
+
+export async function listTeachers(env: Env & ServiceEnv) {
+  const token = await getAccessToken(env);
+
+  const response = await fetch(
+    `https://firestore.googleapis.com/v1/projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents:runQuery`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "users" }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "role" },
+              op: "EQUAL",
+              value: { stringValue: "teacher" },
+            },
+          },
+        },
+      }),
+    },
+  );
+  if (!response.ok) {
+    return Response.json({ error: "Ro'yxat olinmadi" }, { status: 500 });
+  }
+
+  const rows = (await response.json()) as {
+    document?: { name: string; fields: { name?: { stringValue?: string } } };
+  }[];
+
+  const teachers = rows.flatMap(({ document }) =>
+    document
+      ? [
+          {
+            uid: document.name.split("/").pop()!,
+            name: document.fields.name?.stringValue ?? "",
+          },
+        ]
+      : [],
+  );
+
+  return Response.json(teachers);
+}

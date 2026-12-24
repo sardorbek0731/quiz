@@ -1,4 +1,5 @@
-import { useActionState } from "react";
+import { useActionState, useState } from "react"; // eski react importi o'rniga
+import { TeacherList } from "./TeacherList";
 import { signOut } from "firebase/auth";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
@@ -20,7 +21,15 @@ async function createTeacher(_message: string, formData: FormData) {
 }
 
 export function AdminPage() {
-  const [message, formAction, pending] = useActionState(createTeacher, "");
+  const [version, setVersion] = useState(0);
+  const [message, formAction, pending] = useActionState(
+    async (previous: string, formData: FormData) => {
+      const result = await createTeacher(previous, formData);
+      setVersion((v) => v + 1);
+      return result;
+    },
+    "",
+  );
 
   return (
     <div>
@@ -44,6 +53,7 @@ export function AdminPage() {
       </form>
 
       {message && <p>{message}</p>}
+      <TeacherList key={version} />
       <button onClick={() => signOut(auth)}>Chiqish</button>
     </div>
   );
