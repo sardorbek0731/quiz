@@ -1,4 +1,5 @@
-import { getAdmin, type Env } from "./auth";
+import { getAdmin, getUser, type Env } from "./auth";
+import { createGroup, listGroups } from "./groups";
 import { getAccessToken, type ServiceEnv } from "./google";
 import { createTeacher, listTeachers } from "./users";
 
@@ -25,6 +26,16 @@ export default {
       }
       if (request.method === "GET") return listTeachers(env);
       if (request.method === "POST") return createTeacher(request, env);
+    }
+
+    if (pathname === "/api/teacher/groups") {
+      const teacher = await getUser(request, env, "teacher");
+      if (!teacher) {
+        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+      }
+      if (request.method === "GET") return listGroups(env, teacher.uid);
+      if (request.method === "POST")
+        return createGroup(request, env, teacher.uid);
     }
 
     return Response.json({ error: "Topilmadi" }, { status: 404 });

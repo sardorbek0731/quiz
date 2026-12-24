@@ -4,6 +4,7 @@ import { ProtectedRoute } from "./app/ProtectedRoute";
 import { useAuth } from "./features/auth/authContext";
 import { LoginPage } from "./features/auth/LoginPage";
 import { AdminPage } from "./features/admin/AdminPage";
+import { TeacherPage } from "./features/teacher/TeacherPage";
 
 function App() {
   const { user, loading } = useAuth();
@@ -20,10 +21,7 @@ function App() {
         <Route path="/admin" element={<AdminPage />} />
       </Route>
       <Route element={<ProtectedRoute role="teacher" />}>
-        <Route
-          path="/teacher"
-          element={<DashboardPage title="O'qituvchi paneli" />}
-        />
+        <Route path="/teacher" element={<TeacherPage />} />
       </Route>
       <Route element={<ProtectedRoute role="student" />}>
         <Route

@@ -3,7 +3,11 @@ export interface Env {
   VITE_FIREBASE_PROJECT_ID: string;
 }
 
-export async function getAdmin(request: Request, env: Env) {
+export async function getUser(
+  request: Request,
+  env: Env,
+  role: "admin" | "teacher",
+) {
   const header = request.headers.get("Authorization");
   if (!header?.startsWith("Bearer ")) return null;
   const token = header.slice(7);
@@ -23,7 +27,7 @@ export async function getAdmin(request: Request, env: Env) {
   const uid = users?.[0]?.localId;
   if (!uid) return null;
 
-  // 2. Roli adminmi?
+  // 2. Roli mos keladimi?
   const profile = await fetch(
     `https://firestore.googleapis.com/v1/projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${uid}`,
     { headers: { Authorization: `Bearer ${token}` } },
@@ -34,5 +38,8 @@ export async function getAdmin(request: Request, env: Env) {
     fields?: { role?: { stringValue?: string } };
   };
 
-  return data.fields?.role?.stringValue === "admin" ? { uid } : null;
+  return data.fields?.role?.stringValue === role ? { uid } : null;
 }
+
+export const getAdmin = (request: Request, env: Env) =>
+  getUser(request, env, "admin");
