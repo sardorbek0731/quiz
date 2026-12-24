@@ -2,6 +2,7 @@ import { getAdmin, getUser, type Env } from "./auth";
 import { createGroup, listGroups } from "./groups";
 import { getAccessToken, type ServiceEnv } from "./google";
 import { createTeacher, listTeachers } from "./users";
+import { registerStudent } from "./students";
 
 export default {
   async fetch(request: Request, env: Env & ServiceEnv): Promise<Response> {
@@ -36,6 +37,10 @@ export default {
       if (request.method === "GET") return listGroups(env, teacher.uid);
       if (request.method === "POST")
         return createGroup(request, env, teacher.uid);
+    }
+
+    if (pathname === "/api/register" && request.method === "POST") {
+      return registerStudent(request, env);
     }
 
     return Response.json({ error: "Topilmadi" }, { status: 404 });

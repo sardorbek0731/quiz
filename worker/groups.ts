@@ -3,7 +3,11 @@ import type { Env } from "./auth";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-async function firestore(env: Env & ServiceEnv, action: string, body: unknown) {
+export async function firestore(
+  env: Env & ServiceEnv,
+  action: string,
+  body: unknown,
+) {
   const token = await getAccessToken(env);
   return fetch(
     `https://firestore.googleapis.com/v1/projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents:${action}`,
