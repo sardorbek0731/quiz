@@ -13,9 +13,21 @@ import { handleResults } from "./results";
 import { recordLeave } from "./flags";
 import { handleUsers } from "./adminUsers";
 
+type Limits = {
+  JOIN_LIMIT: {
+    limit(options: { key: string }): Promise<{ success: boolean }>;
+  };
+};
+
+const tooMany = () =>
+  Response.json(
+    { error: "Urinishlar juda ko'p, 1 daqiqadan keyin qayta urinib ko'ring" },
+    { status: 429 },
+  );
+
 async function route(
   request: Request,
-  env: Env & ServiceEnv,
+  env: Env & ServiceEnv & Limits,
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
 
@@ -51,6 +63,9 @@ async function route(
   }
 
   if (pathname === "/api/register" && request.method === "POST") {
+    const ip = request.headers.get("CF-Connecting-IP") ?? "local";
+    const { success } = await env.JOIN_LIMIT.limit({ key: `register:${ip}` });
+    if (!success) return tooMany();
     return registerStudent(request, env);
   }
 
@@ -66,6 +81,12 @@ async function route(
     const student = await getUser(request, env, "student");
     if (!student) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    if (request.method === "POST") {
+      const { success } = await env.JOIN_LIMIT.limit({
+        key: `join:${student.uid}`,
+      });
+      if (!success) return tooMany();
     }
     return handleStudentGroups(request, env, student.uid);
   }
@@ -166,7 +187,10 @@ async function route(
 }
 
 export default {
-  async fetch(request: Request, env: Env & ServiceEnv): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env & ServiceEnv & Limits,
+  ): Promise<Response> {
     try {
       return await route(request, env);
     } catch (error) {
