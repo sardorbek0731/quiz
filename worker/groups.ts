@@ -3,23 +3,29 @@ import type { Env } from "./auth";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
+const newCode = () =>
+  Array.from(
+    crypto.getRandomValues(new Uint8Array(6)),
+    (b) => ALPHABET[b % 32],
+  ).join("");
+
+const rootOf = (env: Env) =>
+  `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+
 export async function firestore(
   env: Env & ServiceEnv,
   action: string,
   body: unknown,
 ) {
   const token = await getAccessToken(env);
-  return fetch(
-    `https://firestore.googleapis.com/v1/projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents:${action}`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
+  return fetch(`https://firestore.googleapis.com/v1/${rootOf(env)}:${action}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
     },
-  );
+    body: JSON.stringify(body),
+  });
 }
 
 export async function createGroup(
@@ -39,11 +45,8 @@ export async function createGroup(
   }
 
   const id = crypto.randomUUID();
-  const code = Array.from(
-    crypto.getRandomValues(new Uint8Array(6)),
-    (b) => ALPHABET[b % 32],
-  ).join("");
-  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const code = newCode();
+  const root = rootOf(env);
 
   // Guruh va kod birga yoziladi; kod band bo'lsa, ikkalasi ham yozilmaydi
   const response = await firestore(env, "commit", {
@@ -76,7 +79,7 @@ export async function createGroup(
     );
   }
 
-  return Response.json({ id, name, code }, { status: 201 });
+  return Response.json({ id, name, code, joinOpen: true }, { status: 201 });
 }
 
 export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
@@ -99,7 +102,11 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
   const rows = (await response.json()) as {
     document?: {
       name: string;
-      fields: { name: { stringValue: string }; code: { stringValue: string } };
+      fields: {
+        name: { stringValue: string };
+        code: { stringValue: string };
+        joinOpen: { booleanValue: boolean };
+      };
     };
   }[];
 
@@ -111,9 +118,84 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
               id: document.name.split("/").pop()!,
               name: document.fields.name.stringValue,
               code: document.fields.code.stringValue,
+              joinOpen: document.fields.joinOpen.booleanValue,
             },
           ]
         : [],
     ),
   );
+}
+
+export async function updateGroup(
+  request: Request,
+  env: Env & ServiceEnv,
+  teacherId: string,
+) {
+  const notFound = () =>
+    Response.json({ error: "Guruh topilmadi" }, { status: 404 });
+  const id = new URL(request.url).searchParams.get("id") ?? "";
+  if (!/^[0-9a-f-]{36}$/.test(id)) return notFound();
+
+  const root = rootOf(env);
+  const found = await firestore(env, "batchGet", {
+    documents: [`${root}/groups/${id}`],
+  });
+  if (!found.ok) throw new Error("Firestore o'qilmadi");
+  const [row] = (await found.json()) as {
+    found?: {
+      name: string;
+      updateTime: string;
+      fields: Record<string, { stringValue: string; booleanValue: boolean }>;
+    };
+  }[];
+  const group = row.found;
+  if (group?.fields.teacherId.stringValue !== teacherId) return notFound();
+
+  const body = (await request.json().catch(() => null)) as {
+    joinOpen?: unknown;
+    newCode?: unknown;
+  } | null;
+
+  const oldCode = group.fields.code.stringValue;
+  const code = body?.newCode === true ? newCode() : oldCode;
+  const joinOpen =
+    typeof body?.joinOpen === "boolean"
+      ? body.joinOpen
+      : group.fields.joinOpen.booleanValue;
+
+  const writes: unknown[] = [
+    {
+      update: {
+        name: group.name,
+        fields: {
+          code: { stringValue: code },
+          joinOpen: { booleanValue: joinOpen },
+        },
+      },
+      updateMask: { fieldPaths: ["code", "joinOpen"] },
+      currentDocument: { updateTime: group.updateTime },
+    },
+  ];
+  // Eski kod o'chadi, yangisi yoziladi
+  if (code !== oldCode) {
+    writes.push(
+      { delete: `${root}/codes/${oldCode}` },
+      {
+        update: {
+          name: `${root}/codes/${code}`,
+          fields: { groupId: { stringValue: id } },
+        },
+        currentDocument: { exists: false },
+      },
+    );
+  }
+
+  const saved = await firestore(env, "commit", { writes });
+  if (!saved.ok) {
+    return Response.json(
+      { error: "Saqlanmadi, qayta urinib ko'ring" },
+      { status: 500 },
+    );
+  }
+  return Response.json({ code, joinOpen });
 }

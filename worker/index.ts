@@ -1,5 +1,5 @@
 import { getAdmin, getUser, type Env } from "./auth";
-import { createGroup, listGroups } from "./groups";
+import { createGroup, listGroups, updateGroup } from "./groups";
 import { getAccessToken, type ServiceEnv } from "./google";
 import { createTeacher, listTeachers } from "./users";
 import { registerStudent } from "./students";
@@ -144,6 +144,14 @@ async function route(
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
     return recordLeave(request, env, student.uid);
+  }
+
+  if (pathname === "/api/teacher/group" && request.method === "PATCH") {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    return updateGroup(request, env, teacher.uid);
   }
 
   return Response.json({ error: "Topilmadi" }, { status: 404 });
