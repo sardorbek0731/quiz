@@ -14,6 +14,7 @@ import { recordLeave } from "./flags";
 import { handleUsers } from "./adminUsers";
 import { handleKey } from "./answerKey";
 import { addTime } from "./extraTime";
+import { controlTest } from "./testControl";
 
 type Limits = {
   JOIN_LIMIT: {
@@ -121,6 +122,8 @@ async function route(
     if (!teacher) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
+    if (request.method === "PATCH")
+      return controlTest(request, env, teacher.uid);
     return handleTest(request, env, teacher.uid);
   }
 

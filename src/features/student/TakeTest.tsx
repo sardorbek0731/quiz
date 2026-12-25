@@ -35,6 +35,7 @@ export function TakeTest({
   const [saving, setSaving] = useState(0);
   const [failed, setFailed] = useState<string[]>([]);
   const [finishError, setFinishError] = useState("");
+  const [cancelled, setCancelled] = useState(false);
   const [moved, setMoved] = useState(false);
   const queue = useRef(Promise.resolve());
 
@@ -46,6 +47,7 @@ export function TakeTest({
         { method: "PATCH" },
       );
       if (response.status === 409) setMoved(true);
+      if (response.status === 404) return setCancelled(true);
       if (!response.ok) throw new Error();
       onFinish(await response.json());
     } catch {
@@ -64,6 +66,7 @@ export function TakeTest({
       },
     );
     if (response.status === 409) return setMoved(true);
+    if (response.status === 404) return setCancelled(true);
     if (!response.ok) throw new Error();
     const data = await response.json();
     if ("finished" in data) return onFinish(data);
@@ -121,6 +124,7 @@ export function TakeTest({
           },
         );
         if (response.status === 409) setMoved(true);
+        if (response.status === 404) return setCancelled(true);
         if (!response.ok) throw new Error();
         setFailed((ids) => ids.filter((id) => id !== questionId));
       } catch {
@@ -133,6 +137,15 @@ export function TakeTest({
   function choose(questionId: string, optionIds: string[]) {
     setAnswers((current) => ({ ...current, [questionId]: optionIds }));
     save(questionId, optionIds);
+  }
+
+  if (cancelled) {
+    return (
+      <div>
+        <p>Bu test o'qituvchi tomonidan to'xtatilgan.</p>
+        <button onClick={onExit}>Orqaga</button>
+      </div>
+    );
   }
 
   if (moved) {

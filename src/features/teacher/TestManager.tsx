@@ -1,6 +1,7 @@
 import { useEffect, useState, type SubmitEvent } from "react";
 import { api } from "../../shared/api";
 import { TestResults } from "./TestResults";
+import { TestControls } from "./TestControls";
 
 interface Group {
   id: string;
@@ -77,7 +78,12 @@ export function TestManager() {
           <li key={test.id}>
             {test.title}, {test.duration} daqiqa,{" "}
             {new Date(test.opensAt).toLocaleString()} (
-            {test.status === "draft" ? "qoralama" : "e'lon qilingan"})
+            {test.status === "draft"
+              ? "qoralama"
+              : test.status === "cancelled"
+                ? "bekor qilingan"
+                : "e'lon qilingan"}
+            )
             {test.status === "draft" && (
               <>
                 {" "}
@@ -89,7 +95,7 @@ export function TestManager() {
                 </button>
               </>
             )}
-            {test.status === "published" && (
+            {test.status !== "draft" && (
               <>
                 {" "}
                 <button
@@ -101,6 +107,12 @@ export function TestManager() {
                 </button>
                 {shownId === test.id && <TestResults testId={test.id} />}
               </>
+            )}
+            {test.status === "published" && (
+              <TestControls
+                testId={test.id}
+                onDone={() => setVersion((v) => v + 1)}
+              />
             )}
           </li>
         ))}

@@ -59,13 +59,15 @@ export async function handleResults(
   const test = testDoc?.fields;
   if (
     test?.teacherId.stringValue !== teacherId ||
-    test.status.stringValue !== "published"
+    test.status.stringValue === "draft"
   ) {
     return fail("Test topilmadi", 404);
   }
 
   // Qayta ishlashga ruxsat
   if (request.method === "POST" && studentId !== null) {
+    if (test.status.stringValue === "cancelled")
+      return fail("Test bekor qilingan");
     if (!/^[A-Za-z0-9]{1,128}$/.test(studentId))
       return fail("O'quvchi topilmadi", 404);
     const member = await read(

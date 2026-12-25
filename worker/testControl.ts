@@ -1,0 +1,81 @@
+import type { ServiceEnv } from "./google";
+import { firestore } from "./groups";
+import type { Env } from "./auth";
+
+const fail = (error: string, status = 400) =>
+  Response.json({ error }, { status });
+
+export async function controlTest(
+  request: Request,
+  env: Env & ServiceEnv,
+  teacherId: string,
+) {
+  const id = new URL(request.url).searchParams.get("id") ?? "";
+  if (!/^[0-9a-f-]{36}$/.test(id)) return fail("Test topilmadi", 404);
+
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const found = await firestore(env, "batchGet", {
+    documents: [`${root}/tests/${id}`],
+  });
+  if (!found.ok) throw new Error("Firestore o'qilmadi");
+  const [row] = (await found.json()) as {
+    found?: {
+      name: string;
+      updateTime: string;
+      fields: Record<string, { stringValue?: string; timestampValue?: string }>;
+    };
+  }[];
+  const test = row.found;
+  if (test?.fields.teacherId.stringValue !== teacherId)
+    return fail("Test topilmadi", 404);
+  if (test.fields.status.stringValue !== "published")
+    return fail("Test faol emas");
+
+  const body = (await request.json().catch(() => null)) as {
+    action?: unknown;
+    closesAt?: unknown;
+  } | null;
+  const action = body?.action;
+  const fields: Record<string, unknown> = {};
+
+  if (action === "close") {
+    if (Date.parse(test.fields.closesAt.timestampValue!) <= Date.now()) {
+      return fail("Test allaqachon yopilgan");
+    }
+    fields.closesAt = { timestampValue: new Date().toISOString() };
+  } else if (action === "extend") {
+    const closesAt = new Date(String(body?.closesAt ?? ""));
+    const opensAt = Date.parse(test.fields.opensAt.timestampValue!);
+    if (!(closesAt.getTime() > Math.max(Date.now(), opensAt))) {
+      return fail("Yangi vaqt hozirgi va ochilish vaqtidan keyin bo'lsin");
+    }
+    fields.closesAt = { timestampValue: closesAt.toISOString() };
+  } else if (action === "cancel") {
+    fields.status = { stringValue: "cancelled" };
+  } else {
+    return fail("So'rov noto'g'ri");
+  }
+
+  const saved = await firestore(env, "commit", {
+    writes: [
+      {
+        update: { name: test.name, fields },
+        updateMask: { fieldPaths: Object.keys(fields) },
+        currentDocument: { updateTime: test.updateTime },
+      },
+      {
+        update: {
+          name: `${root}/auditLog/${crypto.randomUUID()}`,
+          fields: {
+            action: { stringValue: `test:${action}` },
+            teacherId: { stringValue: teacherId },
+            testId: { stringValue: id },
+            at: { timestampValue: new Date().toISOString() },
+          },
+        },
+      },
+    ],
+  });
+  if (!saved.ok) return fail("Saqlanmadi, sahifani yangilang", 500);
+  return Response.json({ ok: true });
+}
