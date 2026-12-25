@@ -162,7 +162,39 @@ export async function handleResults(
 
   let checked = 0;
   const students = [];
-  for (const member of members.filter((m) => m.status === "approved")) {
+  const approved = members.filter((m) => m.status === "approved");
+
+  // Guruhdan chiqarilgan, lekin testni ishlagan o'quvchilar
+  const removedIds = [
+    ...new Set([...current, ...history].map((f) => f.studentId.stringValue!)),
+  ].filter((uid) => !approved.some((m) => m.uid === uid));
+
+  const removed: typeof approved = [];
+  if (removedIds.length) {
+    const users = await firestore(env, "batchGet", {
+      documents: removedIds.map(
+        (uid) =>
+          `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${uid}`,
+      ),
+    });
+    if (!users.ok) throw new Error("Firestore o'qilmadi");
+    const rows = (await users.json()) as { found?: Doc & { name: string } }[];
+    removed.push(
+      ...rows.flatMap(({ found }) =>
+        found
+          ? [
+              {
+                uid: found.name.split("/").pop()!,
+                name: found.fields.name.stringValue!,
+                status: "removed",
+              },
+            ]
+          : [],
+      ),
+    );
+  }
+
+  for (const member of [...approved, ...removed]) {
     const mine = (list: Fields[]) =>
       list.filter((f) => f.studentId.stringValue === member.uid);
     const attempt = mine(current)[0];
@@ -213,6 +245,7 @@ export async function handleResults(
       previous,
       retake,
       leaves,
+      removed: member.status === "removed",
     });
   }
 

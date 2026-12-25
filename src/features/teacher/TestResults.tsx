@@ -13,6 +13,7 @@ interface Results {
     previous: string[];
     retake: boolean;
     leaves: number;
+    removed: boolean;
   }[];
 }
 
@@ -98,21 +99,26 @@ export function TestResults({ testId }: { testId: string }) {
       <ul>
         {data?.students.map((s) => (
           <li key={s.uid}>
-            {s.name}:{" "}
+            {s.name}
+            {s.removed && " (guruhdan chiqarilgan)"}:{" "}
             {s.state === "submitted"
               ? `${s.score} / ${s.total}`
               : labels[s.state]}
             {s.previous.length > 0 && ` (oldingi: ${s.previous.join(", ")})`}
             {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
-            {s.retake
-              ? "Qayta ishlashga ruxsat berilgan"
-              : (s.state === "submitted" || s.state === "notStarted") && (
-                  <button onClick={() => allow(s.uid)}>
-                    Qayta ishlashga ruxsat
-                  </button>
+            {!s.removed && (
+              <>
+                {s.retake
+                  ? "Qayta ishlashga ruxsat berilgan"
+                  : (s.state === "submitted" || s.state === "notStarted") && (
+                      <button onClick={() => allow(s.uid)}>
+                        Qayta ishlashga ruxsat
+                      </button>
+                    )}
+                {(s.state === "active" || s.state === "expired") && (
+                  <button onClick={() => addTime(s.uid)}>+10 daqiqa</button>
                 )}
-            {(s.state === "active" || s.state === "expired") && (
-              <button onClick={() => addTime(s.uid)}>+10 daqiqa</button>
+              </>
             )}
           </li>
         ))}
