@@ -23,9 +23,11 @@ export async function getUser(
   );
   if (!lookup.ok) return null;
 
-  const { users } = (await lookup.json()) as { users?: { localId: string }[] };
+  const { users } = (await lookup.json()) as {
+    users?: { localId: string; disabled?: boolean }[];
+  };
   const uid = users?.[0]?.localId;
-  if (!uid) return null;
+  if (!uid || users?.[0]?.disabled) return null;
 
   // 2. Roli mos keladimi?
   const profile = await fetch(

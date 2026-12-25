@@ -11,6 +11,7 @@ import { listStudentTests } from "./studentTests";
 import { saveAnswer, startAttempt, finishAttempt } from "./attempts";
 import { handleResults } from "./results";
 import { recordLeave } from "./flags";
+import { handleUsers } from "./adminUsers";
 
 async function route(
   request: Request,
@@ -152,6 +153,13 @@ async function route(
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
     return updateGroup(request, env, teacher.uid);
+  }
+
+  if (pathname === "/api/admin/users") {
+    if (!(await getAdmin(request, env))) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    return handleUsers(request, env);
   }
 
   return Response.json({ error: "Topilmadi" }, { status: 404 });

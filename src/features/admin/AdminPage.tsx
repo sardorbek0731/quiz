@@ -1,5 +1,5 @@
 import { useActionState, useState } from "react"; // eski react importi o'rniga
-import { TeacherList } from "./TeacherList";
+import { UserList } from "./UserList";
 import { signOut } from "firebase/auth";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
@@ -53,7 +53,7 @@ export function AdminPage() {
       </form>
 
       {message && <p>{message}</p>}
-      <TeacherList key={version} />
+      <UserList key={version} />
       <button onClick={() => signOut(auth)}>Chiqish</button>
     </div>
   );
