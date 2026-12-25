@@ -3,6 +3,7 @@ import { signOut } from "firebase/auth";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
+import { StudentTests } from "./StudentTests";
 
 interface Group {
   id: string;
@@ -73,6 +74,8 @@ export function StudentPage() {
           </li>
         ))}
       </ul>
+
+      <StudentTests />
 
       <button onClick={() => signOut(auth)}>Chiqish</button>
     </div>
