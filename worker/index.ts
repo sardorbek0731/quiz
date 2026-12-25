@@ -9,6 +9,7 @@ import { createQuestion, deleteQuestion, listQuestions } from "./questions";
 import { createTest, handleTest, listTests } from "./tests";
 import { listStudentTests } from "./studentTests";
 import { saveAnswer, startAttempt, finishAttempt } from "./attempts";
+import { handleResults } from "./results";
 
 async function route(
   request: Request,
@@ -124,6 +125,16 @@ async function route(
     if (request.method === "PUT") return saveAnswer(request, env, student.uid);
     if (request.method === "PATCH")
       return finishAttempt(request, env, student.uid);
+  }
+
+  if (pathname === "/api/teacher/results") {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    if (request.method === "GET" || request.method === "POST") {
+      return handleResults(request, env, teacher.uid);
+    }
   }
 
   return Response.json({ error: "Topilmadi" }, { status: 404 });

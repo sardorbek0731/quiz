@@ -1,5 +1,6 @@
 import { useEffect, useState, type SubmitEvent } from "react";
 import { api } from "../../shared/api";
+import { TestResults } from "./TestResults";
 
 interface Group {
   id: string;
@@ -37,6 +38,7 @@ export function TestManager() {
   }, [version]);
 
   const [busy, setBusy] = useState(false);
+  const [shownId, setShownId] = useState<string | null>(null);
 
   async function act(id: string, method: "POST" | "DELETE") {
     const question =
@@ -85,6 +87,19 @@ export function TestManager() {
                 <button disabled={busy} onClick={() => act(test.id, "DELETE")}>
                   O'chirish
                 </button>
+              </>
+            )}
+            {test.status === "published" && (
+              <>
+                {" "}
+                <button
+                  onClick={() =>
+                    setShownId(shownId === test.id ? null : test.id)
+                  }
+                >
+                  Natijalar
+                </button>
+                {shownId === test.id && <TestResults testId={test.id} />}
               </>
             )}
           </li>

@@ -1,0 +1,70 @@
+import { useEffect, useState } from "react";
+import { api } from "../../shared/api";
+
+interface Results {
+  canPublish: boolean;
+  students: {
+    uid: string;
+    name: string;
+    state: "notStarted" | "active" | "expired" | "checked" | "submitted";
+    score: number | null;
+    total: number | null;
+  }[];
+}
+
+const labels = {
+  notStarted: "Boshlamagan",
+  active: "Ishlayapti",
+  expired: "Vaqti tugagan, tekshirilmagan",
+  checked: "Tekshirildi, ballni ko'rish uchun yangilang",
+  submitted: "Yakunlagan",
+};
+
+export function TestResults({ testId }: { testId: string }) {
+  const [data, setData] = useState<Results | null>(null);
+  const [version, setVersion] = useState(0);
+  const [error, setError] = useState("");
+  const url = `/api/teacher/results?testId=${testId}`;
+
+  useEffect(() => {
+    api(url)
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        setData(await response.json());
+        setError("");
+      })
+      .catch(() => setError("Natijalarni yuklab bo'lmadi"));
+  }, [url, version]);
+
+  async function publish() {
+    if (!confirm("Natijalar o'quvchilarga ko'rsatilsinmi?")) return;
+    try {
+      const response = await api(url, { method: "POST" });
+      if (!response.ok) throw new Error();
+      setVersion((v) => v + 1);
+    } catch {
+      setError("E'lon qilib bo'lmadi");
+    }
+  }
+
+  return (
+    <div>
+      <button onClick={() => setVersion((v) => v + 1)}>Yangilash</button>
+      {data?.canPublish && (
+        <button onClick={publish}>Natijalarni e'lon qilish</button>
+      )}
+      {error && <p>{error}</p>}
+      {!data && !error && <p>Yuklanmoqda...</p>}
+      <ul>
+        {data?.students.map((s) => (
+          <li key={s.uid}>
+            {s.name}:{" "}
+            {s.state === "submitted"
+              ? `${s.score} / ${s.total}`
+              : labels[s.state]}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

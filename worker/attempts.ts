@@ -284,6 +284,7 @@ export async function finishAttempt(
 
   const results = test.results.stringValue;
   const visible =
+    test.resultsPublished?.booleanValue === true ||
     results === "instant" ||
     (results === "afterClose" &&
       Date.now() >= Date.parse(test.closesAt.timestampValue!));
