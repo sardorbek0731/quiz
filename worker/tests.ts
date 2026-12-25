@@ -132,3 +132,108 @@ export async function listTests(env: Env & ServiceEnv, teacherId: string) {
     ),
   );
 }
+
+type Value = {
+  stringValue?: string;
+  timestampValue?: string;
+  arrayValue?: { values?: Value[] };
+  mapValue?: { fields: Record<string, Value> };
+};
+type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
+
+export async function handleTest(
+  request: Request,
+  env: Env & ServiceEnv,
+  teacherId: string,
+) {
+  const id = new URL(request.url).searchParams.get("id") ?? "";
+  if (!/^[0-9a-f-]{36}$/.test(id)) return fail("Test topilmadi", 404);
+
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+
+  async function read(paths: string[]) {
+    const response = await firestore(env, "batchGet", {
+      documents: paths.map((path) => `${root}/${path}`),
+    });
+    if (!response.ok) throw new Error("Firestore o'qilmadi");
+    const rows = (await response.json()) as { found?: Doc }[];
+    return new Map(
+      rows.flatMap(({ found }) =>
+        found ? [[found.name, found] as const] : [],
+      ),
+    );
+  }
+
+  const test = (await read([`tests/${id}`])).get(`${root}/tests/${id}`);
+  if (!test || test.fields.teacherId.stringValue !== teacherId) {
+    return fail("Test topilmadi", 404);
+  }
+  if (test.fields.status.stringValue !== "draft") {
+    return fail("Test allaqachon e'lon qilingan");
+  }
+  // Shu orada test o'zgargan bo'lsa, amal bajarilmaydi
+  const unchanged = { updateTime: test.updateTime };
+
+  if (request.method === "DELETE") {
+    const deleted = await firestore(env, "commit", {
+      writes: [{ delete: test.name, currentDocument: unchanged }],
+    });
+    if (!deleted.ok) return fail("Test o'chirilmadi", 500);
+    return Response.json({ ok: true });
+  }
+
+  if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
+
+  if (Date.parse(test.fields.closesAt.timestampValue!) <= Date.now()) {
+    return fail("Yopilish vaqti o'tib ketgan, testni qaytadan yarating");
+  }
+
+  const ids = test.fields.questionIds.arrayValue!.values!.map(
+    (v) => v.stringValue!,
+  );
+  const docs = await read(
+    ids.flatMap((q) => [`questions/${q}`, `answerKeys/${q}`]),
+  );
+
+  const questions: Value[] = [];
+  const answers: Record<string, Value> = {};
+  for (const q of ids) {
+    const question = docs.get(`${root}/questions/${q}`);
+    const key = docs.get(`${root}/answerKeys/${q}`);
+    if (!question || !key) {
+      return fail(
+        "Testdagi savollardan biri bankdan o'chirilgan, testni qaytadan yarating",
+      );
+    }
+    const { topic, text: body, type, options } = question.fields;
+    questions.push({
+      mapValue: { fields: { id: text(q), topic, text: body, type, options } },
+    });
+    answers[q] = key.fields.correct;
+  }
+
+  const saved = await firestore(env, "commit", {
+    writes: [
+      {
+        update: {
+          name: `${root}/testContent/${id}`,
+          fields: { questions: { arrayValue: { values: questions } } },
+        },
+      },
+      {
+        update: {
+          name: `${root}/testKeys/${id}`,
+          fields: { answers: { mapValue: { fields: answers } } },
+        },
+      },
+      {
+        update: { name: test.name, fields: { status: text("published") } },
+        updateMask: { fieldPaths: ["status"] },
+        currentDocument: unchanged,
+      },
+    ],
+  });
+  if (!saved.ok) return fail("E'lon qilinmadi, sahifani yangilang", 500);
+
+  return Response.json({ ok: true });
+}

@@ -36,6 +36,25 @@ export function TestManager() {
       .catch(() => setError("Testlarni yuklab bo'lmadi"));
   }, [version]);
 
+  const [busy, setBusy] = useState(false);
+
+  async function act(id: string, method: "POST" | "DELETE") {
+    const question =
+      method === "POST" ? "Test e'lon qilinsinmi?" : "Test o'chirilsinmi?";
+    if (!confirm(question)) return;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await api(`/api/teacher/test?id=${id}`, { method });
+      if (!response.ok)
+        setError(((await response.json()) as { error: string }).error);
+    } catch {
+      setError("Server bilan bog'lanib bo'lmadi");
+    }
+    setVersion((v) => v + 1);
+    setBusy(false);
+  }
+
   return (
     <div>
       <h2>Testlarim</h2>
@@ -57,6 +76,17 @@ export function TestManager() {
             {test.title}, {test.duration} daqiqa,{" "}
             {new Date(test.opensAt).toLocaleString()} (
             {test.status === "draft" ? "qoralama" : "e'lon qilingan"})
+            {test.status === "draft" && (
+              <>
+                {" "}
+                <button disabled={busy} onClick={() => act(test.id, "POST")}>
+                  E'lon qilish
+                </button>
+                <button disabled={busy} onClick={() => act(test.id, "DELETE")}>
+                  O'chirish
+                </button>
+              </>
+            )}
           </li>
         ))}
       </ul>
