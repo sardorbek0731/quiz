@@ -11,6 +11,7 @@ interface Results {
     total: number | null;
     previous: string[];
     retake: boolean;
+    leaves: number;
   }[];
 }
 
@@ -78,7 +79,8 @@ export function TestResults({ testId }: { testId: string }) {
             {s.state === "submitted"
               ? `${s.score} / ${s.total}`
               : labels[s.state]}
-            {s.previous.length > 0 && ` (oldingi: ${s.previous.join(", ")})`}{" "}
+            {s.previous.length > 0 && ` (oldingi: ${s.previous.join(", ")})`}
+            {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
             {s.retake
               ? "Qayta ishlashga ruxsat berilgan"
               : (s.state === "submitted" || s.state === "notStarted") && (

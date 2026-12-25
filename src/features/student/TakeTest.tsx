@@ -64,6 +64,18 @@ export function TakeTest({
     return () => clearInterval(timer);
   }, [attempt, finish]);
 
+  useEffect(() => {
+    function onHide() {
+      if (!document.hidden) return;
+      api(`/api/student/leave?testId=${attempt.testId}`, {
+        method: "POST",
+        keepalive: true,
+      }).catch(() => {});
+    }
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  }, [attempt.testId]);
+
   // Javoblar navbat bilan yuboriladi, eski javob yangisini bosib ketmaydi
   function save(questionId: string, optionIds: string[]) {
     setSaving((n) => n + 1);
@@ -96,6 +108,7 @@ export function TakeTest({
   return (
     <div>
       <h2>{attempt.title}</h2>
+      <p>Diqqat: boshqa oynaga o'tishlar o'qituvchiga ko'rinadi.</p>
       <p>
         Qolgan vaqt: {Math.floor(seconds / 60)}:
         {String(seconds % 60).padStart(2, "0")}

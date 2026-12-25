@@ -10,6 +10,7 @@ import { createTest, handleTest, listTests } from "./tests";
 import { listStudentTests } from "./studentTests";
 import { saveAnswer, startAttempt, finishAttempt } from "./attempts";
 import { handleResults } from "./results";
+import { recordLeave } from "./flags";
 
 async function route(
   request: Request,
@@ -135,6 +136,14 @@ async function route(
     if (request.method === "GET" || request.method === "POST") {
       return handleResults(request, env, teacher.uid);
     }
+  }
+
+  if (pathname === "/api/student/leave" && request.method === "POST") {
+    const student = await getUser(request, env, "student");
+    if (!student) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    return recordLeave(request, env, student.uid);
   }
 
   return Response.json({ error: "Topilmadi" }, { status: 404 });

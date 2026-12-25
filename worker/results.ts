@@ -151,10 +151,11 @@ export async function handleResults(
     status: string;
   }[];
 
-  const [current, history, permissions] = await Promise.all([
+  const [current, history, permissions, flags] = await Promise.all([
     query("attempts"),
     query("attemptHistory"),
     query("permissions"),
+    query("attemptFlags"),
   ]);
 
   let checked = 0;
@@ -194,6 +195,13 @@ export async function handleResults(
         (p) => Date.now() < Date.parse(p.expiresAt.timestampValue!),
       );
 
+    const flag = flags.find(
+      (f) =>
+        f.studentId.stringValue === member.uid &&
+        f.startedAt.stringValue === attempt?.startedAt.timestampValue,
+    );
+    const leaves = Number(flag?.leaves.integerValue ?? 0);
+
     students.push({
       uid: member.uid,
       name: member.name,
@@ -202,6 +210,7 @@ export async function handleResults(
       total,
       previous,
       retake,
+      leaves,
     });
   }
 
