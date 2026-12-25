@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
-import { TakeTest, type Attempt } from "./TakeTest";
+import type { Attempt } from "./TakeTest";
 
 interface Test {
   id: string;
@@ -18,11 +18,13 @@ const labels = {
   closed: "Yopilgan",
 };
 
-export function StudentTests() {
+export function StudentTests({
+  onStart,
+}: {
+  onStart: (attempt: Attempt) => void;
+}) {
   const [tests, setTests] = useState<Test[] | null>(null);
   const [error, setError] = useState("");
-
-  const [attempt, setAttempt] = useState<Attempt | null>(null);
 
   async function start(testId: string) {
     setError("");
@@ -31,7 +33,7 @@ export function StudentTests() {
         method: "POST",
       });
       const data = await response.json();
-      if (response.ok) setAttempt(data);
+      if (response.ok) onStart(data);
       else setError(data.error);
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
@@ -46,9 +48,6 @@ export function StudentTests() {
       })
       .catch(() => setError("Testlarni yuklab bo'lmadi"));
   }, []);
-
-  if (attempt)
-    return <TakeTest attempt={attempt} onExit={() => setAttempt(null)} />;
 
   return (
     <div>

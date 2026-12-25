@@ -4,6 +4,7 @@ import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
 import { StudentTests } from "./StudentTests";
+import { TakeTest, type Attempt } from "./TakeTest";
 
 interface Group {
   id: string;
@@ -16,6 +17,7 @@ export function StudentPage() {
   const [groups, setGroups] = useState<Group[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [version, setVersion] = useState(0);
+  const [attempt, setAttempt] = useState<Attempt | null>(null);
 
   useEffect(() => {
     api("/api/student/groups")
@@ -48,6 +50,9 @@ export function StudentPage() {
     "",
   );
 
+  if (attempt)
+    return <TakeTest attempt={attempt} onExit={() => setAttempt(null)} />;
+
   return (
     <div>
       <h1>O'quvchi paneli</h1>
@@ -75,7 +80,7 @@ export function StudentPage() {
         ))}
       </ul>
 
-      <StudentTests />
+      <StudentTests onStart={setAttempt} />
 
       <button onClick={() => signOut(auth)}>Chiqish</button>
     </div>

@@ -118,6 +118,12 @@ export async function startAttempt(
 
   const byId = new Map(questions.map((q) => [q.id.stringValue!, q]));
   return Response.json({
+    testId,
+    answers: Object.fromEntries(
+      Object.entries(attempt.answers?.mapValue?.fields ?? {}).map(
+        ([id, value]) => [id, list(value).map((v) => v.stringValue)],
+      ),
+    ),
     title: test.title.stringValue,
     remaining,
     questions: list(attempt.order).map((item) => {
@@ -140,4 +146,70 @@ export async function startAttempt(
       };
     }),
   });
+}
+
+export async function saveAnswer(
+  request: Request,
+  env: Env & ServiceEnv,
+  uid: string,
+) {
+  const testId = new URL(request.url).searchParams.get("testId") ?? "";
+  if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
+
+  const body = (await request.json().catch(() => null)) as {
+    questionId?: unknown;
+    optionIds?: unknown;
+  } | null;
+  const questionId = String(body?.questionId ?? "");
+  const optionIds = Array.isArray(body?.optionIds)
+    ? [...new Set(body.optionIds.map(String))]
+    : null;
+
+  const name = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/attempts/${testId}_${uid}`;
+  const response = await firestore(env, "batchGet", { documents: [name] });
+  if (!response.ok) throw new Error("Firestore o'qilmadi");
+  const [row] = (await response.json()) as { found?: { fields: Fields } }[];
+  const attempt = row.found?.fields;
+  if (!attempt) return fail("Urinish topilmadi", 404);
+
+  // Tarmoq kechikishi uchun 5 soniya zaxira
+  if (
+    attempt.status.stringValue !== "active" ||
+    Date.now() > Date.parse(attempt.deadline.timestampValue!) + 5000
+  ) {
+    return fail("Vaqt tugagan, javob saqlanmadi");
+  }
+
+  const item = list(attempt.order).find(
+    (v) => v.mapValue!.fields!.id.stringValue === questionId,
+  );
+  const allowed = list(item?.mapValue?.fields?.options).map(
+    (v) => v.stringValue,
+  );
+  if (!item || !optionIds || !optionIds.every((id) => allowed.includes(id))) {
+    return fail("Javob noto'g'ri");
+  }
+
+  const saved = await firestore(env, "commit", {
+    writes: [
+      {
+        update: {
+          name,
+          fields: {
+            answers: {
+              mapValue: {
+                fields: {
+                  [questionId]: { arrayValue: { values: optionIds.map(text) } },
+                },
+              },
+            },
+          },
+        },
+        updateMask: { fieldPaths: [`answers.\`${questionId}\``] },
+        currentDocument: { exists: true },
+      },
+    ],
+  });
+  if (!saved.ok) return fail("Javob saqlanmadi", 500);
+  return Response.json({ ok: true });
 }
