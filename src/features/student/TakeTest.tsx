@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
 
 export interface Attempt {
@@ -14,27 +14,55 @@ export interface Attempt {
   }[];
 }
 
+export interface Result {
+  finished: true;
+  title: string;
+  total: number;
+  score: number | null;
+}
+
 export function TakeTest({
   attempt,
   onExit,
+  onFinish,
 }: {
   attempt: Attempt;
   onExit: () => void;
+  onFinish: (result: Result) => void;
 }) {
   const [left, setLeft] = useState(attempt.remaining);
   const [answers, setAnswers] = useState(attempt.answers);
   const [saving, setSaving] = useState(0);
   const [failed, setFailed] = useState<string[]>([]);
+  const [finishError, setFinishError] = useState("");
   const queue = useRef(Promise.resolve());
+
+  const finish = useCallback(async () => {
+    setFinishError("");
+    try {
+      const response = await api(
+        `/api/student/attempt?testId=${attempt.testId}`,
+        { method: "PATCH" },
+      );
+      if (!response.ok) throw new Error();
+      onFinish(await response.json());
+    } catch {
+      setFinishError("Yakunlab bo'lmadi, qayta urinib ko'ring");
+    }
+  }, [attempt.testId, onFinish]);
 
   useEffect(() => {
     const end = performance.now() + attempt.remaining;
-    const timer = setInterval(
-      () => setLeft(Math.max(0, end - performance.now())),
-      500,
-    );
+    const timer = setInterval(() => {
+      const rest = Math.max(0, end - performance.now());
+      setLeft(rest);
+      if (rest === 0) {
+        clearInterval(timer);
+        queue.current = queue.current.then(finish);
+      }
+    }, 500);
     return () => clearInterval(timer);
-  }, [attempt]);
+  }, [attempt, finish]);
 
   // Javoblar navbat bilan yuboriladi, eski javob yangisini bosib ketmaydi
   function save(questionId: string, optionIds: string[]) {
@@ -116,6 +144,13 @@ export function TakeTest({
           Qayta yuborish
         </button>
       )}
+      <button
+        disabled={saving > 0 || (failed.length > 0 && left > 0)}
+        onClick={() => confirm("Test yakunlansinmi?") && finish()}
+      >
+        Testni yakunlash
+      </button>
+      {finishError && <p>{finishError}</p>}
       <button disabled={saving > 0} onClick={onExit}>
         Orqaga
       </button>

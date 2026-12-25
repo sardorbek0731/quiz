@@ -113,7 +113,7 @@ export async function startAttempt(
 
   const remaining = Date.parse(attempt.deadline.timestampValue!) - Date.now();
   if (attempt.status.stringValue !== "active" || remaining <= 0) {
-    return fail("Bu test uchun vaqtingiz tugagan");
+    return finishAttempt(request, env, uid);
   }
 
   const byId = new Map(questions.map((q) => [q.id.stringValue!, q]));
@@ -168,7 +168,9 @@ export async function saveAnswer(
   const name = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/attempts/${testId}_${uid}`;
   const response = await firestore(env, "batchGet", { documents: [name] });
   if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const [row] = (await response.json()) as { found?: { fields: Fields } }[];
+  const [row] = (await response.json()) as {
+    found?: { fields: Fields; updateTime: string };
+  }[];
   const attempt = row.found?.fields;
   if (!attempt) return fail("Urinish topilmadi", 404);
 
@@ -206,10 +208,90 @@ export async function saveAnswer(
           },
         },
         updateMask: { fieldPaths: [`answers.\`${questionId}\``] },
-        currentDocument: { exists: true },
+        currentDocument: { updateTime: row.found!.updateTime },
       },
     ],
   });
   if (!saved.ok) return fail("Javob saqlanmadi", 500);
   return Response.json({ ok: true });
+}
+
+export async function finishAttempt(
+  request: Request,
+  env: Env & ServiceEnv,
+  uid: string,
+) {
+  const testId = new URL(request.url).searchParams.get("testId") ?? "";
+  if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
+
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  async function read(path: string) {
+    const response = await firestore(env, "batchGet", {
+      documents: [`${root}/${path}`],
+    });
+    if (!response.ok) throw new Error("Firestore o'qilmadi");
+    const [row] = (await response.json()) as {
+      found?: { name: string; fields: Fields; updateTime: string };
+    }[];
+    return row.found;
+  }
+
+  const attempt = await read(`attempts/${testId}_${uid}`);
+  const test = (await read(`tests/${testId}`))?.fields;
+  if (!attempt || !test) return fail("Urinish topilmadi", 404);
+
+  const total = list(attempt.fields.order).length;
+  let score = Number(attempt.fields.score?.integerValue ?? 0);
+
+  if (attempt.fields.status.stringValue === "active") {
+    const keys = (await read(`testKeys/${testId}`))?.fields.answers.mapValue
+      ?.fields;
+    if (!keys) throw new Error("Test kaliti topilmadi");
+    const answers = attempt.fields.answers?.mapValue?.fields ?? {};
+
+    // Hammasi yoki hech narsa
+    score = list(attempt.fields.order).filter((item) => {
+      const id = item.mapValue!.fields!.id.stringValue!;
+      const correct = list(keys[id]).map((v) => v.stringValue);
+      const given = list(answers[id]).map((v) => v.stringValue);
+      return (
+        correct.length === given.length &&
+        correct.every((c) => given.includes(c))
+      );
+    }).length;
+
+    const saved = await firestore(env, "commit", {
+      writes: [
+        {
+          update: {
+            name: attempt.name,
+            fields: {
+              status: text("submitted"),
+              score: { integerValue: String(score) },
+              total: { integerValue: String(total) },
+              submittedAt: { timestampValue: new Date().toISOString() },
+            },
+          },
+          updateMask: {
+            fieldPaths: ["status", "score", "total", "submittedAt"],
+          },
+          currentDocument: { updateTime: attempt.updateTime },
+        },
+      ],
+    });
+    if (!saved.ok) return fail("Yakunlanmadi, qayta urinib ko'ring", 500);
+  }
+
+  const results = test.results.stringValue;
+  const visible =
+    results === "instant" ||
+    (results === "afterClose" &&
+      Date.now() >= Date.parse(test.closesAt.timestampValue!));
+
+  return Response.json({
+    finished: true,
+    title: test.title.stringValue,
+    total,
+    score: visible ? score : null,
+  });
 }

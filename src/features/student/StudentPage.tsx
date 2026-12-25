@@ -4,7 +4,7 @@ import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
 import { StudentTests } from "./StudentTests";
-import { TakeTest, type Attempt } from "./TakeTest";
+import { TakeTest, type Attempt, type Result } from "./TakeTest";
 
 interface Group {
   id: string;
@@ -18,6 +18,7 @@ export function StudentPage() {
   const [loadError, setLoadError] = useState("");
   const [version, setVersion] = useState(0);
   const [attempt, setAttempt] = useState<Attempt | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
 
   useEffect(() => {
     api("/api/student/groups")
@@ -50,8 +51,35 @@ export function StudentPage() {
     "",
   );
 
-  if (attempt)
-    return <TakeTest attempt={attempt} onExit={() => setAttempt(null)} />;
+  if (result) {
+    return (
+      <div>
+        <h2>{result.title}</h2>
+        <p>
+          {result.score === null
+            ? "Test yakunlandi. Natija hali e'lon qilinmagan."
+            : `Natija: ${result.score} / ${result.total}`}
+        </p>
+        <button
+          onClick={() => {
+            setResult(null);
+            setAttempt(null);
+          }}
+        >
+          Orqaga
+        </button>
+      </div>
+    );
+  }
+  if (attempt) {
+    return (
+      <TakeTest
+        attempt={attempt}
+        onExit={() => setAttempt(null)}
+        onFinish={setResult}
+      />
+    );
+  }
 
   return (
     <div>
@@ -80,7 +108,11 @@ export function StudentPage() {
         ))}
       </ul>
 
-      <StudentTests onStart={setAttempt} />
+      <StudentTests
+        onStart={(data) =>
+          "finished" in data ? setResult(data) : setAttempt(data)
+        }
+      />
 
       <button onClick={() => signOut(auth)}>Chiqish</button>
     </div>

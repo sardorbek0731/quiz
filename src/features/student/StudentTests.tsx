@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
-import type { Attempt } from "./TakeTest";
+import type { Attempt, Result } from "./TakeTest";
 
 interface Test {
   id: string;
@@ -21,10 +21,19 @@ const labels = {
 export function StudentTests({
   onStart,
 }: {
-  onStart: (attempt: Attempt) => void;
+  onStart: (data: Attempt | Result) => void;
 }) {
   const [tests, setTests] = useState<Test[] | null>(null);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    api("/api/student/tests")
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        setTests(await response.json());
+      })
+      .catch(() => setError("Testlarni yuklab bo'lmadi"));
+  }, []);
 
   async function start(testId: string) {
     setError("");
@@ -40,15 +49,6 @@ export function StudentTests({
     }
   }
 
-  useEffect(() => {
-    api("/api/student/tests")
-      .then(async (response) => {
-        if (!response.ok) throw new Error();
-        setTests(await response.json());
-      })
-      .catch(() => setError("Testlarni yuklab bo'lmadi"));
-  }, []);
-
   return (
     <div>
       <h2>Testlar</h2>
@@ -62,9 +62,11 @@ export function StudentTests({
             daqiqa: {labels[test.state]}
             <br />
             {new Date(test.opensAt).toLocaleString()} dan{" "}
-            {new Date(test.closesAt).toLocaleString()} gacha
-            {test.state === "open" && (
-              <button onClick={() => start(test.id)}>Boshlash</button>
+            {new Date(test.closesAt).toLocaleString()} gacha{" "}
+            {test.state !== "upcoming" && (
+              <button onClick={() => start(test.id)}>
+                {test.state === "open" ? "Boshlash" : "Natija"}
+              </button>
             )}
           </li>
         ))}
