@@ -13,6 +13,7 @@ export function GroupMembers({ groupId }: { groupId: string }) {
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const url = `/api/teacher/members?groupId=${groupId}`;
 
   useEffect(() => {
@@ -24,16 +25,30 @@ export function GroupMembers({ groupId }: { groupId: string }) {
       .catch(() => setError("Ro'yxatni yuklab bo'lmadi"));
   }, [url, version]);
 
-  async function change(uid: string, action: "approve" | "remove") {
+  async function change(
+    member: Member,
+    action: "approve" | "remove" | "password",
+  ) {
+    if (
+      action === "password" &&
+      !confirm(`${member.name} uchun yangi parol yaratilsinmi?`)
+    ) {
+      return;
+    }
     setBusy(true);
     setError("");
+    setNewPassword("");
     try {
       const response = await api(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uid, action }),
+        body: JSON.stringify({ uid: member.uid, action }),
       });
       if (!response.ok) throw new Error();
+      if (action === "password") {
+        const data = (await response.json()) as { password: string };
+        setNewPassword(`${member.login} uchun yangi parol: ${data.password}`);
+      }
     } catch {
       setError("Amal bajarilmadi");
     }
@@ -45,6 +60,7 @@ export function GroupMembers({ groupId }: { groupId: string }) {
     <div>
       <button onClick={() => setVersion((v) => v + 1)}>Yangilash</button>
       {error && <p>{error}</p>}
+      {newPassword && <p>{newPassword}</p>}
       {!members && !error && <p>Yuklanmoqda...</p>}
       {members?.length === 0 && <p>Hozircha o'quvchi yo'q</p>}
       <ul>
@@ -55,13 +71,13 @@ export function GroupMembers({ groupId }: { groupId: string }) {
               <>
                 <button
                   disabled={busy}
-                  onClick={() => change(member.uid, "approve")}
+                  onClick={() => change(member, "approve")}
                 >
                   Tasdiqlash
                 </button>
                 <button
                   disabled={busy}
-                  onClick={() => change(member.uid, "remove")}
+                  onClick={() => change(member, "remove")}
                 >
                   Rad etish
                 </button>
@@ -71,7 +87,13 @@ export function GroupMembers({ groupId }: { groupId: string }) {
                 ✅{" "}
                 <button
                   disabled={busy}
-                  onClick={() => change(member.uid, "remove")}
+                  onClick={() => change(member, "password")}
+                >
+                  Parolni tiklash
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => change(member, "remove")}
                 >
                   Guruhdan chiqarish
                 </button>

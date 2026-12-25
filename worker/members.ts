@@ -2,6 +2,7 @@ import { getAccessToken, type ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 
+const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 
@@ -13,19 +14,24 @@ export async function handleMembers(
   const groupId = new URL(request.url).searchParams.get("groupId") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(groupId)) return fail("Guruh topilmadi", 404);
 
-  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const project = env.VITE_FIREBASE_PROJECT_ID;
+  const root = `projects/${project}/databases/(default)/documents`;
+
+  async function read(path: string) {
+    const response = await firestore(env, "batchGet", {
+      documents: [`${root}/${path}`],
+    });
+    if (!response.ok) throw new Error("Firestore o'qilmadi");
+    const [row] = (await response.json()) as {
+      found?: { fields: Record<string, { stringValue: string }> };
+    }[];
+    return row.found?.fields;
+  }
 
   // Guruh shu o'qituvchinikimi?
-  const found = await firestore(env, "batchGet", {
-    documents: [`${root}/groups/${groupId}`],
-  });
-  if (!found.ok) return fail("Guruh o'qilmadi", 500);
-  const [group] = (await found.json()) as {
-    found?: { fields: { teacherId: { stringValue: string } } };
-  }[];
-  if (group.found?.fields.teacherId.stringValue !== teacherId) {
+  const group = await read(`groups/${groupId}`);
+  if (group?.teacherId.stringValue !== teacherId)
     return fail("Guruh topilmadi", 404);
-  }
 
   if (request.method === "GET") {
     const response = await fetch(
@@ -60,9 +66,34 @@ export async function handleMembers(
   const action = body?.action;
   if (
     !/^[A-Za-z0-9]{1,128}$/.test(uid) ||
-    (action !== "approve" && action !== "remove")
+    (action !== "approve" && action !== "remove" && action !== "password")
   ) {
     return fail("So'rov noto'g'ri");
+  }
+
+  if (action === "password") {
+    const target = await read(`groups/${groupId}/members/${uid}`);
+    if (target?.status.stringValue !== "approved")
+      return fail("O'quvchi topilmadi", 404);
+
+    const password = Array.from(
+      crypto.getRandomValues(new Uint8Array(10)),
+      (b) => ALPHABET[b % 32],
+    ).join("");
+
+    const updated = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects/${project}/accounts:update`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${await getAccessToken(env)}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ localId: uid, password }),
+      },
+    );
+    if (!updated.ok) return fail("Parol yangilanmadi", 500);
+    return Response.json({ password });
   }
 
   const member = `${root}/groups/${groupId}/members/${uid}`;

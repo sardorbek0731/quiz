@@ -15,7 +15,7 @@ async function login(_error: string, formData: FormData) {
     await signInWithEmailAndPassword(auth, email, password);
     return "";
   } catch {
-    return "Kirib bo'lmadi. Email, parol va internetni tekshiring.";
+    return "Kirib bo'lmadi. Login yoki email, parol va internetni tekshiring.";
   }
 }
 
