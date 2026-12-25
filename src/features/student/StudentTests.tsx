@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
+import { TakeTest, type Attempt } from "./TakeTest";
 
 interface Test {
   id: string;
@@ -21,6 +22,22 @@ export function StudentTests() {
   const [tests, setTests] = useState<Test[] | null>(null);
   const [error, setError] = useState("");
 
+  const [attempt, setAttempt] = useState<Attempt | null>(null);
+
+  async function start(testId: string) {
+    setError("");
+    try {
+      const response = await api(`/api/student/attempt?testId=${testId}`, {
+        method: "POST",
+      });
+      const data = await response.json();
+      if (response.ok) setAttempt(data);
+      else setError(data.error);
+    } catch {
+      setError("Server bilan bog'lanib bo'lmadi");
+    }
+  }
+
   useEffect(() => {
     api("/api/student/tests")
       .then(async (response) => {
@@ -29,6 +46,9 @@ export function StudentTests() {
       })
       .catch(() => setError("Testlarni yuklab bo'lmadi"));
   }, []);
+
+  if (attempt)
+    return <TakeTest attempt={attempt} onExit={() => setAttempt(null)} />;
 
   return (
     <div>
@@ -44,6 +64,9 @@ export function StudentTests() {
             <br />
             {new Date(test.opensAt).toLocaleString()} dan{" "}
             {new Date(test.closesAt).toLocaleString()} gacha
+            {test.state === "open" && (
+              <button onClick={() => start(test.id)}>Boshlash</button>
+            )}
           </li>
         ))}
       </ul>
