@@ -73,17 +73,31 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
         ];
       });
 
-      return Promise.all(
-        items.map(async (item) => {
-          if (item.state !== "closed") return item;
-          const permission = await read(`permissions/${item.id}_${uid}`);
-          const retake =
-            now < Date.parse(permission?.expiresAt?.timestampValue ?? "");
-          return retake ? { ...item, state: "open" } : item;
-        }),
-      );
+      return items;
     }),
   );
 
-  return Response.json(lists.flat());
+  const tests = lists.flat();
+  const closed = tests.filter((test) => test.state === "closed");
+
+  // Barcha ruxsatlar bitta so'rovda o'qiladi
+  if (closed.length) {
+    const response = await firestore(env, "batchGet", {
+      documents: closed.map((test) => `${root}/permissions/${test.id}_${uid}`),
+    });
+    if (!response.ok) throw new Error("Firestore o'qilmadi");
+    const rows = (await response.json()) as { found?: Doc }[];
+    const allowed = new Set(
+      rows.flatMap(({ found }) =>
+        found && now < Date.parse(found.fields.expiresAt.timestampValue!)
+          ? [found.fields.testId.stringValue]
+          : [],
+      ),
+    );
+    for (const test of closed) {
+      if (allowed.has(test.id)) test.state = "open";
+    }
+  }
+
+  return Response.json(tests);
 }

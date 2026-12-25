@@ -7,7 +7,7 @@ function base64url(text: string) {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export async function getAccessToken(env: ServiceEnv) {
+async function requestToken(env: ServiceEnv) {
   const pem = env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n")
     .replace(/-----[^-]+-----/g, "")
     .replace(/\s/g, "");
@@ -51,4 +51,14 @@ export async function getAccessToken(env: ServiceEnv) {
 
   const data = (await response.json()) as { access_token: string };
   return data.access_token;
+}
+
+// Token 1 soat yaroqli, shuning uchun uni 50 daqiqa qayta ishlatamiz
+let cached = { token: "", expires: 0 };
+
+export async function getAccessToken(env: ServiceEnv) {
+  if (Date.now() < cached.expires) return cached.token;
+  const token = await requestToken(env);
+  cached = { token, expires: Date.now() + 50 * 60_000 };
+  return token;
 }
