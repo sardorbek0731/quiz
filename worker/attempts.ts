@@ -118,6 +118,24 @@ export async function startAttempt(
     return finishAttempt(request, env, uid);
   }
 
+  // Oxirgi ochgan qurilma faol bo'ladi
+  const device = request.headers.get("X-Device") ?? "";
+  if (attempt.deviceId?.stringValue !== device) {
+    const moved = await firestore(env, "commit", {
+      writes: [
+        {
+          update: {
+            name: `${root}/${path}`,
+            fields: { deviceId: text(device) },
+          },
+          updateMask: { fieldPaths: ["deviceId"] },
+          currentDocument: { exists: true },
+        },
+      ],
+    });
+    if (!moved.ok) return fail("Testni ochib bo'lmadi", 500);
+  }
+
   const byId = new Map(questions.map((q) => [q.id.stringValue!, q]));
   return Response.json({
     testId,
@@ -184,6 +202,13 @@ export async function saveAnswer(
     return fail("Vaqt tugagan, javob saqlanmadi");
   }
 
+  if (
+    attempt.deviceId &&
+    attempt.deviceId.stringValue !== request.headers.get("X-Device")
+  ) {
+    return fail("Test boshqa qurilmada ochilgan", 409);
+  }
+
   const item = list(attempt.order).find(
     (v) => v.mapValue!.fields!.id.stringValue === questionId,
   );
@@ -246,6 +271,13 @@ export async function finishAttempt(
   let score = Number(attempt.fields.score?.integerValue ?? 0);
 
   if (attempt.fields.status.stringValue === "active") {
+    const device = attempt.fields.deviceId?.stringValue;
+    const expired =
+      Date.now() > Date.parse(attempt.fields.deadline.timestampValue!);
+    if (!expired && device && device !== request.headers.get("X-Device")) {
+      return fail("Test boshqa qurilmada ochilgan", 409);
+    }
+
     const keys = (await read(`testKeys/${testId}`))?.fields.answers.mapValue
       ?.fields;
     if (!keys) throw new Error("Test kaliti topilmadi");

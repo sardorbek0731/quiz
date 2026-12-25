@@ -35,6 +35,7 @@ export function TakeTest({
   const [saving, setSaving] = useState(0);
   const [failed, setFailed] = useState<string[]>([]);
   const [finishError, setFinishError] = useState("");
+  const [moved, setMoved] = useState(false);
   const queue = useRef(Promise.resolve());
 
   const finish = useCallback(async () => {
@@ -44,6 +45,7 @@ export function TakeTest({
         `/api/student/attempt?testId=${attempt.testId}`,
         { method: "PATCH" },
       );
+      if (response.status === 409) setMoved(true);
       if (!response.ok) throw new Error();
       onFinish(await response.json());
     } catch {
@@ -89,6 +91,7 @@ export function TakeTest({
             body: JSON.stringify({ questionId, optionIds }),
           },
         );
+        if (response.status === 409) setMoved(true);
         if (!response.ok) throw new Error();
         setFailed((ids) => ids.filter((id) => id !== questionId));
       } catch {
@@ -101,6 +104,15 @@ export function TakeTest({
   function choose(questionId: string, optionIds: string[]) {
     setAnswers((current) => ({ ...current, [questionId]: optionIds }));
     save(questionId, optionIds);
+  }
+
+  if (moved) {
+    return (
+      <div>
+        <p>Bu test boshqa qurilmada ochilgan.</p>
+        <button onClick={onExit}>Orqaga</button>
+      </div>
+    );
   }
 
   const seconds = Math.ceil(left / 1000);
