@@ -53,18 +53,47 @@ export function TakeTest({
     }
   }, [attempt.testId, onFinish]);
 
+  const end = useRef(0);
+
+  // Serverdan qolgan vaqtni qayta so'raydi
+  const sync = useCallback(async () => {
+    const response = await api(
+      `/api/student/attempt?testId=${attempt.testId}&sync=1`,
+      {
+        method: "POST",
+      },
+    );
+    if (response.status === 409) return setMoved(true);
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if ("finished" in data) return onFinish(data);
+    end.current = performance.now() + data.remaining;
+    setFinishError("");
+  }, [attempt.testId, onFinish]);
+
   useEffect(() => {
-    const end = performance.now() + attempt.remaining;
+    end.current = performance.now() + attempt.remaining;
+    let last = performance.now();
+    let syncing = false;
+
     const timer = setInterval(() => {
-      const rest = Math.max(0, end - performance.now());
+      const now = performance.now();
+      const rest = Math.max(0, end.current - now);
       setLeft(rest);
-      if (rest === 0) {
-        clearInterval(timer);
-        queue.current = queue.current.then(finish);
+
+      if (!syncing && now - last >= (rest === 0 ? 5000 : 30000)) {
+        syncing = true;
+        last = now;
+        queue.current = queue.current
+          .then(sync)
+          .catch(() => setFinishError("Server bilan bog'lanib bo'lmadi"))
+          .finally(() => {
+            syncing = false;
+          });
       }
     }, 500);
     return () => clearInterval(timer);
-  }, [attempt, finish]);
+  }, [attempt, sync]);
 
   useEffect(() => {
     function onHide() {

@@ -121,6 +121,9 @@ export async function startAttempt(
   // Oxirgi ochgan qurilma faol bo'ladi
   const device = request.headers.get("X-Device") ?? "";
   if (attempt.deviceId?.stringValue !== device) {
+    if (new URL(request.url).searchParams.has("sync")) {
+      return fail("Test boshqa qurilmada ochilgan", 409);
+    }
     const moved = await firestore(env, "commit", {
       writes: [
         {

@@ -66,6 +66,23 @@ export function TestResults({ testId }: { testId: string }) {
     }
   }
 
+  async function addTime(studentId: string) {
+    if (!confirm("10 daqiqa qo'shilsinmi?")) return;
+    setError("");
+    try {
+      const response = await api(
+        `/api/teacher/time?testId=${testId}&studentId=${studentId}`,
+        {
+          method: "POST",
+        },
+      );
+      if (!response.ok) throw new Error();
+      setVersion((v) => v + 1);
+    } catch {
+      setError("Vaqt qo'shib bo'lmadi");
+    }
+  }
+
   return (
     <div>
       <button onClick={() => setVersion((v) => v + 1)}>Yangilash</button>
@@ -94,6 +111,9 @@ export function TestResults({ testId }: { testId: string }) {
                     Qayta ishlashga ruxsat
                   </button>
                 )}
+            {(s.state === "active" || s.state === "expired") && (
+              <button onClick={() => addTime(s.uid)}>+10 daqiqa</button>
+            )}
           </li>
         ))}
       </ul>
