@@ -1,6 +1,6 @@
 import { getAdmin, getUser, type Env } from "./auth";
 import { createGroup, listGroups, updateGroup } from "./groups";
-import { getAccessToken, type ServiceEnv } from "./google";
+import { type ServiceEnv } from "./google";
 import { createTeacher, listTeachers } from "./users";
 import { registerStudent } from "./students";
 import { handleMembers } from "./members";
@@ -36,15 +36,6 @@ async function route(
 
   if (pathname === "/api/health") {
     return Response.json({ ok: true });
-  }
-
-  if (pathname === "/api/admin/me") {
-    const admin = await getAdmin(request, env);
-    if (!admin) {
-      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
-    }
-    await getAccessToken(env);
-    return Response.json({ ...admin, service: true });
   }
 
   if (pathname === "/api/admin/teachers") {

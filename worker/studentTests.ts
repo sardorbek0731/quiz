@@ -78,24 +78,35 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
   );
 
   const tests = lists.flat();
-  const closed = tests.filter((test) => test.state === "closed");
+  const locked = tests.filter((test) => test.state !== "open");
 
-  // Barcha ruxsatlar bitta so'rovda o'qiladi
-  if (closed.length) {
+  // Ruxsat va urinishlar bitta so'rovda o'qiladi
+  if (locked.length) {
     const response = await firestore(env, "batchGet", {
-      documents: closed.map((test) => `${root}/permissions/${test.id}_${uid}`),
+      documents: locked.flatMap((test) => [
+        `${root}/permissions/${test.id}_${uid}`,
+        `${root}/attempts/${test.id}_${uid}`,
+      ]),
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
     const rows = (await response.json()) as { found?: Doc }[];
-    const allowed = new Set(
+    const docs = new Map(
       rows.flatMap(({ found }) =>
-        found && now < Date.parse(found.fields.expiresAt.timestampValue!)
-          ? [found.fields.testId.stringValue]
-          : [],
+        found ? [[found.name, found.fields] as const] : [],
       ),
     );
-    for (const test of closed) {
-      if (allowed.has(test.id)) test.state = "open";
+
+    for (const test of locked) {
+      const attempt = docs.get(`${root}/attempts/${test.id}_${uid}`);
+      const permission = docs.get(`${root}/permissions/${test.id}_${uid}`);
+      // Vaqti qolgan urinish davom ettiriladi, ruxsat esa bir marta ishlatiladi
+      const canResume =
+        attempt?.status.stringValue === "active" &&
+        now < Date.parse(attempt.deadline.timestampValue!);
+      const canRetake =
+        !attempt &&
+        now < Date.parse(permission?.expiresAt.timestampValue ?? "");
+      if (canResume || canRetake) test.state = "open";
     }
   }
 
