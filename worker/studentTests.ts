@@ -48,7 +48,7 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
       if (!response.ok) throw new Error("Firestore o'qilmadi");
       const rows = (await response.json()) as { document?: Doc }[];
 
-      return rows.flatMap(({ document }) => {
+      const items = rows.flatMap(({ document }) => {
         if (document?.fields.status.stringValue !== "published") return [];
         const f = document.fields;
         const opensAt = f.opensAt.timestampValue!;
@@ -72,6 +72,16 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
           },
         ];
       });
+
+      return Promise.all(
+        items.map(async (item) => {
+          if (item.state !== "closed") return item;
+          const permission = await read(`permissions/${item.id}_${uid}`);
+          const retake =
+            now < Date.parse(permission?.expiresAt?.timestampValue ?? "");
+          return retake ? { ...item, state: "open" } : item;
+        }),
+      );
     }),
   );
 

@@ -63,9 +63,12 @@ export async function startAttempt(
   if (!attempt) {
     const now = Date.now();
     const closesAt = Date.parse(test.closesAt.timestampValue!);
-    if (now < Date.parse(test.opensAt.timestampValue!))
+    const permission = await read(`permissions/${testId}_${uid}`);
+    const retake =
+      now < Date.parse(permission?.expiresAt?.timestampValue ?? "");
+    if (!retake && now < Date.parse(test.opensAt.timestampValue!))
       return fail("Test hali ochilmagan");
-    if (now >= closesAt) return fail("Test yopilgan");
+    if (!retake && now >= closesAt) return fail("Test yopilgan");
 
     const mix = <T>(items: T[]) =>
       test.shuffle.booleanValue ? shuffled(items) : items;
@@ -81,10 +84,9 @@ export async function startAttempt(
         },
       },
     }));
-    const deadline = Math.min(
-      now + Number(test.duration.integerValue) * 60_000,
-      closesAt,
-    );
+
+    const end = now + Number(test.duration.integerValue) * 60_000;
+    const deadline = retake ? end : Math.min(end, closesAt);
 
     await firestore(env, "commit", {
       writes: [

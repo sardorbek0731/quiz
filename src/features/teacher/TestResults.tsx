@@ -9,6 +9,8 @@ interface Results {
     state: "notStarted" | "active" | "expired" | "checked" | "submitted";
     score: number | null;
     total: number | null;
+    previous: string[];
+    retake: boolean;
   }[];
 }
 
@@ -47,6 +49,20 @@ export function TestResults({ testId }: { testId: string }) {
     }
   }
 
+  async function allow(studentId: string) {
+    if (!confirm("Qayta ishlashga ruxsat berilsinmi?")) return;
+    setError("");
+    try {
+      const response = await api(`${url}&studentId=${studentId}`, {
+        method: "POST",
+      });
+      if (!response.ok) throw new Error();
+      setVersion((v) => v + 1);
+    } catch {
+      setError("Ruxsat berib bo'lmadi");
+    }
+  }
+
   return (
     <div>
       <button onClick={() => setVersion((v) => v + 1)}>Yangilash</button>
@@ -62,6 +78,14 @@ export function TestResults({ testId }: { testId: string }) {
             {s.state === "submitted"
               ? `${s.score} / ${s.total}`
               : labels[s.state]}
+            {s.previous.length > 0 && ` (oldingi: ${s.previous.join(", ")})`}{" "}
+            {s.retake
+              ? "Qayta ishlashga ruxsat berilgan"
+              : (s.state === "submitted" || s.state === "notStarted") && (
+                  <button onClick={() => allow(s.uid)}>
+                    Qayta ishlashga ruxsat
+                  </button>
+                )}
           </li>
         ))}
       </ul>

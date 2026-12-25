@@ -10,7 +10,8 @@ type Value = {
   booleanValue?: boolean;
   timestampValue?: string;
 };
-type Doc = { fields: Record<string, Value> };
+type Fields = Record<string, Value>;
+type Doc = { name: string; updateTime: string; fields: Fields };
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -20,14 +21,42 @@ export async function handleResults(
   env: Env & ServiceEnv,
   teacherId: string,
 ) {
-  const testId = new URL(request.url).searchParams.get("testId") ?? "";
+  const params = new URL(request.url).searchParams;
+  const testId = params.get("testId") ?? "";
+  const studentId = params.get("studentId");
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
 
-  const name = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/tests/${testId}`;
-  const found = await firestore(env, "batchGet", { documents: [name] });
-  if (!found.ok) throw new Error("Firestore o'qilmadi");
-  const [row] = (await found.json()) as { found?: Doc }[];
-  const test = row.found?.fields;
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+
+  async function read(path: string) {
+    const response = await firestore(env, "batchGet", {
+      documents: [`${root}/${path}`],
+    });
+    if (!response.ok) throw new Error("Firestore o'qilmadi");
+    const [row] = (await response.json()) as { found?: Doc }[];
+    return row.found;
+  }
+
+  async function query(collectionId: string) {
+    const response = await firestore(env, "runQuery", {
+      structuredQuery: {
+        from: [{ collectionId }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: "testId" },
+            op: "EQUAL",
+            value: { stringValue: testId },
+          },
+        },
+      },
+    });
+    if (!response.ok) throw new Error("Firestore o'qilmadi");
+    const rows = (await response.json()) as { document?: Doc }[];
+    return rows.flatMap(({ document }) => (document ? [document.fields] : []));
+  }
+
+  const testDoc = await read(`tests/${testId}`);
+  const test = testDoc?.fields;
   if (
     test?.teacherId.stringValue !== teacherId ||
     test.status.stringValue !== "published"
@@ -35,12 +64,70 @@ export async function handleResults(
     return fail("Test topilmadi", 404);
   }
 
+  // Qayta ishlashga ruxsat
+  if (request.method === "POST" && studentId !== null) {
+    if (!/^[A-Za-z0-9]{1,128}$/.test(studentId))
+      return fail("O'quvchi topilmadi", 404);
+    const member = await read(
+      `groups/${test.groupId.stringValue}/members/${studentId}`,
+    );
+    if (member?.fields.status.stringValue !== "approved")
+      return fail("O'quvchi topilmadi", 404);
+
+    const attempt = await read(`attempts/${testId}_${studentId}`);
+    if (attempt && attempt.fields.status.stringValue !== "submitted") {
+      return fail("O'quvchining urinishi hali yakunlanmagan");
+    }
+
+    const now = Date.now();
+    const grantedAt = { timestampValue: new Date(now).toISOString() };
+    const writes: unknown[] = [
+      {
+        update: {
+          name: `${root}/permissions/${testId}_${studentId}`,
+          fields: {
+            testId: { stringValue: testId },
+            studentId: { stringValue: studentId },
+            grantedBy: { stringValue: teacherId },
+            grantedAt,
+            expiresAt: {
+              timestampValue: new Date(now + 24 * 60 * 60 * 1000).toISOString(),
+            },
+          },
+        },
+      },
+    ];
+    // Eski urinish tarixga ko'chiriladi
+    if (attempt) {
+      writes.push(
+        {
+          update: {
+            name: `${root}/attemptHistory/${crypto.randomUUID()}`,
+            fields: {
+              ...attempt.fields,
+              retakeGrantedBy: { stringValue: teacherId },
+              retakeGrantedAt: grantedAt,
+            },
+          },
+        },
+        {
+          delete: attempt.name,
+          currentDocument: { updateTime: attempt.updateTime },
+        },
+      );
+    }
+    const saved = await firestore(env, "commit", { writes });
+    if (!saved.ok) return fail("Ruxsat berilmadi, qayta urinib ko'ring", 500);
+    return Response.json({ ok: true });
+  }
+
+  // Natijalarni e'lon qilish
   if (request.method === "POST") {
     const saved = await firestore(env, "commit", {
       writes: [
         {
           update: {
-            name,
+            name: testDoc!.name,
             fields: { resultsPublished: { booleanValue: true } },
           },
           updateMask: { fieldPaths: ["resultsPublished"] },
@@ -64,32 +151,18 @@ export async function handleResults(
     status: string;
   }[];
 
-  const response = await firestore(env, "runQuery", {
-    structuredQuery: {
-      from: [{ collectionId: "attempts" }],
-      where: {
-        fieldFilter: {
-          field: { fieldPath: "testId" },
-          op: "EQUAL",
-          value: { stringValue: testId },
-        },
-      },
-    },
-  });
-  if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await response.json()) as { document?: Doc }[];
-  const attempts = new Map(
-    rows.flatMap(({ document }) =>
-      document
-        ? [[document.fields.studentId.stringValue!, document.fields] as const]
-        : [],
-    ),
-  );
+  const [current, history, permissions] = await Promise.all([
+    query("attempts"),
+    query("attemptHistory"),
+    query("permissions"),
+  ]);
 
   let checked = 0;
   const students = [];
   for (const member of members.filter((m) => m.status === "approved")) {
-    const attempt = attempts.get(member.uid);
+    const mine = (list: Fields[]) =>
+      list.filter((f) => f.studentId.stringValue === member.uid);
+    const attempt = mine(current)[0];
     let state = "notStarted";
     let score: number | null = null;
     let total: number | null = null;
@@ -102,17 +175,34 @@ export async function handleResults(
       const expired =
         Date.now() > Date.parse(attempt.deadline.timestampValue!) + 5000;
       state = expired ? "expired" : "active";
-      // Vaqti tugaganlarni shu yerda tekshiramiz, bir so'rovda ko'pi bilan 4 ta
+      // Vaqti tugaganlar shu yerda tekshiriladi, bir so'rovda ko'pi bilan 4 ta
       if (expired && checked < 4) {
         checked++;
         const finished = await finishAttempt(request, env, member.uid);
-        if (finished.ok) {
-          // score faqat o'quvchiga yashiriladi, shuning uchun keyingi yangilashda o'qiladi
-          state = "checked";
-        }
+        if (finished.ok) state = "checked";
       }
     }
-    students.push({ uid: member.uid, name: member.name, state, score, total });
+
+    const previous = mine(history)
+      .sort((a, b) =>
+        a.startedAt.timestampValue!.localeCompare(b.startedAt.timestampValue!),
+      )
+      .map((f) => `${f.score.integerValue}/${f.total.integerValue}`);
+    const retake =
+      !attempt &&
+      mine(permissions).some(
+        (p) => Date.now() < Date.parse(p.expiresAt.timestampValue!),
+      );
+
+    students.push({
+      uid: member.uid,
+      name: member.name,
+      state,
+      score,
+      total,
+      previous,
+      retake,
+    });
   }
 
   return Response.json({
