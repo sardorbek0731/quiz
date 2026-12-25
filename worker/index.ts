@@ -12,6 +12,7 @@ import { saveAnswer, startAttempt, finishAttempt } from "./attempts";
 import { handleResults } from "./results";
 import { recordLeave } from "./flags";
 import { handleUsers } from "./adminUsers";
+import { handleKey } from "./answerKey";
 
 type Limits = {
   JOIN_LIMIT: {
@@ -181,6 +182,16 @@ async function route(
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
     return handleUsers(request, env);
+  }
+
+  if (pathname === "/api/teacher/key") {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    if (request.method === "GET" || request.method === "POST") {
+      return handleKey(request, env, teacher.uid);
+    }
   }
 
   return Response.json({ error: "Topilmadi" }, { status: 404 });

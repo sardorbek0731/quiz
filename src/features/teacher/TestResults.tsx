@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
+import { AnswerKey } from "./AnswerKey";
 
 interface Results {
   canPublish: boolean;
@@ -28,6 +29,7 @@ export function TestResults({ testId }: { testId: string }) {
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
   const url = `/api/teacher/results?testId=${testId}`;
+  const [showKey, setShowKey] = useState(false);
 
   useEffect(() => {
     api(url)
@@ -69,6 +71,10 @@ export function TestResults({ testId }: { testId: string }) {
       <button onClick={() => setVersion((v) => v + 1)}>Yangilash</button>
       {data?.canPublish && (
         <button onClick={publish}>Natijalarni e'lon qilish</button>
+      )}
+      <button onClick={() => setShowKey(!showKey)}>Javoblar kaliti</button>
+      {showKey && (
+        <AnswerKey testId={testId} onSaved={() => setVersion((v) => v + 1)} />
       )}
       {error && <p>{error}</p>}
       {!data && !error && <p>Yuklanmoqda...</p>}
