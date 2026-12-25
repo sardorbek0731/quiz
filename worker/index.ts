@@ -6,6 +6,7 @@ import { registerStudent } from "./students";
 import { handleMembers } from "./members";
 import { handleStudentGroups } from "./studentGroups";
 import { createQuestion, deleteQuestion, listQuestions } from "./questions";
+import { createTest, listTests } from "./tests";
 
 async function route(
   request: Request,
@@ -76,6 +77,15 @@ async function route(
       return createQuestion(request, env, teacher.uid);
     if (request.method === "DELETE")
       return deleteQuestion(request, env, teacher.uid);
+  }
+
+  if (pathname === "/api/teacher/tests") {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    if (request.method === "GET") return listTests(env, teacher.uid);
+    if (request.method === "POST") return createTest(request, env, teacher.uid);
   }
 
   return Response.json({ error: "Topilmadi" }, { status: 404 });
