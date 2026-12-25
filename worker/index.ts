@@ -7,75 +7,90 @@ import { handleMembers } from "./members";
 import { handleStudentGroups } from "./studentGroups";
 import { createQuestion, deleteQuestion, listQuestions } from "./questions";
 
+async function route(
+  request: Request,
+  env: Env & ServiceEnv,
+): Promise<Response> {
+  const { pathname } = new URL(request.url);
+
+  if (pathname === "/api/health") {
+    return Response.json({ ok: true });
+  }
+
+  if (pathname === "/api/admin/me") {
+    const admin = await getAdmin(request, env);
+    if (!admin) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    await getAccessToken(env);
+    return Response.json({ ...admin, service: true });
+  }
+
+  if (pathname === "/api/admin/teachers") {
+    if (!(await getAdmin(request, env))) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    if (request.method === "GET") return listTeachers(env);
+    if (request.method === "POST") return createTeacher(request, env);
+  }
+
+  if (pathname === "/api/teacher/groups") {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    if (request.method === "GET") return listGroups(env, teacher.uid);
+    if (request.method === "POST")
+      return createGroup(request, env, teacher.uid);
+  }
+
+  if (pathname === "/api/register" && request.method === "POST") {
+    return registerStudent(request, env);
+  }
+
+  if (pathname === "/api/teacher/members") {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    return handleMembers(request, env, teacher.uid);
+  }
+
+  if (pathname === "/api/student/groups") {
+    const student = await getUser(request, env, "student");
+    if (!student) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    return handleStudentGroups(request, env, student.uid);
+  }
+
+  if (pathname === "/api/teacher/questions") {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    if (request.method === "GET") return listQuestions(env, teacher.uid);
+    if (request.method === "POST")
+      return createQuestion(request, env, teacher.uid);
+    if (request.method === "PUT")
+      return createQuestion(request, env, teacher.uid);
+    if (request.method === "DELETE")
+      return deleteQuestion(request, env, teacher.uid);
+  }
+
+  return Response.json({ error: "Topilmadi" }, { status: 404 });
+}
+
 export default {
   async fetch(request: Request, env: Env & ServiceEnv): Promise<Response> {
-    const { pathname } = new URL(request.url);
-
-    if (pathname === "/api/health") {
-      return Response.json({ ok: true });
+    try {
+      return await route(request, env);
+    } catch (error) {
+      console.error(error);
+      return Response.json(
+        { error: "Serverda xatolik yuz berdi, qayta urinib ko'ring" },
+        { status: 500 },
+      );
     }
-
-    if (pathname === "/api/admin/me") {
-      const admin = await getAdmin(request, env);
-      if (!admin) {
-        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
-      }
-      await getAccessToken(env);
-      return Response.json({ ...admin, service: true });
-    }
-
-    if (pathname === "/api/admin/teachers") {
-      if (!(await getAdmin(request, env))) {
-        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
-      }
-      if (request.method === "GET") return listTeachers(env);
-      if (request.method === "POST") return createTeacher(request, env);
-    }
-
-    if (pathname === "/api/teacher/groups") {
-      const teacher = await getUser(request, env, "teacher");
-      if (!teacher) {
-        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
-      }
-      if (request.method === "GET") return listGroups(env, teacher.uid);
-      if (request.method === "POST")
-        return createGroup(request, env, teacher.uid);
-    }
-
-    if (pathname === "/api/register" && request.method === "POST") {
-      return registerStudent(request, env);
-    }
-
-    if (pathname === "/api/teacher/members") {
-      const teacher = await getUser(request, env, "teacher");
-      if (!teacher) {
-        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
-      }
-      return handleMembers(request, env, teacher.uid);
-    }
-
-    if (pathname === "/api/student/groups") {
-      const student = await getUser(request, env, "student");
-      if (!student) {
-        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
-      }
-      return handleStudentGroups(request, env, student.uid);
-    }
-
-    if (pathname === "/api/teacher/questions") {
-      const teacher = await getUser(request, env, "teacher");
-      if (!teacher) {
-        return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
-      }
-      if (request.method === "GET") return listQuestions(env, teacher.uid);
-      if (request.method === "POST")
-        return createQuestion(request, env, teacher.uid);
-      if (request.method === "PUT")
-        return createQuestion(request, env, teacher.uid);
-      if (request.method === "DELETE")
-        return deleteQuestion(request, env, teacher.uid);
-    }
-
-    return Response.json({ error: "Topilmadi" }, { status: 404 });
   },
 };
