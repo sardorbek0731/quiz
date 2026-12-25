@@ -118,7 +118,12 @@ export function TakeTest({
   const seconds = Math.ceil(left / 1000);
 
   return (
-    <div>
+    <div
+      style={{ userSelect: "none" }}
+      onCopy={(e) => e.preventDefault()}
+      onCut={(e) => e.preventDefault()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
       <h2>{attempt.title}</h2>
       <p>Diqqat: boshqa oynaga o'tishlar o'qituvchiga ko'rinadi.</p>
       <p>
