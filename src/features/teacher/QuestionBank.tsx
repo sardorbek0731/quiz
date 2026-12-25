@@ -13,6 +13,7 @@ interface Question {
 export function QuestionBank() {
   const [questions, setQuestions] = useState<Question[] | null>(null);
   const [version, setVersion] = useState(0);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [topic, setTopic] = useState("");
   const [text, setText] = useState("");
   const [type, setType] = useState<Question["type"]>("single");
@@ -30,6 +31,28 @@ export function QuestionBank() {
       .catch(() => setMessage("Savollarni yuklab bo'lmadi"));
   }, [version]);
 
+  function resetForm() {
+    setEditingId(null);
+    setText("");
+    setOptions(["", ""]);
+    setCorrect([]);
+  }
+
+  function startEdit(question: Question) {
+    setEditingId(question.id);
+    setTopic(question.topic);
+    setText(question.text);
+    setType(question.type);
+    setOptions(question.options.map((o) => o.text));
+    setCorrect(
+      question.options.flatMap((o, i) =>
+        question.correct.includes(o.id) ? [i] : [],
+      ),
+    );
+    setMessage("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   function toggle(index: number) {
     if (type === "single") return setCorrect([index]);
     setCorrect((current) =>
@@ -39,21 +62,30 @@ export function QuestionBank() {
     );
   }
 
+  function removeOption(index: number) {
+    setOptions(options.filter((_, i) => i !== index));
+    setCorrect(
+      correct.filter((i) => i !== index).map((i) => (i > index ? i - 1 : i)),
+    );
+  }
+
   async function save() {
     if (!correct.length) return setMessage("To'g'ri javobni belgilang");
     setBusy(true);
     setMessage("");
     try {
-      const response = await api("/api/teacher/questions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topic, text, type, options, correct }),
-      });
+      const response = await api(
+        editingId
+          ? `/api/teacher/questions?id=${editingId}`
+          : "/api/teacher/questions",
+        {
+          method: editingId ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topic, text, type, options, correct }),
+        },
+      );
       if (response.ok) {
-        // Mavzu va tur qoladi, keyingi savol tezroq kiritiladi
-        setText("");
-        setOptions(["", ""]);
-        setCorrect([]);
+        resetForm();
         setMessage("Savol saqlandi ✅");
         setVersion((v) => v + 1);
       } else {
@@ -66,9 +98,26 @@ export function QuestionBank() {
     setBusy(false);
   }
 
+  async function remove(id: string) {
+    if (!confirm("Savol o'chirilsinmi?")) return;
+    setBusy(true);
+    try {
+      const response = await api(`/api/teacher/questions?id=${id}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) throw new Error();
+      if (editingId === id) resetForm();
+      setMessage("Savol o'chirildi");
+      setVersion((v) => v + 1);
+    } catch {
+      setMessage("Savol o'chirilmadi");
+    }
+    setBusy(false);
+  }
+
   return (
     <div>
-      <h2>Yangi savol</h2>
+      <h2>{editingId ? "Savolni tahrirlash" : "Yangi savol"}</h2>
       <input
         placeholder="Mavzu"
         value={topic}
@@ -111,6 +160,9 @@ export function QuestionBank() {
               )
             }
           />
+          {options.length > 2 && (
+            <button onClick={() => removeOption(index)}>✕</button>
+          )}
         </div>
       ))}
 
@@ -121,15 +173,22 @@ export function QuestionBank() {
         Variant qo'shish
       </button>
       <button disabled={busy} onClick={save}>
-        {busy ? "Saqlanmoqda..." : "Savolni saqlash"}
+        {busy ? "Kutilmoqda..." : "Savolni saqlash"}
       </button>
+      {editingId && <button onClick={resetForm}>Bekor qilish</button>}
       {message && <p>{message}</p>}
 
       <h2>Savollar banki ({questions?.length ?? "..."})</h2>
       <ul>
         {questions?.map((question) => (
           <li key={question.id}>
-            <strong>{question.topic}:</strong> {question.text}
+            <strong>{question.topic}:</strong> {question.text}{" "}
+            <button disabled={busy} onClick={() => startEdit(question)}>
+              Tahrirlash
+            </button>
+            <button disabled={busy} onClick={() => remove(question.id)}>
+              O'chirish
+            </button>
             <ul>
               {question.options.map((option) => (
                 <li key={option.id}>

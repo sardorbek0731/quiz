@@ -5,7 +5,7 @@ import { createTeacher, listTeachers } from "./users";
 import { registerStudent } from "./students";
 import { handleMembers } from "./members";
 import { handleStudentGroups } from "./studentGroups";
-import { createQuestion, listQuestions } from "./questions";
+import { createQuestion, deleteQuestion, listQuestions } from "./questions";
 
 export default {
   async fetch(request: Request, env: Env & ServiceEnv): Promise<Response> {
@@ -70,6 +70,10 @@ export default {
       if (request.method === "GET") return listQuestions(env, teacher.uid);
       if (request.method === "POST")
         return createQuestion(request, env, teacher.uid);
+      if (request.method === "PUT")
+        return createQuestion(request, env, teacher.uid);
+      if (request.method === "DELETE")
+        return deleteQuestion(request, env, teacher.uid);
     }
 
     return Response.json({ error: "Topilmadi" }, { status: 404 });

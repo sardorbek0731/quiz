@@ -6,6 +6,39 @@ const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 const text = (value: string) => ({ stringValue: value });
 
+async function isOwner(env: Env & ServiceEnv, id: string, teacherId: string) {
+  if (!/^[0-9a-f-]{36}$/.test(id)) return false;
+  const response = await firestore(env, "batchGet", {
+    documents: [
+      `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/questions/${id}`,
+    ],
+  });
+  if (!response.ok) throw new Error("Firestore o'qilmadi");
+  const [row] = (await response.json()) as {
+    found?: { fields: { teacherId: { stringValue: string } } };
+  }[];
+  return row.found?.fields.teacherId.stringValue === teacherId;
+}
+
+export async function deleteQuestion(
+  request: Request,
+  env: Env & ServiceEnv,
+  teacherId: string,
+) {
+  const id = new URL(request.url).searchParams.get("id") ?? "";
+  if (!(await isOwner(env, id, teacherId))) return fail("Savol topilmadi", 404);
+
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const response = await firestore(env, "commit", {
+    writes: [
+      { delete: `${root}/questions/${id}` },
+      { delete: `${root}/answerKeys/${id}` },
+    ],
+  });
+  if (!response.ok) return fail("Savol o'chirilmadi", 500);
+  return Response.json({ ok: true });
+}
+
 export async function createQuestion(
   request: Request,
   env: Env & ServiceEnv,
@@ -48,7 +81,14 @@ export async function createQuestion(
   if (type === "single" && correct.length !== 1)
     return fail("Bitta to'g'ri javob belgilang");
 
-  const id = crypto.randomUUID();
+  const existingId = new URL(request.url).searchParams.get("id");
+  if (
+    request.method === "PUT" &&
+    !(await isOwner(env, existingId ?? "", teacherId))
+  ) {
+    return fail("Savol topilmadi", 404);
+  }
+  const id = request.method === "PUT" ? existingId! : crypto.randomUUID();
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const optionId = (index: number) => "abcdef"[index];
 
