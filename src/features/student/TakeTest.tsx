@@ -111,28 +111,43 @@ export function TakeTest({
   }, [attempt.testId]);
 
   // Javoblar navbat bilan yuboriladi, eski javob yangisini bosib ketmaydi
-  function save(questionId: string, optionIds: string[]) {
-    setSaving((n) => n + 1);
-    queue.current = queue.current.then(async () => {
-      try {
-        const response = await api(
-          `/api/student/attempt?testId=${attempt.testId}`,
-          {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ questionId, optionIds }),
-          },
-        );
-        if (response.status === 409) setMoved(true);
-        if (response.status === 404) return setCancelled(true);
-        if (!response.ok) throw new Error();
-        setFailed((ids) => ids.filter((id) => id !== questionId));
-      } catch {
-        setFailed((ids) => [...new Set([...ids, questionId])]);
-      }
-      setSaving((n) => n - 1);
-    });
-  }
+  const save = useCallback(
+    (questionId: string, optionIds: string[]) => {
+      setSaving((n) => n + 1);
+      queue.current = queue.current.then(async () => {
+        try {
+          const response = await api(
+            `/api/student/attempt?testId=${attempt.testId}`,
+            {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ questionId, optionIds }),
+            },
+          );
+          if (response.status === 409) setMoved(true);
+          if (response.status === 404) return setCancelled(true);
+          if (!response.ok) throw new Error();
+          setFailed((ids) => ids.filter((id) => id !== questionId));
+        } catch {
+          setFailed((ids) => [...new Set([...ids, questionId])]);
+        }
+        setSaving((n) => n - 1);
+      });
+    },
+    [attempt.testId],
+  );
+
+  // Saqlanmagan javoblar har 5 soniyada va internet qaytganda qayta yuboriladi
+  useEffect(() => {
+    if (!failed.length || saving > 0 || moved || cancelled) return;
+    const retry = () => failed.forEach((id) => save(id, answers[id]));
+    const timer = setTimeout(retry, 5000);
+    window.addEventListener("online", retry, { once: true });
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [failed, saving, moved, cancelled, answers, save]);
 
   function choose(questionId: string, optionIds: string[]) {
     setAnswers((current) => ({ ...current, [questionId]: optionIds }));
@@ -208,14 +223,9 @@ export function TakeTest({
         {saving > 0
           ? "Saqlanmoqda..."
           : failed.length
-            ? "Ba'zi javoblar saqlanmadi"
+            ? "Javob saqlanmadi. Sahifani yopmang, o'zi qayta yuboriladi."
             : "Saqlandi ✅"}
       </p>
-      {failed.length > 0 && saving === 0 && (
-        <button onClick={() => failed.forEach((id) => save(id, answers[id]))}>
-          Qayta yuborish
-        </button>
-      )}
       <button
         disabled={saving > 0 || (failed.length > 0 && left > 0)}
         onClick={() => confirm("Test yakunlansinmi?") && finish()}
