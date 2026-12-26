@@ -1,7 +1,7 @@
 import { getAdmin, getUser, type Env } from "./auth";
 import { createGroup, listGroups, updateGroup } from "./groups";
 import { type ServiceEnv } from "./google";
-import { createTeacher, listTeachers } from "./users";
+import { createTeacher } from "./users";
 import { registerStudent } from "./students";
 import { handleMembers } from "./members";
 import { handleStudentGroups } from "./studentGroups";
@@ -39,12 +39,11 @@ async function route(
     return Response.json({ ok: true });
   }
 
-  if (pathname === "/api/admin/teachers") {
+  if (pathname === "/api/admin/teachers" && request.method === "POST") {
     if (!(await getAdmin(request, env))) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
-    if (request.method === "GET") return listTeachers(env);
-    if (request.method === "POST") return createTeacher(request, env);
+    return createTeacher(request, env);
   }
 
   if (pathname === "/api/teacher/groups") {
