@@ -3,6 +3,7 @@ import { UserList } from "./UserList";
 import { signOut } from "firebase/auth";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
+import { ChangePassword } from "../auth/ChangePassword";
 
 async function createTeacher(_message: string, formData: FormData) {
   try {
@@ -54,6 +55,7 @@ export function AdminPage() {
 
       {message && <p>{message}</p>}
       <UserList key={version} />
+      <ChangePassword />
       <button onClick={() => signOut(auth)}>Chiqish</button>
     </div>
   );

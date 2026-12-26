@@ -5,6 +5,7 @@ import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
 import { StudentTests } from "./StudentTests";
 import { TakeTest, type Attempt, type Result } from "./TakeTest";
+import { ChangePassword } from "../auth/ChangePassword";
 
 interface Group {
   id: string;
@@ -113,6 +114,8 @@ export function StudentPage() {
           "finished" in data ? setResult(data) : setAttempt(data)
         }
       />
+
+      <ChangePassword />
 
       <button onClick={() => signOut(auth)}>Chiqish</button>
     </div>

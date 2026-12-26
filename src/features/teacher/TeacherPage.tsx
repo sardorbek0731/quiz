@@ -6,6 +6,7 @@ import { useAuth } from "../auth/authContext";
 import { GroupMembers } from "./GroupMembers";
 import { QuestionBank } from "./QuestionBank";
 import { TestManager } from "./TestManager";
+import { ChangePassword } from "../auth/ChangePassword";
 
 interface Group {
   id: string;
@@ -113,6 +114,8 @@ export function TeacherPage() {
       <QuestionBank />
 
       <TestManager />
+
+      <ChangePassword />
 
       <button onClick={() => signOut(auth)}>Chiqish</button>
     </div>
