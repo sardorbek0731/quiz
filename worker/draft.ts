@@ -1,7 +1,9 @@
+import type { TimingMode } from "./timing";
+
 export const isId = (id: string) => /^[0-9a-f-]{36}$/.test(id);
 
 // Date.parse ayrim xato sanalarni (masalan, 30-fevralni) keyingi oyga o'tkazadi.
-function validTime(value: string) {
+export function validTime(value: string) {
   const pattern =
     /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
   if (!pattern.test(value) || !Number.isFinite(Date.parse(value))) return false;
@@ -17,6 +19,7 @@ export interface Draft {
   duration: number | null;
   opensAt: string;
   closesAt: string;
+  timingMode: TimingMode;
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   results: string;
@@ -30,6 +33,7 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   const duration = body.duration === "" ? null : (body.duration ?? null);
   const opensAt = body.opensAt ?? "";
   const closesAt = body.closesAt ?? "";
+  const timingMode = body.timingMode ?? "fixed";
   const results = body.results ?? "afterClose";
   const questionIds = body.questionIds ?? [];
 
@@ -55,6 +59,9 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   }
   if (opensAt && closesAt && Date.parse(closesAt) <= Date.parse(opensAt)) {
     return "Yopilish vaqti ochilish vaqtidan keyin bo'lsin";
+  }
+  if (timingMode !== "fixed" && timingMode !== "full") {
+    return "Vaqt rejimini tekshiring";
   }
   if (
     typeof results !== "string" ||
@@ -96,6 +103,7 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
     duration,
     opensAt: opensAt && new Date(opensAt).toISOString(),
     closesAt: closesAt && new Date(closesAt).toISOString(),
+    timingMode,
     shuffleQuestions,
     shuffleOptions,
     results,
@@ -115,5 +123,12 @@ export function publishError(draft: Draft) {
     return "E'lon qilish uchun yetishmayapti: " + missing.join(", ");
   if (Date.parse(draft.closesAt) <= Date.now()) {
     return "Yopilish vaqti o'tib ketgan. Qoralamadagi vaqtni yangilang.";
+  }
+  if (
+    draft.timingMode === "fixed" &&
+    Date.parse(draft.closesAt) - Date.parse(draft.opensAt) <
+      draft.duration! * 60_000
+  ) {
+    return "Qat'iy rejimda test ochiq turadigan vaqt davomiylikdan qisqa. Jadvalni uzaytiring yoki to'liq vaqtni tanlang.";
   }
 }

@@ -1,6 +1,12 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
+import {
+  answersClosed,
+  attemptDeadline,
+  initialDeadline,
+  timingMode,
+} from "./timing";
 
 type Value = {
   stringValue?: string;
@@ -53,22 +59,38 @@ export async function startAttempt(
   if (member?.status.stringValue !== "approved")
     return fail("Test topilmadi", 404);
 
-  const content = await read(`testContent/${testId}`);
-  if (!content) throw new Error("Test savollari topilmadi");
-  const questions = list(content.questions).map((v) => v.mapValue!.fields!);
-
+  const params = new URL(request.url).searchParams;
+  const preview = params.has("preview");
   const path = `attempts/${testId}_${uid}`;
   let attempt = await read(path);
+  if (preview && attempt) return Response.json({ alreadyStarted: true });
+  if (!attempt && params.has("sync")) return fail("Urinish topilmadi", 404);
+  if (!attempt && params.has("resume"))
+    return fail("Test holati o'zgardi. Ro'yxatni tekshiring.");
+
+  const content = preview ? undefined : await read(`testContent/${testId}`);
+  if (!preview && !content) throw new Error("Test savollari topilmadi");
+  const questions = list(content?.questions).map((v) => v.mapValue!.fields!);
 
   if (!attempt) {
+    const permission = await read(`permissions/${testId}_${uid}`);
     const now = Date.now();
     const closesAt = Date.parse(test.closesAt.timestampValue!);
-    const permission = await read(`permissions/${testId}_${uid}`);
     const retake =
       now < Date.parse(permission?.expiresAt?.timestampValue ?? "");
     if (!retake && now < Date.parse(test.opensAt.timestampValue!))
       return fail("Test hali ochilmagan");
     if (!retake && now >= closesAt) return fail("Test yopilgan");
+    const mode = retake ? "full" : timingMode(test);
+    const deadline = initialDeadline(test, mode, now);
+    if (preview) {
+      return Response.json({
+        availableMs: deadline - now,
+        timingMode: mode,
+        closesAt: test.closesAt.timestampValue,
+        retake,
+      });
+    }
 
     // Eski testlarda bitta sozlama ikkala tartibni ham boshqaradi.
     const legacy = test.shuffle?.booleanValue ?? true;
@@ -90,9 +112,6 @@ export async function startAttempt(
       };
     });
 
-    const end = now + Number(test.duration.integerValue) * 60_000;
-    const deadline = retake ? end : Math.min(end, closesAt);
-
     await firestore(env, "commit", {
       writes: [
         {
@@ -103,6 +122,7 @@ export async function startAttempt(
               studentId: text(uid),
               teacherId: test.teacherId,
               startedAt: { timestampValue: new Date(now).toISOString() },
+              timingMode: text(mode),
               deadline: { timestampValue: new Date(deadline).toISOString() },
               status: text("active"),
               order: { arrayValue: { values: order } },
@@ -118,15 +138,15 @@ export async function startAttempt(
     if (!attempt) return fail("Test boshlanmadi, qayta urinib ko'ring", 500);
   }
 
-  const remaining = Date.parse(attempt.deadline.timestampValue!) - Date.now();
+  const remaining = attemptDeadline(test, attempt) - Date.now();
   if (attempt.status.stringValue !== "active" || remaining <= 0) {
-    return finishAttempt(request, env, uid);
+    return finishAttempt(request, env, uid, "expired");
   }
 
   // Oxirgi ochgan qurilma faol bo'ladi
   const device = request.headers.get("X-Device") ?? "";
   if (attempt.deviceId?.stringValue !== device) {
-    if (new URL(request.url).searchParams.has("sync")) {
+    if (params.has("sync")) {
       return fail("Test boshqa qurilmada ochilgan", 409);
     }
     const moved = await firestore(env, "commit", {
@@ -193,21 +213,28 @@ export async function saveAnswer(
     ? [...new Set(body.optionIds.map(String))]
     : null;
 
-  const name = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/attempts/${testId}_${uid}`;
-  const response = await firestore(env, "batchGet", { documents: [name] });
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const name = `${root}/attempts/${testId}_${uid}`;
+  const testName = `${root}/tests/${testId}`;
+  const response = await firestore(env, "batchGet", {
+    documents: [name, testName],
+  });
   if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const [row] = (await response.json()) as {
-    found?: { fields: Fields; updateTime: string };
+  const rows = (await response.json()) as {
+    found?: { name: string; fields: Fields; updateTime: string };
   }[];
-  const attempt = row.found?.fields;
-  if (!attempt) return fail("Urinish topilmadi", 404);
+  const doc = rows.find((row) => row.found?.name === name)?.found;
+  const test = rows.find((row) => row.found?.name === testName)?.found?.fields;
+  if (test?.status.stringValue !== "published")
+    return fail("Test topilmadi", 404);
+  if (!doc) return fail("Urinish topilmadi", 404);
+  const attempt = doc.fields;
 
-  // Tarmoq kechikishi uchun 5 soniya zaxira
   if (
     attempt.status.stringValue !== "active" ||
-    Date.now() > Date.parse(attempt.deadline.timestampValue!) + 5000
+    answersClosed(test, attempt, Date.now())
   ) {
-    return fail("Vaqt tugagan, javob saqlanmadi");
+    return fail("Vaqt tugagan, javob saqlanmadi", 410);
   }
 
   if (
@@ -243,7 +270,7 @@ export async function saveAnswer(
           },
         },
         updateMask: { fieldPaths: [`answers.\`${questionId}\``] },
-        currentDocument: { updateTime: row.found!.updateTime },
+        currentDocument: { updateTime: doc.updateTime },
       },
     ],
   });
@@ -255,6 +282,7 @@ export async function finishAttempt(
   request: Request,
   env: Env & ServiceEnv,
   uid: string,
+  reason: "manual" | "expired" = "manual",
 ) {
   const testId = new URL(request.url).searchParams.get("testId") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
@@ -280,8 +308,10 @@ export async function finishAttempt(
 
   if (attempt.fields.status.stringValue === "active") {
     const device = attempt.fields.deviceId?.stringValue;
-    const expired =
-      Date.now() > Date.parse(attempt.fields.deadline.timestampValue!);
+    const expired = Date.now() >= attemptDeadline(test, attempt.fields);
+    if (reason === "expired" && !expired) {
+      return fail("Urinish muddati yangilandi. Davom eting.");
+    }
     if (!expired && device && device !== request.headers.get("X-Device")) {
       return fail("Test boshqa qurilmada ochilgan", 409);
     }

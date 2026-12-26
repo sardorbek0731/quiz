@@ -1,6 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
+import { attemptDeadline, timingMode } from "./timing";
 
 type Value = {
   stringValue?: string;
@@ -65,6 +66,8 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
             duration: Number(f.duration.integerValue),
             opensAt: f.opensAt.timestampValue!,
             closesAt: f.closesAt.timestampValue!,
+            timingMode: timingMode(f),
+            fields: f,
           },
         ];
       });
@@ -85,7 +88,7 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
   const now = Date.now();
 
   return Response.json(
-    tests.map((test) => {
+    tests.map(({ fields, ...test }) => {
       const attempt = docs.get(`${root}/attempts/${test.id}_${uid}`);
       const permission = docs.get(`${root}/permissions/${test.id}_${uid}`);
       const retake =
@@ -95,13 +98,13 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
       if (attempt) {
         const running =
           attempt.status.stringValue === "active" &&
-          now < Date.parse(attempt.deadline.timestampValue!);
+          now < attemptDeadline(fields, attempt);
         state = running ? "resume" : "done";
       } else if (retake) state = "open";
-      else if (now < Date.parse(test.opensAt)) state = "upcoming";
-      else state = now < Date.parse(test.closesAt) ? "open" : "missed";
+      else if (now >= Date.parse(test.closesAt)) state = "missed";
+      else state = now < Date.parse(test.opensAt) ? "upcoming" : "open";
 
-      return { ...test, state };
+      return { ...test, state, retake: !attempt && retake };
     }),
   );
 }

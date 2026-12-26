@@ -3,6 +3,7 @@ import { firestore } from "./groups";
 import { handleMembers } from "./members";
 import { finishAttempt } from "./attempts";
 import type { Env } from "./auth";
+import { answersClosed } from "./timing";
 
 type Value = {
   stringValue?: string;
@@ -207,13 +208,17 @@ export async function handleResults(
       score = Number(attempt.score.integerValue);
       total = Number(attempt.total.integerValue);
     } else if (attempt) {
-      const expired =
-        Date.now() > Date.parse(attempt.deadline.timestampValue!) + 5000;
+      const expired = answersClosed(test, attempt, Date.now());
       state = expired ? "expired" : "active";
       // Vaqti tugaganlar shu yerda tekshiriladi, bir so'rovda ko'pi bilan 4 ta
       if (expired && checked < 4) {
         checked++;
-        const finished = await finishAttempt(request, env, member.uid);
+        const finished = await finishAttempt(
+          request,
+          env,
+          member.uid,
+          "expired",
+        );
         if (finished.ok) state = "checked";
       }
     }

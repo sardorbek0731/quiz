@@ -17,6 +17,8 @@ interface Test {
   title: string;
   duration: number | null;
   opensAt: string;
+  closesAt: string;
+  timingMode: "fixed" | "full";
   status: string;
   revision: string;
 }
@@ -27,6 +29,7 @@ interface Draft {
   duration: number | null;
   opensAt: string;
   closesAt: string;
+  timingMode: Test["timingMode"];
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   results: string;
@@ -124,8 +127,13 @@ export function TestManager() {
           <li key={test.id}>
             {test.title}
             {test.duration !== null && `, ${test.duration} daqiqa`}
-            {test.opensAt && `, ${new Date(test.opensAt).toLocaleString()}`} (
-            {statusLabels[test.status]}){" "}
+            {test.opensAt && `, ${new Date(test.opensAt).toLocaleString()} dan`}
+            {test.closesAt &&
+              ` ${new Date(test.closesAt).toLocaleString()} gacha`}
+            {test.timingMode === "full"
+              ? ", to'liq vaqt"
+              : ", qat'iy yakunlash"}{" "}
+            ({statusLabels[test.status]}){" "}
             {test.status === "draft" ? (
               <>
                 <button
@@ -159,7 +167,11 @@ export function TestManager() {
             )}
             {shownId === test.id && <TestResults testId={test.id} />}
             {test.status === "published" && (
-              <TestControls testId={test.id} onDone={reload} />
+              <TestControls
+                testId={test.id}
+                fullTime={test.timingMode === "full"}
+                onDone={reload}
+              />
             )}
           </li>
         ))}
@@ -241,6 +253,7 @@ function TestForm({
               : null,
             opensAt: iso("opensAt"),
             closesAt: iso("closesAt"),
+            timingMode: form.get("timingMode"),
             shuffleQuestions: form.has("shuffleQuestions"),
             shuffleOptions: form.has("shuffleOptions"),
             results: form.get("results"),
@@ -322,6 +335,30 @@ function TestForm({
           />
         </label>
         <br />
+        <fieldset>
+          <legend>Vaqt rejimi</legend>
+          <label>
+            <input
+              type="radio"
+              name="timingMode"
+              value="fixed"
+              defaultChecked={draft?.timingMode !== "full"}
+            />{" "}
+            Qat'iy yakunlash. Yopilish vaqtida oddiy urinishlar tugaydi. Kech
+            kirgan o'quvchiga kamroq vaqt qoladi.
+          </label>
+          <br />
+          <label>
+            <input
+              type="radio"
+              name="timingMode"
+              value="full"
+              defaultChecked={draft?.timingMode === "full"}
+            />{" "}
+            To'liq vaqt berish. Yopilishgacha kirgan o'quvchi testni to'liq
+            belgilangan vaqt davomida ishlaydi.
+          </label>
+        </fieldset>
         <label>
           <input
             name="shuffleQuestions"

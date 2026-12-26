@@ -57,6 +57,27 @@ Eski qoralamada savolning avvalgi versiyasi saqlanmagan bo‘lsa, o‘qituvchi u
 
 Tartib urinish boshlanganda bir marta belgilanadi. Sahifa yangilanganda, boshqa qurilmaga o‘tilganda yoki urinish davom ettirilganda u o‘zgarmaydi. Eski testda bitta aralashtirish sozlamasi bo‘lsa, uning qiymati ikkala sozlamaga ham qo‘llanadi.
 
+### 1.4. Test ochilishi, yopilishi va urinish davomiyligi
+
+**Kelishildi (C varianti).** O‘qituvchi test uchun ikki vaqt rejimidan birini tanlaydi. Yangi qoralamalarda va rejimi avval saqlanmagan testlarda standart tanlov “Qat’iy yakunlash” bo‘ladi. Ikkala rejimda ham testga ochilish paytidan boshlab kirish mumkin. Yopilish paytida yangi oddiy urinish qabul qilinmaydi.
+
+| 10:00–11:00 oralig‘ida, davomiyligi 30 daqiqa | Qat’iy yakunlash | To‘liq vaqt berish |
+|---|---|---|
+| O‘quvchi 10:15 da boshladi | 10:45 gacha | 10:45 gacha |
+| O‘quvchi 10:55 da boshladi | 11:00 gacha | 11:25 gacha |
+| O‘qituvchi testni erta yopdi | Oddiy urinishlar shu paytda tugaydi | Boshlangan urinishlar davom etadi |
+| O‘qituvchi yopilishdan oldin muddatni uzaytirdi | Faol o‘quvchi boshlaganidan hisoblaganda ko‘pi bilan 30 daqiqa oladi | Boshlangan urinishning tugash vaqti o‘zgarmaydi |
+
+Server o‘quvchi tasdiqlashidan oldin taxminiy vaqtni hisoblaydi. Shu paytda urinish yaratilmaydi. O‘quvchi tasdiqlagach, server kirish huquqi va muddatni yana tekshiradi. Qat’iy rejimda ochilish va yopilish orasidagi vaqt davomiylikdan qisqa bo‘lsa, qoralama saqlanadi, lekin e’lon qilinmaydi. To‘liq vaqt rejimida qisqa kirish oralig‘iga ruxsat bor.
+
+**Alohida holatlar**
+
+- Testni qayta ochish muddati tugagan urinishni avtomatik tiklamaydi. O‘qituvchi bergan qayta ishlash ruxsati o‘z muddati ichida to‘liq vaqt bilan boshlash imkonini beradi.
+- Alohida berilgan qo‘shimcha daqiqalar joriy tugash vaqtidan, muddat o‘tgan va urinish hali topshirilmagan bo‘lsa hozirgi vaqtdan boshlab hisoblanadi. Jadval o‘zgarsa, o‘quvchi uchun keyinroq tugaydigan muddat amal qiladi.
+- Avval boshlangan, vaqt rejimi saqlanmagan urinishlar o‘zining saqlangan muddatini saqlab qoladi. Ularda avval berilgan alohida vaqtni oddiy muddatdan ajratib bo‘lmaydi.
+- Shaxsiy muddatdan keyingi 5 soniyalik tarmoq zaxirasi qat’iy yopilishdan o‘tmaydi. Server yopilishni darhol hisobga oladi. Ekrandagi taymer keyingi sinxronlashda yoki javob yuborilganda yangilanadi.
+- “Test yopilgandan keyin” tanlansa, o‘quvchi ballini urinishni topshirgach va umumiy kirish yopilgach ko‘radi. Boshqa o‘quvchilar hali to‘liq vaqt rejimida ishlayotgan bo‘lishi mumkin.
+
 ## Mahalliy tekshiruv
 
 Node.js 24 bilan loyiha papkasida `npm test` buyrug‘ini ishga tushiring. Sinovlar server funksiyalarini chaqiradi va Firestore javoblarini xotirada taqlid qiladi. Haqiqiy bazaga ulanilmaydi. Lint va build uchun `npm run lint` hamda `npm run build` buyruqlari ishlatiladi.

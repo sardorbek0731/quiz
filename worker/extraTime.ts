@@ -1,6 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
+import { attemptDeadline } from "./timing";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -29,24 +30,40 @@ export async function addTime(
   }
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const attemptName = `${root}/attempts/${testId}_${studentId}`;
+  const testName = `${root}/tests/${testId}`;
   const found = await firestore(env, "batchGet", {
-    documents: [`${root}/attempts/${testId}_${studentId}`],
+    documents: [attemptName, testName],
   });
   if (!found.ok) throw new Error("Firestore o'qilmadi");
-  const [row] = (await found.json()) as {
+  const rows = (await found.json()) as {
     found?: {
       name: string;
       updateTime: string;
-      fields: Record<string, { stringValue?: string; timestampValue?: string }>;
+      fields: Record<
+        string,
+        { stringValue?: string; timestampValue?: string; integerValue?: string }
+      >;
     };
   }[];
-  const attempt = row.found;
+  const attempt = rows.find((row) => row.found?.name === attemptName)?.found;
+  const test = rows.find((row) => row.found?.name === testName)?.found?.fields;
+  if (
+    test?.teacherId.stringValue !== teacherId ||
+    test.status.stringValue !== "published"
+  ) {
+    return fail("Faol test topilmadi", 404);
+  }
   if (attempt?.fields.teacherId.stringValue !== teacherId)
     return fail("Urinish topilmadi", 404);
   if (attempt.fields.status.stringValue !== "active")
     return fail("Urinish yakunlangan");
 
-  const current = Date.parse(attempt.fields.deadline.timestampValue!);
+  const current = attemptDeadline(test, attempt.fields);
+  const field =
+    attempt.fields.timingMode?.stringValue === "fixed"
+      ? "extraUntil"
+      : "deadline";
   const deadline = new Date(
     Math.max(current, Date.now()) + minutes * 60_000,
   ).toISOString();
@@ -56,9 +73,9 @@ export async function addTime(
       {
         update: {
           name: attempt.name,
-          fields: { deadline: { timestampValue: deadline } },
+          fields: { [field]: { timestampValue: deadline } },
         },
-        updateMask: { fieldPaths: ["deadline"] },
+        updateMask: { fieldPaths: [field] },
         currentDocument: { updateTime: attempt.updateTime },
       },
       {

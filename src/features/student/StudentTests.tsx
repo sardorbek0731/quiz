@@ -9,6 +9,8 @@ interface Test {
   duration: number;
   opensAt: string;
   closesAt: string;
+  timingMode: "fixed" | "full";
+  retake: boolean;
   state: "upcoming" | "open" | "resume" | "done" | "missed";
 }
 
@@ -22,6 +24,25 @@ const labels = {
 
 const actions = { open: "Boshlash", resume: "Davom ettirish", done: "Natija" };
 
+interface Preview {
+  availableMs: number;
+  closesAt: string;
+  timingMode: Test["timingMode"];
+  retake: boolean;
+}
+
+function startMessage(title: string, preview: Preview) {
+  const seconds = Math.ceil(preview.availableMs / 1000);
+  const time = seconds >= 60 ? [Math.floor(seconds / 60) + " daqiqa"] : [];
+  if (seconds % 60) time.push((seconds % 60) + " soniya");
+  const note = preview.retake
+    ? "Qayta ishlash uchun to'liq vaqt beriladi."
+    : preview.timingMode === "full"
+      ? "Kirish yopilgandan keyin ham davom eta olasiz."
+      : `Test eng kechi ${new Date(preview.closesAt).toLocaleString()} da tugaydi. Kechroq boshlasangiz, vaqt qisqarishi mumkin.`;
+  return `"${title}" boshlansinmi?\nHozir boshlasangiz, taxminan ${time.join(" ")} vaqtingiz bo'ladi.\n${note}`;
+}
+
 export function StudentTests({
   onStart,
 }: {
@@ -30,54 +51,94 @@ export function StudentTests({
   const [tests, setTests] = useState<Test[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
+    let active = true;
     api("/api/student/tests")
       .then(async (response) => {
         if (!response.ok) throw new Error();
-        setTests(await response.json());
+        const data = await response.json();
+        if (active) setTests(data);
       })
-      .catch(() => setError("Testlarni yuklab bo'lmadi"));
-  }, []);
+      .catch(() => {
+        if (active) setError("Testlarni yuklab bo'lmadi");
+      });
+    return () => {
+      active = false;
+    };
+  }, [version]);
 
   async function start(test: Test) {
-    if (
-      test.state === "open" &&
-      !confirm(
-        `"${test.title}" boshlansinmi? Vaqt darhol ketadi (${test.duration} daqiqagacha).`,
-      )
-    ) {
-      return;
-    }
     setBusy(true);
     setError("");
     try {
-      const response = await api(`/api/student/attempt?testId=${test.id}`, {
-        method: "POST",
-      });
+      const path = `/api/student/attempt?testId=${test.id}`;
+      if (test.state === "open") {
+        const response = await api(path + "&preview=1", { method: "POST" });
+        const preview = await response.json();
+        if (!response.ok) {
+          setError(preview.error);
+          setVersion((v) => v + 1);
+          return;
+        }
+        if (
+          !preview.alreadyStarted &&
+          !confirm(startMessage(test.title, preview))
+        )
+          return;
+      }
+      const response = await api(
+        test.state === "open" ? path : path + "&resume=1",
+        {
+          method: "POST",
+        },
+      );
       const data = await response.json();
       if (response.ok) return onStart(data);
       setError(data.error);
+      setVersion((v) => v + 1);
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   }
 
   return (
     <div>
       <h2>Testlar</h2>
+      <button
+        disabled={busy}
+        onClick={() => {
+          setError("");
+          setVersion((v) => v + 1);
+        }}
+      >
+        Testlarni yangilash
+      </button>
       {error && <p>{error}</p>}
       {!tests && !error && <p>Yuklanmoqda...</p>}
       {tests?.length === 0 && <p>Hozircha test yo'q</p>}
       <ul>
         {tests?.map((test) => (
           <li key={test.id}>
-            <strong>{test.title}</strong> ({test.groupName}), {test.duration}{" "}
-            daqiqa: {labels[test.state]}
+            <strong>{test.title}</strong> ({test.groupName}),{" "}
+            {labels[test.state]}
             <br />
-            {new Date(test.opensAt).toLocaleString()} dan{" "}
-            {new Date(test.closesAt).toLocaleString()} gacha{" "}
+            {test.retake
+              ? "Qayta ishlashga ruxsat berilgan"
+              : test.timingMode === "full"
+                ? "To'liq vaqt"
+                : "Qat'iy yakunlash"}
+            , {test.duration} daqiqa
+            <br />
+            {!test.retake && (
+              <>
+                Kirish {new Date(test.opensAt).toLocaleString()} dan{" "}
+                {new Date(test.closesAt).toLocaleString()} gacha{" "}
+              </>
+            )}
             {test.state !== "upcoming" && test.state !== "missed" && (
               <button disabled={busy} onClick={() => start(test)}>
                 {actions[test.state]}

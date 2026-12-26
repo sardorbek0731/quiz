@@ -47,6 +47,14 @@ export function mockFirestore(t) {
 
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(new URL(url).host, "firestore.googleapis.com");
+    if (url.endsWith("/members?pageSize=300")) {
+      const prefix = pathOf(new URL(url).pathname.slice("/v1/".length)) + "/";
+      return Response.json({
+        documents: [...docs]
+          .filter(([path]) => path.startsWith(prefix))
+          .map(([, doc]) => doc),
+      });
+    }
     const body = JSON.parse(init.body);
     if (url.endsWith(":rollback")) {
       transactions.delete(body.transaction);

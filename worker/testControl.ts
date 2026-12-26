@@ -1,6 +1,8 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
+import { timingMode } from "./timing";
+import { validTime } from "./draft";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -22,7 +24,10 @@ export async function controlTest(
     found?: {
       name: string;
       updateTime: string;
-      fields: Record<string, { stringValue?: string; timestampValue?: string }>;
+      fields: Record<
+        string,
+        { stringValue?: string; timestampValue?: string; integerValue?: string }
+      >;
     };
   }[];
   const test = row.found;
@@ -42,12 +47,25 @@ export async function controlTest(
     if (Date.parse(test.fields.closesAt.timestampValue!) <= Date.now()) {
       return fail("Test allaqachon yopilgan");
     }
-    fields.closesAt = { timestampValue: new Date().toISOString() };
+    fields.closesAt = { timestampValue: new Date(Date.now()).toISOString() };
   } else if (action === "extend") {
-    const closesAt = new Date(String(body?.closesAt ?? ""));
+    if (typeof body?.closesAt !== "string" || !validTime(body.closesAt))
+      return fail("Yopilish vaqti noto'g'ri");
+    const closesAt = new Date(body.closesAt);
     const opensAt = Date.parse(test.fields.opensAt.timestampValue!);
     if (!(closesAt.getTime() > Math.max(Date.now(), opensAt))) {
       return fail("Yangi vaqt hozirgi va ochilish vaqtidan keyin bo'lsin");
+    }
+    if (
+      timingMode(test.fields) === "fixed" &&
+      closesAt.getTime() - opensAt <
+        Number(test.fields.duration.integerValue) * 60_000
+    ) {
+      return fail("Qat'iy rejimda jadval test davomiyligidan qisqa bo'lmasin.");
+    }
+    const previousClose = test.fields.closesAt.timestampValue!;
+    if (Date.parse(previousClose) <= Date.now()) {
+      fields.closedThrough = { timestampValue: previousClose };
     }
     fields.closesAt = { timestampValue: closesAt.toISOString() };
   } else if (action === "cancel") {

@@ -3,9 +3,11 @@ import { api } from "../../shared/api";
 
 export function TestControls({
   testId,
+  fullTime,
   onDone,
 }: {
   testId: string;
+  fullTime: boolean;
   onDone: () => void;
 }) {
   const [closesAt, setClosesAt] = useState("");
@@ -40,7 +42,14 @@ export function TestControls({
     <div>
       <button
         disabled={busy}
-        onClick={() => send("close", "Test hozir yopilsinmi?")}
+        onClick={() =>
+          send(
+            "close",
+            fullTime
+              ? "Yangi kirish yopilsinmi? Boshlagan o'quvchilar davom etadi."
+              : "Test yopilsinmi? Oddiy urinishlar hozir tugaydi. Alohida berilgan vaqt va qayta ishlash ruxsati saqlanadi.",
+          )
+        }
       >
         Yopish
       </button>
@@ -51,7 +60,14 @@ export function TestControls({
       />
       <button
         disabled={busy}
-        onClick={() => send("extend", "Muddat o'zgartirilsinmi?")}
+        onClick={() =>
+          send(
+            "extend",
+            fullTime
+              ? "Kirish muddati o'zgartirilsinmi? Boshlangan urinishlar vaqti saqlanadi."
+              : "Muddat o'zgartirilsinmi? Faol urinishlar vaqti test davomiyligi doirasida yangilanadi.",
+          )
+        }
       >
         Muddatni o'zgartirish
       </button>

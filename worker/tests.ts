@@ -3,6 +3,7 @@ import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { questionVersion } from "./questions";
 import { isId, parseDraft, publishError, type Draft } from "./draft";
+import { timingMode } from "./timing";
 
 const rootOf = (env: Env) =>
   `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -50,6 +51,7 @@ function summary(f: Doc["fields"]) {
     duration: f.duration ? Number(f.duration.integerValue) : null,
     opensAt: f.opensAt?.timestampValue ?? "",
     closesAt: f.closesAt?.timestampValue ?? "",
+    timingMode: timingMode(f),
   };
 }
 
@@ -144,6 +146,7 @@ export async function createTest(
             }),
             ...(opensAt && { opensAt: { timestampValue: opensAt } }),
             ...(closesAt && { closesAt: { timestampValue: closesAt } }),
+            timingMode: text(draft.timingMode),
             shuffleQuestions: { booleanValue: draft.shuffleQuestions },
             shuffleOptions: { booleanValue: draft.shuffleOptions },
             results: text(draft.results),

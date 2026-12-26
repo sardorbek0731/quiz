@@ -126,16 +126,23 @@ export function TakeTest({
           );
           if (response.status === 409) setMoved(true);
           if (response.status === 404) return setCancelled(true);
+          if (response.status === 410) {
+            end.current = 0;
+            setLeft(0);
+            await sync();
+            return;
+          }
           if (!response.ok) throw new Error();
           setFailed((ids) => ids.filter((id) => id !== questionId));
           setFinishError("");
         } catch {
           setFailed((ids) => [...new Set([...ids, questionId])]);
+        } finally {
+          setSaving((n) => n - 1);
         }
-        setSaving((n) => n - 1);
       });
     },
-    [attempt.testId],
+    [attempt.testId, sync],
   );
 
   // Saqlanmagan javoblar har 5 soniyada va internet qaytganda qayta yuboriladi
