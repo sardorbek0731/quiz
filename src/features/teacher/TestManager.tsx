@@ -15,14 +15,16 @@ interface Question {
 interface Test {
   id: string;
   title: string;
-  duration: number;
+  duration: number | null;
   opensAt: string;
   status: string;
+  revision: string;
 }
 interface Draft {
+  revision: string;
   title: string;
   groupId: string;
-  duration: number;
+  duration: number | null;
   opensAt: string;
   closesAt: string;
   shuffle: boolean;
@@ -66,7 +68,7 @@ export function TestManager() {
       .catch(() => setError("Testlarni yuklab bo'lmadi"));
   }, [version]);
 
-  async function act(id: string, method: "POST" | "DELETE") {
+  async function act(test: Test, method: "POST" | "DELETE") {
     if (
       !confirm(
         method === "POST" ? "Test e'lon qilinsinmi?" : "Test o'chirilsinmi?",
@@ -76,10 +78,12 @@ export function TestManager() {
     setBusy(true);
     setError("");
     try {
-      const response = await api(`/api/teacher/test?id=${id}`, { method });
+      const response = await api(`/api/teacher/test?id=${test.id}`, {
+        method,
+        headers: { "X-Draft-Revision": test.revision },
+      });
       if (!response.ok)
         setError(((await response.json()) as { error: string }).error);
-      else if (form === id) setForm(null);
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
     }
@@ -90,13 +94,16 @@ export function TestManager() {
   return (
     <div>
       <h2>Testlarim</h2>
-      <button onClick={() => setForm(form ? null : "new")}>
-        {form ? "Yopish" : "Yangi test"}
-      </button>
+      {!form && (
+        <button disabled={busy} onClick={() => { setError(""); setForm("new"); }}>
+          Yangi test
+        </button>
+      )}
       {form && (
         <TestForm
           key={form}
           testId={form === "new" ? null : form}
+          onClose={() => setForm(null)}
           onSaved={() => {
             setForm(null);
             reload();
@@ -107,18 +114,19 @@ export function TestManager() {
       <ul>
         {tests?.map((test) => (
           <li key={test.id}>
-            {test.title}, {test.duration} daqiqa,{" "}
-            {new Date(test.opensAt).toLocaleString()} (
-            {statusLabels[test.status]}){" "}
+            {test.title}
+            {test.duration !== null && `, ${test.duration} daqiqa`}
+            {test.opensAt && `, ${new Date(test.opensAt).toLocaleString()}`}
+            {" "}({statusLabels[test.status]}){" "}
             {test.status === "draft" ? (
               <>
-                <button disabled={busy} onClick={() => setForm(test.id)}>
+                <button disabled={busy || !!form} onClick={() => { setError(""); setForm(test.id); }}>
                   Tahrirlash
                 </button>
-                <button disabled={busy} onClick={() => act(test.id, "POST")}>
+                <button disabled={busy || !!form} onClick={() => act(test, "POST")}>
                   E'lon qilish
                 </button>
-                <button disabled={busy} onClick={() => act(test.id, "DELETE")}>
+                <button disabled={busy || !!form} onClick={() => act(test, "DELETE")}>
                   O'chirish
                 </button>
               </>
@@ -142,9 +150,11 @@ export function TestManager() {
 
 function TestForm({
   testId,
+  onClose,
   onSaved,
 }: {
   testId: string | null;
+  onClose: () => void;
   onSaved: () => void;
 }) {
   const [data, setData] = useState<{
@@ -155,6 +165,17 @@ function TestForm({
   const [selected, setSelected] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  useEffect(() => {
+    if (!dirty) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   useEffect(() => {
     Promise.all([
@@ -179,6 +200,10 @@ function TestForm({
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const iso = (name: string) => {
+      const value = form.get(name);
+      return value ? new Date(String(value)).toISOString() : "";
+    };
     setBusy(true);
     setMessage("");
     try {
@@ -188,11 +213,12 @@ function TestForm({
           method: testId ? "PUT" : "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            revision: data?.draft?.revision,
             title: form.get("title"),
             groupId: form.get("groupId"),
-            duration: Number(form.get("duration")),
-            opensAt: new Date(String(form.get("opensAt"))).toISOString(),
-            closesAt: new Date(String(form.get("closesAt"))).toISOString(),
+            duration: form.get("duration") ? Number(form.get("duration")) : null,
+            opensAt: iso("opensAt"),
+            closesAt: iso("closesAt"),
             shuffle: form.get("shuffle") === "on",
             results: form.get("results"),
             questionIds: selected,
@@ -207,19 +233,27 @@ function TestForm({
     setBusy(false);
   }
 
-  if (!data) return <p>{message || "Yuklanmoqda..."}</p>;
+  if (!data) return (
+    <div>
+      <p>{message || "Yuklanmoqda..."}</p>
+      <button onClick={onClose}>Yopish</button>
+    </div>
+  );
   const { groups, questions, draft } = data;
 
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={submit} onChange={() => setDirty(true)}>
+      <fieldset disabled={busy}>
+      <legend>Qoralama uchun faqat test nomi majburiy</legend>
       <input
         name="title"
+        aria-label="Test nomi"
         placeholder="Test nomi"
         maxLength={100}
         defaultValue={draft?.title}
         required
       />
-      <select name="groupId" defaultValue={draft?.groupId ?? ""} required>
+      <select name="groupId" aria-label="Guruh" defaultValue={draft?.groupId ?? ""}>
         <option value="">Guruhni tanlang</option>
         {groups.map((g) => (
           <option key={g.id} value={g.id}>
@@ -235,8 +269,7 @@ function TestForm({
           type="number"
           min={1}
           max={300}
-          defaultValue={draft?.duration ?? 30}
-          required
+          defaultValue={draft?.duration ?? ""}
         />
       </label>
       <br />
@@ -246,7 +279,6 @@ function TestForm({
           name="opensAt"
           type="datetime-local"
           defaultValue={toLocal(draft?.opensAt)}
-          required
         />
       </label>
       <label>
@@ -256,7 +288,6 @@ function TestForm({
           name="closesAt"
           type="datetime-local"
           defaultValue={toLocal(draft?.closesAt)}
-          required
         />
       </label>
       <br />
@@ -301,7 +332,13 @@ function TestForm({
       <button disabled={busy}>
         {busy ? "Saqlanmoqda..." : "Qoralama saqlash"}
       </button>
-      {message && <p>{message}</p>}
+      <button type="button" onClick={() => {
+        if (!dirty || confirm("Saqlanmagan o'zgarishlar yo'qoladi. Yopilsinmi?")) onClose();
+      }}>
+        Yopish
+      </button>
+      {message && <p role="alert">{message}</p>}
+      </fieldset>
     </form>
   );
 }

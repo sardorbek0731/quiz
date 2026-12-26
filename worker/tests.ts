@@ -2,14 +2,57 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 
+import { isId, parseDraft, publishError, type Draft } from "./draft";
+
+const rootOf = (env: Env) =>
+  `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 const text = (value: string) => ({ stringValue: value });
 
-type Fields = Record<
-  string,
-  { stringValue: string; integerValue: string; timestampValue: string }
->;
+type Value = {
+  stringValue?: string;
+  timestampValue?: string;
+  arrayValue?: { values?: Value[] };
+  mapValue?: { fields: Record<string, Value> };
+  integerValue?: string;
+  booleanValue?: boolean;
+};
+type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
+
+async function read(env: Env & ServiceEnv, paths: string[]) {
+  if (!paths.length) return new Map<string, Doc>();
+  const root = rootOf(env);
+  const response = await firestore(env, "batchGet", {
+    documents: paths.map((path) => `${root}/${path}`),
+  });
+  if (!response.ok) throw new Error("Firestore o'qilmadi");
+  const rows = (await response.json()) as { found?: Doc }[];
+  return new Map(
+    rows.flatMap(({ found }) =>
+      found ? [[found.name, found] as const] : [],
+    ),
+  );
+}
+
+function summary(f: Doc["fields"]) {
+  return {
+    title: f.title.stringValue!,
+    groupId: f.groupId?.stringValue ?? "",
+    duration: f.duration ? Number(f.duration.integerValue) : null,
+    opensAt: f.opensAt?.timestampValue ?? "",
+    closesAt: f.closesAt?.timestampValue ?? "",
+  };
+}
+
+function readDraft(f: Doc["fields"]): Draft {
+  return {
+    ...summary(f),
+    shuffle: f.shuffle.booleanValue!,
+    results: f.results.stringValue!,
+    questionIds: f.questionIds?.arrayValue?.values?.map((v) => v.stringValue!) ?? [],
+  };
+}
 
 export async function createTest(
   request: Request,
@@ -21,74 +64,31 @@ export async function createTest(
     unknown
   > | null;
 
-  const title = String(body?.title ?? "").trim();
-  const groupId = String(body?.groupId ?? "");
-  const duration = Number(body?.duration);
-  const opensAt = new Date(String(body?.opensAt ?? ""));
-  const closesAt = new Date(String(body?.closesAt ?? ""));
-  const shuffle = body?.shuffle === true;
-  const results = String(body?.results ?? "");
-  const questionIds = Array.isArray(body?.questionIds)
-    ? [...new Set(body.questionIds.map(String))]
-    : [];
-  const isId = (id: string) => /^[0-9a-f-]{36}$/.test(id);
+  if (!body) return fail("So'rov noto'g'ri");
+  const draft = parseDraft(body);
+  if (typeof draft === "string") return fail(draft);
+  const { groupId, duration, opensAt, closesAt, questionIds } = draft;
+  const root = rootOf(env);
+  const editId = request.method === "PUT"
+    ? new URL(request.url).searchParams.get("id") ?? ""
+    : null;
+  if (editId !== null && !isId(editId)) return fail("Test topilmadi", 404);
+  const paths = [
+    ...(editId ? [`tests/${editId}`] : []),
+    ...(groupId ? [`groups/${groupId}`] : []),
+    ...questionIds.map((id) => `questions/${id}`),
+  ];
+  const docs = await read(env, paths);
+  if (paths.some((path) =>
+    docs.get(`${root}/${path}`)?.fields.teacherId.stringValue !== teacherId
+  )) return fail("Test, guruh yoki savol topilmadi", 404);
 
-  if (!title || title.length > 100) return fail("Test nomini kiriting");
-  if (!isId(groupId)) return fail("Guruhni tanlang");
-  if (!Number.isInteger(duration) || duration < 1 || duration > 300) {
-    return fail("Davomiylik 1-300 daqiqa bo'lsin");
+  const current = docs.get(`${root}/tests/${editId}`);
+  if (current && current.fields.status.stringValue !== "draft") {
+    return fail("Faqat qoralama tahrirlanadi");
   }
-  // Noto'g'ri sana NaN beradi va bu shartdan o'tmaydi
-  if (!(closesAt.getTime() > opensAt.getTime())) {
-    return fail("Yopilish vaqti ochilish vaqtidan keyin bo'lsin");
-  }
-  if (!["instant", "afterClose", "manual"].includes(results)) {
-    return fail("Natija ko'rsatish turini tanlang");
-  }
-  if (
-    !questionIds.length ||
-    questionIds.length > 100 ||
-    !questionIds.every(isId)
-  ) {
-    return fail("1 tadan 100 tagacha savol tanlang");
-  }
-
-  // Guruh va savollar shu o'qituvchinikimi?
-  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-  const found = await firestore(env, "batchGet", {
-    documents: [
-      `${root}/groups/${groupId}`,
-      ...questionIds.map((id) => `${root}/questions/${id}`),
-    ],
-  });
-  if (!found.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await found.json()) as { found?: { fields: Fields } }[];
-  if (
-    rows.some((row) => row.found?.fields.teacherId.stringValue !== teacherId)
-  ) {
-    return fail("Guruh yoki savol topilmadi", 404);
-  }
-
-  const editId =
-    request.method === "PUT"
-      ? (new URL(request.url).searchParams.get("id") ?? "")
-      : null;
-  let current: { updateTime: string } | undefined;
-
-  if (editId !== null) {
-    if (!isId(editId)) return fail("Test topilmadi", 404);
-    const response = await firestore(env, "batchGet", {
-      documents: [`${root}/tests/${editId}`],
-    });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const [row] = (await response.json()) as {
-      found?: { updateTime: string; fields: Fields };
-    }[];
-    if (row.found?.fields.teacherId.stringValue !== teacherId)
-      return fail("Test topilmadi", 404);
-    if (row.found.fields.status.stringValue !== "draft")
-      return fail("Faqat qoralama tahrirlanadi");
-    current = row.found;
+  if (current && body.revision && body.revision !== current.updateTime) {
+    return fail("Qoralama boshqa oynada o'zgargan. Qayta oching.", 409);
   }
   const id = editId ?? crypto.randomUUID();
   const saved = await firestore(env, "commit", {
@@ -98,13 +98,13 @@ export async function createTest(
           name: `${root}/tests/${id}`,
           fields: {
             teacherId: text(teacherId),
-            groupId: text(groupId),
-            title: text(title),
-            duration: { integerValue: String(duration) },
-            opensAt: { timestampValue: opensAt.toISOString() },
-            closesAt: { timestampValue: closesAt.toISOString() },
-            shuffle: { booleanValue: shuffle },
-            results: text(results),
+            title: text(draft.title),
+            ...(groupId && { groupId: text(groupId) }),
+            ...(duration !== null && { duration: { integerValue: String(duration) } }),
+            ...(opensAt && { opensAt: { timestampValue: opensAt } }),
+            ...(closesAt && { closesAt: { timestampValue: closesAt } }),
+            shuffle: { booleanValue: draft.shuffle },
+            results: text(draft.results),
             status: text("draft"),
             questionIds: { arrayValue: { values: questionIds.map(text) } },
           },
@@ -134,38 +134,18 @@ export async function listTests(env: Env & ServiceEnv, teacherId: string) {
     },
   });
   if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await response.json()) as {
-    document?: { name: string; fields: Fields };
-  }[];
-
+  const rows = (await response.json()) as { document?: Doc }[];
   return Response.json(
     rows.flatMap(({ document }) =>
-      document
-        ? [
-            {
-              id: document.name.split("/").pop()!,
-              title: document.fields.title.stringValue,
-              groupId: document.fields.groupId.stringValue,
-              duration: Number(document.fields.duration.integerValue),
-              opensAt: document.fields.opensAt.timestampValue,
-              closesAt: document.fields.closesAt.timestampValue,
-              status: document.fields.status.stringValue,
-            },
-          ]
-        : [],
+      document ? [{
+        id: document.name.split("/").pop()!,
+        ...summary(document.fields),
+        status: document.fields.status.stringValue,
+        revision: document.updateTime,
+      }] : [],
     ),
   );
 }
-
-type Value = {
-  stringValue?: string;
-  timestampValue?: string;
-  arrayValue?: { values?: Value[] };
-  mapValue?: { fields: Record<string, Value> };
-  integerValue?: string;
-  booleanValue?: boolean;
-};
-type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
 
 export async function handleTest(
   request: Request,
@@ -175,42 +155,21 @@ export async function handleTest(
   const id = new URL(request.url).searchParams.get("id") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(id)) return fail("Test topilmadi", 404);
 
-  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-
-  async function read(paths: string[]) {
-    const response = await firestore(env, "batchGet", {
-      documents: paths.map((path) => `${root}/${path}`),
-    });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const rows = (await response.json()) as { found?: Doc }[];
-    return new Map(
-      rows.flatMap(({ found }) =>
-        found ? [[found.name, found] as const] : [],
-      ),
-    );
-  }
-
-  const test = (await read([`tests/${id}`])).get(`${root}/tests/${id}`);
+  const root = rootOf(env);
+  const test = (await read(env, [`tests/${id}`])).get(`${root}/tests/${id}`);
   if (!test || test.fields.teacherId.stringValue !== teacherId) {
     return fail("Test topilmadi", 404);
   }
   if (test.fields.status.stringValue !== "draft") {
     return fail("Test allaqachon e'lon qilingan");
   }
-  // Shu orada test o'zgargan bo'lsa, amal bajarilmaydi
+  const revision = request.headers.get("X-Draft-Revision");
+  if (revision && revision !== test.updateTime) {
+    return fail("Qoralama o'zgargan. Yangilangan testni tekshiring.", 409);
+  }
   const unchanged = { updateTime: test.updateTime };
   if (request.method === "GET") {
-    const f = test.fields;
-    return Response.json({
-      title: f.title.stringValue,
-      groupId: f.groupId.stringValue,
-      duration: Number(f.duration.integerValue),
-      opensAt: f.opensAt.timestampValue,
-      closesAt: f.closesAt.timestampValue,
-      shuffle: f.shuffle.booleanValue,
-      results: f.results.stringValue,
-      questionIds: f.questionIds.arrayValue?.values?.map((v) => v.stringValue),
-    });
+    return Response.json({ ...readDraft(test.fields), revision: test.updateTime });
   }
 
   if (request.method === "DELETE") {
@@ -223,25 +182,30 @@ export async function handleTest(
 
   if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
 
-  if (Date.parse(test.fields.closesAt.timestampValue!) <= Date.now()) {
-    return fail("Yopilish vaqti o'tib ketgan, testni qaytadan yarating");
-  }
+  const draft = readDraft(test.fields);
+  const validated = parseDraft({ ...draft });
+  if (typeof validated === "string") return fail(validated);
+  const error = publishError(validated);
+  if (error) return fail(error);
 
-  const ids = test.fields.questionIds.arrayValue!.values!.map(
-    (v) => v.stringValue!,
-  );
-  const docs = await read(
-    ids.flatMap((q) => [`questions/${q}`, `answerKeys/${q}`]),
-  );
+  const ids = draft.questionIds;
+  const docs = await read(env, [
+    `groups/${draft.groupId}`,
+    ...ids.flatMap((q) => [`questions/${q}`, `answerKeys/${q}`]),
+  ]);
+  if (docs.get(`${root}/groups/${draft.groupId}`)?.fields.teacherId.stringValue !== teacherId) {
+    return fail("Guruh topilmadi", 404);
+  }
 
   const questions: Value[] = [];
   const answers: Record<string, Value> = {};
   for (const q of ids) {
     const question = docs.get(`${root}/questions/${q}`);
     const key = docs.get(`${root}/answerKeys/${q}`);
-    if (!question || !key) {
+    if (question?.fields.teacherId.stringValue !== teacherId ||
+        key?.fields.teacherId.stringValue !== teacherId) {
       return fail(
-        "Testdagi savollardan biri bankdan o'chirilgan, testni qaytadan yarating",
+        "Savol yoki kalit topilmadi. Qoralamani tekshiring.",
       );
     }
     const { topic, text: body, type, options } = question.fields;

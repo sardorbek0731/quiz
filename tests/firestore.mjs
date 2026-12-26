@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+
+const worker = new URL("../worker/", import.meta.url).href;
+
+// Use Node's TypeScript support for the Worker's extensionless imports.
+// No credentials or external network are needed for these tests.
+registerHooks({
+  resolve(id, context, next) {
+    if (context.parentURL?.startsWith(worker) && /^\.\/\w+$/.test(id)) {
+      return next(id + ".ts", context);
+    }
+    return next(id, context);
+  },
+  load(url, context, next) {
+    if (url === worker + "google.ts") {
+      return {
+        format: "module",
+        source: 'export async function getAccessToken() { return "local"; }',
+        shortCircuit: true,
+      };
+    }
+    return next(url, context);
+  },
+});
+
+export const env = { VITE_FIREBASE_PROJECT_ID: "demo-quiz" };
+const root = "projects/demo-quiz/databases/(default)/documents/";
+
+// Only the operations exercised by the teacher and student scenarios.
+export function mockFirestore(t) {
+  const docs = new Map();
+  let revision = 0;
+  function put(path, fields) {
+    docs.set(path, {
+      name: root + path,
+      updateTime: String(++revision),
+      fields: structuredClone(fields),
+    });
+  }
+  const get = (path) => docs.get(path);
+  const pathOf = (name) => {
+    assert.ok(name.startsWith(root));
+    return name.slice(root.length);
+  };
+
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new URL(url).host, "firestore.googleapis.com");
+    const body = JSON.parse(init.body);
+    if (url.endsWith(":batchGet")) {
+      assert.ok(body.documents.length > 0);
+      return Response.json(body.documents.map((name) => {
+        const found = get(pathOf(name));
+        return found ? { found } : { missing: name };
+      }).reverse());
+    }
+    if (url.endsWith(":runQuery")) {
+      const query = body.structuredQuery;
+      const filter = query.where.fieldFilter;
+      const rows = [];
+      for (const [path, document] of docs) {
+        if (path.split("/")[0] === query.from[0].collectionId &&
+            document.fields[filter.field.fieldPath]?.stringValue === filter.value.stringValue) {
+          rows.push({ document });
+        }
+      }
+      return Response.json(rows);
+    }
+    assert.ok(url.endsWith(":commit"));
+    for (const w of body.writes) {
+      const old = get(pathOf(w.update?.name ?? w.delete));
+      const check = w.currentDocument;
+      if ((check?.exists !== undefined && Boolean(old) !== check.exists) ||
+          (check?.updateTime && check.updateTime !== old?.updateTime)) {
+        return Response.json({}, { status: 409 });
+      }
+    }
+    for (const w of body.writes) {
+      if (w.delete) {
+        docs.delete(pathOf(w.delete));
+        continue;
+      }
+      const path = pathOf(w.update.name);
+      const fields = w.update.fields;
+      if (w.updateMask) {
+        assert.deepEqual(Object.keys(fields).sort(), w.updateMask.fieldPaths.sort());
+        put(path, { ...get(path).fields, ...fields });
+      } else {
+        put(path, fields);
+      }
+    }
+    return Response.json({});
+  });
+  return { put, get };
+}
