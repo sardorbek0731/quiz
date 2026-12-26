@@ -128,6 +128,7 @@ export function TakeTest({
           if (response.status === 404) return setCancelled(true);
           if (!response.ok) throw new Error();
           setFailed((ids) => ids.filter((id) => id !== questionId));
+          setFinishError("");
         } catch {
           setFailed((ids) => [...new Set([...ids, questionId])]);
         }
