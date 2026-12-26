@@ -15,6 +15,7 @@ import { handleUsers } from "./adminUsers";
 import { handleKey } from "./answerKey";
 import { addTime } from "./extraTime";
 import { controlTest } from "./testControl";
+import { studentAnswers } from "./studentAnswers";
 
 type Limits = {
   JOIN_LIMIT: {
@@ -196,6 +197,14 @@ async function route(
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
     return addTime(request, env, teacher.uid);
+  }
+
+  if (pathname === "/api/teacher/answers" && request.method === "GET") {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher) {
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    }
+    return studentAnswers(request, env, teacher.uid);
   }
 
   return Response.json({ error: "Topilmadi" }, { status: 404 });

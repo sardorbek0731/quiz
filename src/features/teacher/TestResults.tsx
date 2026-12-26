@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
 import { AnswerKey } from "./AnswerKey";
+import { StudentAnswers } from "./StudentAnswers";
 
 interface Results {
   canPublish: boolean;
@@ -31,6 +32,7 @@ export function TestResults({ testId }: { testId: string }) {
   const [error, setError] = useState("");
   const url = `/api/teacher/results?testId=${testId}`;
   const [showKey, setShowKey] = useState(false);
+  const [answersFor, setAnswersFor] = useState<string | null>(null);
 
   useEffect(() => {
     api(url)
@@ -119,6 +121,18 @@ export function TestResults({ testId }: { testId: string }) {
                   <button onClick={() => addTime(s.uid)}>+10 daqiqa</button>
                 )}
               </>
+            )}
+            {s.state === "submitted" && (
+              <button
+                onClick={() =>
+                  setAnswersFor(answersFor === s.uid ? null : s.uid)
+                }
+              >
+                Javoblar
+              </button>
+            )}
+            {answersFor === s.uid && (
+              <StudentAnswers testId={testId} studentId={s.uid} />
             )}
           </li>
         ))}
