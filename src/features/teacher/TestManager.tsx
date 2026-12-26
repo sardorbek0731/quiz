@@ -1,16 +1,12 @@
 import { useEffect, useState, type SubmitEvent } from "react";
 import { api } from "../../shared/api";
+import { DraftQuestions, type BankQuestion, type Selection } from "./DraftQuestions";
 import { TestControls } from "./TestControls";
 import { TestResults } from "./TestResults";
 
 interface Group {
   id: string;
   name: string;
-}
-interface Question {
-  id: string;
-  topic: string;
-  text: string;
 }
 interface Test {
   id: string;
@@ -30,6 +26,7 @@ interface Draft {
   shuffle: boolean;
   results: string;
   questionIds: string[];
+  questionVersions: Record<string, string>;
 }
 
 async function load<T>(path: string): Promise<T> {
@@ -159,10 +156,10 @@ function TestForm({
 }) {
   const [data, setData] = useState<{
     groups: Group[];
-    questions: Question[];
+    questions: BankQuestion[];
     draft: Draft | null;
   } | null>(null);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Selection[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -180,18 +177,18 @@ function TestForm({
   useEffect(() => {
     Promise.all([
       load<Group[]>("/api/teacher/groups"),
-      load<Question[]>("/api/teacher/questions"),
+      load<BankQuestion[]>("/api/teacher/questions"),
       testId
         ? load<Draft>(`/api/teacher/test?id=${testId}`)
         : Promise.resolve(null),
     ])
       .then(([groups, questions, draft]) => {
         setData({ groups, questions, draft });
-        // Bankdan o'chirilgan savollar tanlovdan chiqariladi
         setSelected(
-          draft?.questionIds.filter((id) =>
-            questions.some((q) => q.id === id),
-          ) ?? [],
+          draft?.questionIds.map((id) => ({
+            id,
+            version: draft.questionVersions[id],
+          })) ?? [],
         );
       })
       .catch(() => setMessage("Ma'lumotlarni yuklab bo'lmadi"));
@@ -221,7 +218,10 @@ function TestForm({
             closesAt: iso("closesAt"),
             shuffle: form.get("shuffle") === "on",
             results: form.get("results"),
-            questionIds: selected,
+            questionIds: selected.map((q) => q.id),
+            questionVersions: Object.fromEntries(
+              selected.map((q) => [q.id, q.version]),
+            ),
           }),
         },
       );
@@ -309,26 +309,14 @@ function TestForm({
         </select>
       </label>
 
-      <p>Savollar ({selected.length} ta tanlandi)</p>
-      {questions.map((q) => (
-        <div key={q.id}>
-          <label>
-            <input
-              type="checkbox"
-              checked={selected.includes(q.id)}
-              onChange={(e) =>
-                setSelected(
-                  e.target.checked
-                    ? [...selected, q.id]
-                    : selected.filter((id) => id !== q.id),
-                )
-              }
-            />{" "}
-            {q.topic}: {q.text}
-          </label>
-        </div>
-      ))}
-
+      <DraftQuestions
+        questions={questions}
+        selected={selected}
+        onChange={(next) => {
+          setSelected(next);
+          setDirty(true);
+        }}
+      />
       <button disabled={busy}>
         {busy ? "Saqlanmoqda..." : "Qoralama saqlash"}
       </button>

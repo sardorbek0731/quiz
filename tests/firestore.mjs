@@ -30,6 +30,7 @@ const root = "projects/demo-quiz/databases/(default)/documents/";
 // Only the operations exercised by the teacher and student scenarios.
 export function mockFirestore(t) {
   const docs = new Map();
+  const transactions = new Map();
   let revision = 0;
   function put(path, fields) {
     docs.set(path, {
@@ -47,12 +48,23 @@ export function mockFirestore(t) {
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(new URL(url).host, "firestore.googleapis.com");
     const body = JSON.parse(init.body);
+    if (url.endsWith(":rollback")) {
+      transactions.delete(body.transaction);
+      return Response.json({});
+    }
     if (url.endsWith(":batchGet")) {
       assert.ok(body.documents.length > 0);
-      return Response.json(body.documents.map((name) => {
+      const rows = body.documents.map((name) => {
         const found = get(pathOf(name));
         return found ? { found } : { missing: name };
-      }).reverse());
+      }).reverse();
+      if (body.newTransaction) {
+        assert.deepEqual(body.newTransaction, { readWrite: {} });
+        const transaction = crypto.randomUUID();
+        transactions.set(transaction, rows);
+        rows.unshift({ transaction });
+      }
+      return Response.json(rows);
     }
     if (url.endsWith(":runQuery")) {
       const query = body.structuredQuery;
@@ -67,6 +79,16 @@ export function mockFirestore(t) {
       return Response.json(rows);
     }
     assert.ok(url.endsWith(":commit"));
+    if (body.transaction) {
+      const rows = transactions.get(body.transaction);
+      assert.ok(rows);
+      transactions.delete(body.transaction);
+      for (const { found } of rows) {
+        if (found && get(pathOf(found.name))?.updateTime !== found.updateTime) {
+          return Response.json({}, { status: 409 });
+        }
+      }
+    }
     for (const w of body.writes) {
       const old = get(pathOf(w.update?.name ?? w.delete));
       const check = w.currentDocument;

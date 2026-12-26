@@ -139,6 +139,11 @@ type Value = {
 };
 type Fields = Record<string, Value>;
 
+// Savol va kalit alohida hujjatlar. Ikkalasining ham versiyasi muhim.
+export function questionVersion(question: { updateTime: string }, key: { updateTime: string }) {
+  return `${question.updateTime}|${key.updateTime}`;
+}
+
 export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
   async function query(collectionId: string) {
     const response = await firestore(env, "runQuery", {
@@ -156,11 +161,11 @@ export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
     if (!response.ok) throw new Error("Firestore o'qilmadi");
 
     const rows = (await response.json()) as {
-      document?: { name: string; fields: Fields };
+      document?: { name: string; fields: Fields; updateTime: string };
     }[];
     return rows.flatMap(({ document }) =>
       document
-        ? [{ id: document.name.split("/").pop()!, fields: document.fields }]
+        ? [{ id: document.name.split("/").pop()!, fields: document.fields, updateTime: document.updateTime }]
         : [],
     );
   }
@@ -169,16 +174,15 @@ export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
     query("questions"),
     query("answerKeys"),
   ]);
-  const correct = new Map(
-    keys.map((key) => [
-      key.id,
-      key.fields.correct.arrayValue.values.map((v) => v.stringValue),
-    ]),
-  );
+  const keysById = new Map(keys.map((key) => [key.id, key]));
 
   return Response.json(
-    questions.map(({ id, fields }) => ({
+    questions.map((question) => {
+      const { id, fields } = question;
+      const key = keysById.get(id);
+      return {
       id,
+      version: key ? questionVersion(question, key) : null,
       topic: fields.topic.stringValue,
       text: fields.text.stringValue,
       type: fields.type.stringValue,
@@ -186,7 +190,8 @@ export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
         id: v.mapValue.fields.id.stringValue,
         text: v.mapValue.fields.text.stringValue,
       })),
-      correct: correct.get(id) ?? [],
-    })),
+      correct: key?.fields.correct.arrayValue.values.map((v) => v.stringValue) ?? [],
+      };
+    }),
   );
 }

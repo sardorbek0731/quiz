@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-
+import { questionVersion } from "./questions";
 import { isId, parseDraft, publishError, type Draft } from "./draft";
 
 const rootOf = (env: Env) =>
@@ -20,19 +20,20 @@ type Value = {
 };
 type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
 
-async function read(env: Env & ServiceEnv, paths: string[]) {
-  if (!paths.length) return new Map<string, Doc>();
+async function read(env: Env & ServiceEnv, paths: string[], forPublish = false) {
+  const docs = new Map<string, Doc>();
+  if (!paths.length) return { docs };
   const root = rootOf(env);
   const response = await firestore(env, "batchGet", {
     documents: paths.map((path) => `${root}/${path}`),
+    ...(forPublish && { newTransaction: { readWrite: {} } }),
   });
   if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await response.json()) as { found?: Doc }[];
-  return new Map(
-    rows.flatMap(({ found }) =>
-      found ? [[found.name, found] as const] : [],
-    ),
-  );
+  const rows = (await response.json()) as { found?: Doc; transaction?: string }[];
+  for (const { found } of rows) {
+    if (found) docs.set(found.name, found);
+  }
+  return { docs, transaction: rows[0]?.transaction };
 }
 
 function summary(f: Doc["fields"]) {
@@ -51,6 +52,11 @@ function readDraft(f: Doc["fields"]): Draft {
     shuffle: f.shuffle.booleanValue!,
     results: f.results.stringValue!,
     questionIds: f.questionIds?.arrayValue?.values?.map((v) => v.stringValue!) ?? [],
+    questionVersions: Object.fromEntries(
+      Object.entries(f.questionVersions?.mapValue?.fields ?? {}).map(
+        ([id, version]) => [id, version.stringValue!],
+      ),
+    ),
   };
 }
 
@@ -78,17 +84,30 @@ export async function createTest(
     ...(groupId ? [`groups/${groupId}`] : []),
     ...questionIds.map((id) => `questions/${id}`),
   ];
-  const docs = await read(env, paths);
-  if (paths.some((path) =>
-    docs.get(`${root}/${path}`)?.fields.teacherId.stringValue !== teacherId
-  )) return fail("Test, guruh yoki savol topilmadi", 404);
-
+  const { docs } = await read(env, paths);
   const current = docs.get(`${root}/tests/${editId}`);
+  if (editId && current?.fields.teacherId.stringValue !== teacherId) {
+    return fail("Test topilmadi", 404);
+  }
+  if (groupId && docs.get(`${root}/groups/${groupId}`)?.fields.teacherId.stringValue !== teacherId) {
+    return fail("Guruh topilmadi", 404);
+  }
   if (current && current.fields.status.stringValue !== "draft") {
     return fail("Faqat qoralama tahrirlanadi");
   }
   if (current && body.revision && body.revision !== current.updateTime) {
     return fail("Qoralama boshqa oynada o'zgargan. Qayta oching.", 409);
+  }
+  const previous = current && readDraft(current.fields);
+  const versions: Record<string, Value> = {};
+  for (const q of questionIds) {
+    const question = docs.get(`${root}/questions/${q}`);
+    // Avval tanlangan savol o'chirilsa, uni qoralamada ko'rsatishda davom etamiz.
+    if (question ? question.fields.teacherId.stringValue !== teacherId : !previous?.questionIds.includes(q)) {
+      return fail("Savol topilmadi. Savollar bankini yangilang.", 404);
+    }
+    const version = draft.questionVersions[q] ?? previous?.questionVersions[q];
+    if (version) versions[q] = text(version);
   }
   const id = editId ?? crypto.randomUUID();
   const saved = await firestore(env, "commit", {
@@ -107,6 +126,7 @@ export async function createTest(
             results: text(draft.results),
             status: text("draft"),
             questionIds: { arrayValue: { values: questionIds.map(text) } },
+            questionVersions: { mapValue: { fields: versions } },
           },
         },
         currentDocument: current
@@ -156,7 +176,8 @@ export async function handleTest(
   if (!/^[0-9a-f-]{36}$/.test(id)) return fail("Test topilmadi", 404);
 
   const root = rootOf(env);
-  const test = (await read(env, [`tests/${id}`])).get(`${root}/tests/${id}`);
+  const loaded = await read(env, [`tests/${id}`]);
+  const test = loaded.docs.get(`${root}/tests/${id}`);
   if (!test || test.fields.teacherId.stringValue !== teacherId) {
     return fail("Test topilmadi", 404);
   }
@@ -182,19 +203,24 @@ export async function handleTest(
 
   if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
 
-  const draft = readDraft(test.fields);
-  const validated = parseDraft({ ...draft });
-  if (typeof validated === "string") return fail(validated);
-  const error = publishError(validated);
+  const draft = parseDraft({ ...readDraft(test.fields) });
+  if (typeof draft === "string") return fail(draft);
+  const error = publishError(draft);
   if (error) return fail(error);
 
   const ids = draft.questionIds;
-  const docs = await read(env, [
+  // O'qishdan keyin bank o'zgarsa, tranzaksiya eskirgan nusxani e'lon qilmaydi.
+  const { docs, transaction } = await read(env, [
     `groups/${draft.groupId}`,
     ...ids.flatMap((q) => [`questions/${q}`, `answerKeys/${q}`]),
-  ]);
+  ], true);
+  if (!transaction) return fail("E'lon qilishni boshlab bo'lmadi", 500);
+  async function cancel(message: string, status = 409) {
+    await firestore(env, "rollback", { transaction });
+    return fail(message, status);
+  }
   if (docs.get(`${root}/groups/${draft.groupId}`)?.fields.teacherId.stringValue !== teacherId) {
-    return fail("Guruh topilmadi", 404);
+    return cancel("Guruh topilmadi", 404);
   }
 
   const questions: Value[] = [];
@@ -204,9 +230,11 @@ export async function handleTest(
     const key = docs.get(`${root}/answerKeys/${q}`);
     if (question?.fields.teacherId.stringValue !== teacherId ||
         key?.fields.teacherId.stringValue !== teacherId) {
-      return fail(
-        "Savol yoki kalit topilmadi. Qoralamani tekshiring.",
-      );
+      return cancel("Savol yoki kalit topilmadi. Qoralamani tahrirlang.");
+    }
+    if (!key.fields.correct?.arrayValue?.values?.length ||
+        draft.questionVersions[q] !== questionVersion(question, key)) {
+      return cancel("Savollarni tahrirlash oynasida tekshirib tasdiqlang.");
     }
     const { topic, text: body, type, options } = question.fields;
     questions.push({
@@ -216,6 +244,7 @@ export async function handleTest(
   }
 
   const saved = await firestore(env, "commit", {
+    transaction,
     writes: [
       {
         update: {
@@ -236,7 +265,7 @@ export async function handleTest(
       },
     ],
   });
-  if (!saved.ok) return fail("E'lon qilinmadi, sahifani yangilang", 500);
+  if (!saved.ok) return cancel("E'lon qilinmadi. Qoralamani qayta tekshiring.", saved.status === 409 ? 409 : 500);
 
   return Response.json({ ok: true });
 }

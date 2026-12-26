@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { env, mockFirestore } from "./firestore.mjs";
 
 const { createTest, handleTest, listTests } = await import("../worker/tests.ts");
-const { createQuestion } = await import("../worker/questions.ts");
+const { createQuestion, deleteQuestion, listQuestions } = await import("../worker/questions.ts");
 const { listStudentTests } = await import("../worker/studentTests.ts");
 
 const teacher = "teacher1";
@@ -24,6 +24,11 @@ async function ok(response) {
   return value;
 }
 
+async function versions() {
+  const bank = await ok(await listQuestions(env, teacher));
+  return Object.fromEntries(bank.map(q => [q.id, q.version]));
+}
+
 async function setup(t) {
   const db = mockFirestore(t);
   db.put("groups/" + groupId, { teacherId: str(teacher), name: str("Guruh") });
@@ -37,6 +42,7 @@ async function setup(t) {
   }
   const body = {
     title: "Nazorat", groupId, duration: 30, questionIds,
+    questionVersions: await versions(),
     opensAt: new Date(Date.now() - 60000).toISOString(),
     closesAt: new Date(Date.now() + 3600000).toISOString(),
     results: "afterClose", shuffle: false,
@@ -109,4 +115,53 @@ test("draft validation keeps ownership and date restrictions", async (t) => {
   const expired = { ...body, opensAt: "2020-01-01T01:00:00Z", closesAt: "2020-01-01T02:00:00Z" };
   await ok(await save(expired, id));
   assert.equal((await publish(id)).status, 400);
+});
+
+test("question or key changes require explicit review, even after renaming", async (t) => {
+  const { db, body } = await setup(t);
+  const { id } = await ok(await save(body));
+  const [first, second] = body.questionIds;
+  for (const [path, change] of [
+    ["questions/" + first, { text: str("New text") }],
+    ["answerKeys/" + second, { correct: { arrayValue: { values: [str("a")] } } }],
+  ]) {
+    db.put(path, { ...db.get(path).fields, ...change });
+    const before = await ok(await draft(id));
+    await ok(await save({ ...before, title: "Renamed" }, id));
+    const pending = await ok(await draft(id));
+    assert.deepEqual(pending.questionVersions, before.questionVersions);
+    assert.equal((await publish(id)).status, 409);
+    assert.equal(db.get("testKeys/" + id), undefined);
+    await ok(await save({ ...pending, questionVersions: await versions() }, id));
+  }
+  await ok(await publish(id));
+  db.put("questions/" + first, { text: str("Later edit") });
+  const published = db.get("testContent/" + id).fields.questions.arrayValue.values;
+  assert.equal(published[0].mapValue.fields.text.stringValue, "New text");
+  assert.equal(db.get("testKeys/" + id).fields.answers.mapValue.fields[second].arrayValue.values[0].stringValue, "a");
+});
+
+test("deleted questions keep their slot until the teacher removes them", async (t) => {
+  const { body } = await setup(t);
+  const { id } = await ok(await save(body));
+  await ok(await deleteQuestion(request("DELETE", body.questionIds[0]), env, teacher));
+  await ok(await save({ ...body, title: "Renamed" }, id));
+  const pending = await ok(await draft(id));
+  assert.deepEqual(pending.questionIds, body.questionIds);
+  assert.equal((await publish(id)).status, 409);
+  await ok(await save({ ...pending, questionIds: body.questionIds.slice(1) }, id));
+  await ok(await publish(id));
+});
+
+test("legacy drafts need a first review, stale editors cannot overwrite it", async (t) => {
+  const { db, body } = await setup(t);
+  const { id } = await ok(await save(body));
+  const path = "tests/" + id;
+  delete db.get(path).fields.questionVersions;
+  const legacy = await ok(await draft(id));
+  assert.deepEqual(legacy.questionVersions, {});
+  assert.equal((await publish(id)).status, 409);
+  await ok(await save({ ...legacy, questionVersions: await versions() }, id));
+  assert.equal((await save(legacy, id)).status, 409);
+  await ok(await publish(id));
 });

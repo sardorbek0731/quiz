@@ -9,6 +9,7 @@ export interface Draft {
   shuffle: boolean;
   results: string;
   questionIds: string[];
+  questionVersions: Record<string, string>;
 }
 
 export function parseDraft(body: Record<string, unknown>): Draft | string {
@@ -48,6 +49,19 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
       !questionIds.every((id) => typeof id === "string" && isId(id))) {
     return "Bankdan ko'pi bilan 100 ta savol tanlang";
   }
+  const versions = body.questionVersions ?? {};
+  if (typeof versions !== "object" || Array.isArray(versions)) {
+    return "Savollar versiyasini tekshiring";
+  }
+  const questionVersions: Record<string, string> = {};
+  for (const id of questionIds) {
+    const version = (versions as Record<string, unknown>)[id];
+    if (version === undefined) continue;
+    if (typeof version !== "string" || !version || version.length > 100) {
+      return "Savol versiyasini tekshiring";
+    }
+    questionVersions[id] = version;
+  }
   return {
     title, groupId, duration,
     opensAt: opensAt && new Date(opensAt).toISOString(),
@@ -55,6 +69,7 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
     shuffle: body.shuffle ?? true,
     results,
     questionIds: [...new Set(questionIds)],
+    questionVersions,
   };
 }
 

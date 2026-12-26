@@ -23,3 +23,23 @@ Ixtiyoriy maydon to‘ldirilsa, uning qiymati tekshiriladi. Masalan, davomiylik 
 - Bo‘sh nom yoki noto‘g‘ri kiritilgan qiymat bilan saqlash rad etiladi. Qaysi maydonda xato borligi ko‘rsatiladi.
 - Faqat nomi bor qoralamani e’lon qilib bo‘lmaydi. Yetishmayotgan ma’lumotlar ko‘rsatiladi va qoralama saqlanib qoladi.
 - Qoralama e’lon qilinmaguncha o‘quvchilarga ko‘rinmaydi.
+
+### 1.2. Savollar bankidagi o‘zgarishlar
+
+**Kelishildi (C varianti).** Qoralama savollar bankiga bog‘langan holda qoladi. Har bir tanlangan savolning ID raqami va o‘qituvchi ko‘rgan versiyasi saqlanadi. Versiya savol matni, variantlari va to‘g‘ri javoblar kalitini qamrab oladi.
+
+| Bankdagi holat | Qoralamada nima bo‘ladi? |
+|---|---|
+| Savol o‘zgarmagan | Qayta tasdiqlash talab qilinmaydi. |
+| Savol, variantlar yoki kalit tahrirlangan | O‘qituvchi yangi mazmunni ko‘rib tasdiqlaydi, savolni almashtiradi yoki tanlovdan olib tashlaydi. |
+| Savol o‘chirilgan | O‘rni saqlanadi va o‘chirilgani ko‘rsatiladi. O‘qituvchi uni almashtiradi yoki olib tashlaydi. |
+
+Qoralamani ochganda o‘zgarishlar ko‘rsatiladi. Boshqa maydonlarni saqlash savolning yangi versiyasini avtomatik tasdiqlamaydi. E’lon qilish paytida server versiyalarni yana tekshiradi. Hal qilinmagan o‘zgarish bo‘lsa, qoralama saqlanib qoladi va e’lon qilish to‘xtaydi. E’lon qilingan testning mustaqil nusxasiga bankdagi keyingi o‘zgarishlar ta’sir qilmaydi.
+
+Eski qoralamada savolning avvalgi versiyasi saqlanmagan bo‘lsa, o‘qituvchi uni e’lon qilishdan oldin bir marta tekshirib tasdiqlaydi. Avval e’lon qilingan testlar uchun bu talab yo‘q.
+
+**Tekshirish mezonlari**
+
+- 20 ta savoldan 2 tasi tahrirlansa va 1 tasi o‘chirilsa, o‘qituvchi 17 ta o‘zgarmagan, 2 ta tahrirlangan va 1 ta o‘chirilgan savolni ko‘radi. Faqat test nomini saqlash bu holatni o‘zgartirmaydi.
+- Faqat javob kaliti o‘zgarganda ham qayta tasdiq talab qilinadi.
+- Tasdiqdan keyin, e’lon qilishdan oldin savol yana o‘zgarsa, o‘qituvchi oxirgi versiyani tekshirguncha test e’lon qilinmaydi.
