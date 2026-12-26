@@ -54,10 +54,12 @@ export function mockFirestore(t) {
     }
     if (url.endsWith(":batchGet")) {
       assert.ok(body.documents.length > 0);
-      const rows = body.documents.map((name) => {
-        const found = get(pathOf(name));
-        return found ? { found } : { missing: name };
-      }).reverse();
+      const rows = body.documents
+        .map((name) => {
+          const found = get(pathOf(name));
+          return found ? { found } : { missing: name };
+        })
+        .reverse();
       if (body.newTransaction) {
         assert.deepEqual(body.newTransaction, { readWrite: {} });
         const transaction = crypto.randomUUID();
@@ -71,8 +73,11 @@ export function mockFirestore(t) {
       const filter = query.where.fieldFilter;
       const rows = [];
       for (const [path, document] of docs) {
-        if (path.split("/")[0] === query.from[0].collectionId &&
-            document.fields[filter.field.fieldPath]?.stringValue === filter.value.stringValue) {
+        if (
+          path.split("/")[0] === query.from[0].collectionId &&
+          document.fields[filter.field.fieldPath]?.stringValue ===
+            filter.value.stringValue
+        ) {
           rows.push({ document });
         }
       }
@@ -92,8 +97,10 @@ export function mockFirestore(t) {
     for (const w of body.writes) {
       const old = get(pathOf(w.update?.name ?? w.delete));
       const check = w.currentDocument;
-      if ((check?.exists !== undefined && Boolean(old) !== check.exists) ||
-          (check?.updateTime && check.updateTime !== old?.updateTime)) {
+      if (
+        (check?.exists !== undefined && Boolean(old) !== check.exists) ||
+        (check?.updateTime && check.updateTime !== old?.updateTime)
+      ) {
         return Response.json({}, { status: 409 });
       }
     }
@@ -104,8 +111,18 @@ export function mockFirestore(t) {
       }
       const path = pathOf(w.update.name);
       const fields = w.update.fields;
-      if (w.updateMask) {
-        assert.deepEqual(Object.keys(fields).sort(), w.updateMask.fieldPaths.sort());
+      if (w.updateMask && fields.answers) {
+        const changes = fields.answers.mapValue.fields;
+        const [id] = Object.keys(changes);
+        assert.deepEqual(w.updateMask.fieldPaths, ["answers.`" + id + "`"]);
+        const old = get(path).fields;
+        const answers = { ...old.answers.mapValue.fields, ...changes };
+        put(path, { ...old, answers: { mapValue: { fields: answers } } });
+      } else if (w.updateMask) {
+        assert.deepEqual(
+          Object.keys(fields).sort(),
+          w.updateMask.fieldPaths.sort(),
+        );
         put(path, { ...get(path).fields, ...fields });
       } else {
         put(path, fields);

@@ -41,13 +41,21 @@ export function DraftQuestions({
     onChange(next);
   }
 
+  function move(index: number, step: -1 | 1) {
+    const next = [...selected];
+    const target = index + step;
+    [next[index], next[target]] = [next[target], next[index]];
+    onChange(next);
+  }
+
   return (
     <section>
       <h3>Tanlangan savollar ({selected.length}/100)</h3>
       {pending + missing > 0 && (
         <p role="status">
           Tasdiqlangan: {selected.length - pending - missing}. Tekshirish kerak:{" "}
-          {pending}. O'chirilgan: {missing}. E'lon qilishdan avval ro'yxatni tekshiring.
+          {pending}. O'chirilgan: {missing}. E'lon qilishdan avval ro'yxatni
+          tekshiring.
         </p>
       )}
       <ol style={{ listStylePosition: "inside" }}>
@@ -57,24 +65,35 @@ export function DraftQuestions({
               <>
                 <strong>{question.topic}</strong> — {question.text}
                 {!usable ? (
-                  <p>Javob kaliti topilmadi. Savolni bankda tuzating yoki almashtiring.</p>
-                ) : !approved && (
-                  <div>
-                    <strong>
-                      {item.version ? "Savol yoki kalit o'zgargan" : "Tekshirish kerak"}
-                    </strong>
-                    <ul style={{ listStylePosition: "inside" }}>
-                      {question.options.map((option) => (
-                        <li key={option.id}>
-                          {option.text}
-                          {question.correct.includes(option.id) && " (to'g'ri)"}
-                        </li>
-                      ))}
-                    </ul>
-                    <button type="button" onClick={() => choose(item.id, index)}>
-                      Ushbu versiyani tasdiqlash
-                    </button>
-                  </div>
+                  <p>
+                    Javob kaliti topilmadi. Savolni bankda tuzating yoki
+                    almashtiring.
+                  </p>
+                ) : (
+                  !approved && (
+                    <div>
+                      <strong>
+                        {item.version
+                          ? "Savol yoki kalit o'zgargan"
+                          : "Tekshirish kerak"}
+                      </strong>
+                      <ul style={{ listStylePosition: "inside" }}>
+                        {question.options.map((option) => (
+                          <li key={option.id}>
+                            {option.text}
+                            {question.correct.includes(option.id) &&
+                              " (to'g'ri)"}
+                          </li>
+                        ))}
+                      </ul>
+                      <button
+                        type="button"
+                        onClick={() => choose(item.id, index)}
+                      >
+                        Ushbu versiyani tasdiqlash
+                      </button>
+                    </div>
+                  )
                 )}
               </>
             ) : (
@@ -88,13 +107,36 @@ export function DraftQuestions({
               >
                 <option value="">Almashtirish</option>
                 {available.map((q) => (
-                  <option key={q.id} value={q.id} disabled={!q.version || !q.correct.length}>
+                  <option
+                    key={q.id}
+                    value={q.id}
+                    disabled={!q.version || !q.correct.length}
+                  >
                     {q.topic} — {q.text}
                   </option>
                 ))}
               </select>
             )}
-            <button type="button" onClick={() => onChange(selected.filter((s) => s.id !== item.id))}>
+            <button
+              type="button"
+              disabled={index === 0}
+              aria-label={`${index + 1}-savolni yuqoriga ko'chirish`}
+              onClick={() => move(index, -1)}
+            >
+              ↑ Yuqoriga
+            </button>
+            <button
+              type="button"
+              disabled={index === selected.length - 1}
+              aria-label={`${index + 1}-savolni pastga ko'chirish`}
+              onClick={() => move(index, 1)}
+            >
+              ↓ Pastga
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange(selected.filter((s) => s.id !== item.id))}
+            >
               Tanlovdan olib tashlash
             </button>
           </li>
@@ -102,7 +144,9 @@ export function DraftQuestions({
       </ol>
       <h3>Savollar banki</h3>
       {!questions.length && <p>Hozircha savol yo'q.</p>}
-      {selected.length >= 100 && <p>Ko'pi bilan 100 ta savol tanlash mumkin.</p>}
+      {selected.length >= 100 && (
+        <p>Ko'pi bilan 100 ta savol tanlash mumkin.</p>
+      )}
       {available.map((q) => (
         <div key={q.id}>
           <button

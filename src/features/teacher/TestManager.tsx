@@ -1,6 +1,10 @@
 import { useEffect, useState, type SubmitEvent } from "react";
 import { api } from "../../shared/api";
-import { DraftQuestions, type BankQuestion, type Selection } from "./DraftQuestions";
+import {
+  DraftQuestions,
+  type BankQuestion,
+  type Selection,
+} from "./DraftQuestions";
 import { TestControls } from "./TestControls";
 import { TestResults } from "./TestResults";
 
@@ -23,7 +27,8 @@ interface Draft {
   duration: number | null;
   opensAt: string;
   closesAt: string;
-  shuffle: boolean;
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
   results: string;
   questionIds: string[];
   questionVersions: Record<string, string>;
@@ -92,7 +97,13 @@ export function TestManager() {
     <div>
       <h2>Testlarim</h2>
       {!form && (
-        <button disabled={busy} onClick={() => { setError(""); setForm("new"); }}>
+        <button
+          disabled={busy}
+          onClick={() => {
+            setError("");
+            setForm("new");
+          }}
+        >
           Yangi test
         </button>
       )}
@@ -113,17 +124,29 @@ export function TestManager() {
           <li key={test.id}>
             {test.title}
             {test.duration !== null && `, ${test.duration} daqiqa`}
-            {test.opensAt && `, ${new Date(test.opensAt).toLocaleString()}`}
-            {" "}({statusLabels[test.status]}){" "}
+            {test.opensAt && `, ${new Date(test.opensAt).toLocaleString()}`} (
+            {statusLabels[test.status]}){" "}
             {test.status === "draft" ? (
               <>
-                <button disabled={busy || !!form} onClick={() => { setError(""); setForm(test.id); }}>
+                <button
+                  disabled={busy || !!form}
+                  onClick={() => {
+                    setError("");
+                    setForm(test.id);
+                  }}
+                >
                   Tahrirlash
                 </button>
-                <button disabled={busy || !!form} onClick={() => act(test, "POST")}>
+                <button
+                  disabled={busy || !!form}
+                  onClick={() => act(test, "POST")}
+                >
                   E'lon qilish
                 </button>
-                <button disabled={busy || !!form} onClick={() => act(test, "DELETE")}>
+                <button
+                  disabled={busy || !!form}
+                  onClick={() => act(test, "DELETE")}
+                >
                   O'chirish
                 </button>
               </>
@@ -213,10 +236,13 @@ function TestForm({
             revision: data?.draft?.revision,
             title: form.get("title"),
             groupId: form.get("groupId"),
-            duration: form.get("duration") ? Number(form.get("duration")) : null,
+            duration: form.get("duration")
+              ? Number(form.get("duration"))
+              : null,
             opensAt: iso("opensAt"),
             closesAt: iso("closesAt"),
-            shuffle: form.get("shuffle") === "on",
+            shuffleQuestions: form.has("shuffleQuestions"),
+            shuffleOptions: form.has("shuffleOptions"),
             results: form.get("results"),
             questionIds: selected.map((q) => q.id),
             questionVersions: Object.fromEntries(
@@ -233,99 +259,120 @@ function TestForm({
     setBusy(false);
   }
 
-  if (!data) return (
-    <div>
-      <p>{message || "Yuklanmoqda..."}</p>
-      <button onClick={onClose}>Yopish</button>
-    </div>
-  );
+  if (!data)
+    return (
+      <div>
+        <p>{message || "Yuklanmoqda..."}</p>
+        <button onClick={onClose}>Yopish</button>
+      </div>
+    );
   const { groups, questions, draft } = data;
 
   return (
     <form onSubmit={submit} onChange={() => setDirty(true)}>
       <fieldset disabled={busy}>
-      <legend>Qoralama uchun faqat test nomi majburiy</legend>
-      <input
-        name="title"
-        aria-label="Test nomi"
-        placeholder="Test nomi"
-        maxLength={100}
-        defaultValue={draft?.title}
-        required
-      />
-      <select name="groupId" aria-label="Guruh" defaultValue={draft?.groupId ?? ""}>
-        <option value="">Guruhni tanlang</option>
-        {groups.map((g) => (
-          <option key={g.id} value={g.id}>
-            {g.name}
-          </option>
-        ))}
-      </select>
-      <label>
-        {" "}
-        Davomiyligi (daqiqa){" "}
+        <legend>Qoralama uchun faqat test nomi majburiy</legend>
         <input
-          name="duration"
-          type="number"
-          min={1}
-          max={300}
-          defaultValue={draft?.duration ?? ""}
+          name="title"
+          aria-label="Test nomi"
+          placeholder="Test nomi"
+          maxLength={100}
+          defaultValue={draft?.title}
+          required
         />
-      </label>
-      <br />
-      <label>
-        Ochilish{" "}
-        <input
-          name="opensAt"
-          type="datetime-local"
-          defaultValue={toLocal(draft?.opensAt)}
-        />
-      </label>
-      <label>
-        {" "}
-        Yopilish{" "}
-        <input
-          name="closesAt"
-          type="datetime-local"
-          defaultValue={toLocal(draft?.closesAt)}
-        />
-      </label>
-      <br />
-      <label>
-        <input
-          name="shuffle"
-          type="checkbox"
-          defaultChecked={draft?.shuffle ?? true}
-        />{" "}
-        Savol va variantlarni aralashtirish
-      </label>
-      <br />
-      <label>
-        Natija ko'rinishi{" "}
-        <select name="results" defaultValue={draft?.results ?? "afterClose"}>
-          <option value="afterClose">Test yopilgandan keyin</option>
-          <option value="instant">Darhol</option>
-          <option value="manual">Men e'lon qilganda</option>
+        <select
+          name="groupId"
+          aria-label="Guruh"
+          defaultValue={draft?.groupId ?? ""}
+        >
+          <option value="">Guruhni tanlang</option>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
         </select>
-      </label>
+        <label>
+          {" "}
+          Davomiyligi (daqiqa){" "}
+          <input
+            name="duration"
+            type="number"
+            min={1}
+            max={300}
+            defaultValue={draft?.duration ?? ""}
+          />
+        </label>
+        <br />
+        <label>
+          Ochilish{" "}
+          <input
+            name="opensAt"
+            type="datetime-local"
+            defaultValue={toLocal(draft?.opensAt)}
+          />
+        </label>
+        <label>
+          {" "}
+          Yopilish{" "}
+          <input
+            name="closesAt"
+            type="datetime-local"
+            defaultValue={toLocal(draft?.closesAt)}
+          />
+        </label>
+        <br />
+        <label>
+          <input
+            name="shuffleQuestions"
+            type="checkbox"
+            defaultChecked={draft?.shuffleQuestions ?? true}
+          />{" "}
+          Savollarni aralashtirish
+        </label>
+        <br />
+        <label>
+          <input
+            name="shuffleOptions"
+            type="checkbox"
+            defaultChecked={draft?.shuffleOptions ?? true}
+          />{" "}
+          Javob variantlarini aralashtirish
+        </label>
+        <br />
+        <label>
+          Natija ko'rinishi{" "}
+          <select name="results" defaultValue={draft?.results ?? "afterClose"}>
+            <option value="afterClose">Test yopilgandan keyin</option>
+            <option value="instant">Darhol</option>
+            <option value="manual">Men e'lon qilganda</option>
+          </select>
+        </label>
 
-      <DraftQuestions
-        questions={questions}
-        selected={selected}
-        onChange={(next) => {
-          setSelected(next);
-          setDirty(true);
-        }}
-      />
-      <button disabled={busy}>
-        {busy ? "Saqlanmoqda..." : "Qoralama saqlash"}
-      </button>
-      <button type="button" onClick={() => {
-        if (!dirty || confirm("Saqlanmagan o'zgarishlar yo'qoladi. Yopilsinmi?")) onClose();
-      }}>
-        Yopish
-      </button>
-      {message && <p role="alert">{message}</p>}
+        <DraftQuestions
+          questions={questions}
+          selected={selected}
+          onChange={(next) => {
+            setSelected(next);
+            setDirty(true);
+          }}
+        />
+        <button disabled={busy}>
+          {busy ? "Saqlanmoqda..." : "Qoralama saqlash"}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (
+              !dirty ||
+              confirm("Saqlanmagan o'zgarishlar yo'qoladi. Yopilsinmi?")
+            )
+              onClose();
+          }}
+        >
+          Yopish
+        </button>
+        {message && <p role="alert">{message}</p>}
       </fieldset>
     </form>
   );

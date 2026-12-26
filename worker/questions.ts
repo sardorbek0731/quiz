@@ -140,7 +140,10 @@ type Value = {
 type Fields = Record<string, Value>;
 
 // Savol va kalit alohida hujjatlar. Ikkalasining ham versiyasi muhim.
-export function questionVersion(question: { updateTime: string }, key: { updateTime: string }) {
+export function questionVersion(
+  question: { updateTime: string },
+  key: { updateTime: string },
+) {
   return `${question.updateTime}|${key.updateTime}`;
 }
 
@@ -165,7 +168,13 @@ export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
     }[];
     return rows.flatMap(({ document }) =>
       document
-        ? [{ id: document.name.split("/").pop()!, fields: document.fields, updateTime: document.updateTime }]
+        ? [
+            {
+              id: document.name.split("/").pop()!,
+              fields: document.fields,
+              updateTime: document.updateTime,
+            },
+          ]
         : [],
     );
   }
@@ -181,16 +190,18 @@ export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
       const { id, fields } = question;
       const key = keysById.get(id);
       return {
-      id,
-      version: key ? questionVersion(question, key) : null,
-      topic: fields.topic.stringValue,
-      text: fields.text.stringValue,
-      type: fields.type.stringValue,
-      options: fields.options.arrayValue.values.map((v) => ({
-        id: v.mapValue.fields.id.stringValue,
-        text: v.mapValue.fields.text.stringValue,
-      })),
-      correct: key?.fields.correct.arrayValue.values.map((v) => v.stringValue) ?? [],
+        id,
+        version: key ? questionVersion(question, key) : null,
+        topic: fields.topic.stringValue,
+        text: fields.text.stringValue,
+        type: fields.type.stringValue,
+        options: fields.options.arrayValue.values.map((v) => ({
+          id: v.mapValue.fields.id.stringValue,
+          text: v.mapValue.fields.text.stringValue,
+        })),
+        correct:
+          key?.fields.correct?.arrayValue?.values?.map((v) => v.stringValue) ??
+          [],
       };
     }),
   );

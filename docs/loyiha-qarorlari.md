@@ -43,3 +43,20 @@ Eski qoralamada savolning avvalgi versiyasi saqlanmagan bo‘lsa, o‘qituvchi u
 - 20 ta savoldan 2 tasi tahrirlansa va 1 tasi o‘chirilsa, o‘qituvchi 17 ta o‘zgarmagan, 2 ta tahrirlangan va 1 ta o‘chirilgan savolni ko‘radi. Faqat test nomini saqlash bu holatni o‘zgartirmaydi.
 - Faqat javob kaliti o‘zgarganda ham qayta tasdiq talab qilinadi.
 - Tasdiqdan keyin, e’lon qilishdan oldin savol yana o‘zgarsa, o‘qituvchi oxirgi versiyani tekshirguncha test e’lon qilinmaydi.
+
+### 1.3. Testdagi savollar tartibi
+
+**Kelishildi (C varianti).** O‘qituvchi tanlangan savollarni alohida ro‘yxatda ko‘radi va yuqoriga yoki pastga ko‘chirib tartiblaydi. Savollarni aralashtirish va javob variantlarini aralashtirish alohida sozlanadi.
+
+| Savollarni aralashtirish | Variantlarni aralashtirish | O‘quvchi ko‘radigan tartib |
+|---|---|---|
+| Yo‘q | Yo‘q | Ikkalasi ham o‘qituvchi belgilagan tartibda |
+| Yo‘q | Ha | Savollar ketma-ket, variantlar aralash |
+| Ha | Yo‘q | Savollar aralash, variantlar asl tartibda |
+| Ha | Ha | Ikkalasi ham aralash |
+
+Tartib urinish boshlanganda bir marta belgilanadi. Sahifa yangilanganda, boshqa qurilmaga o‘tilganda yoki urinish davom ettirilganda u o‘zgarmaydi. Eski testda bitta aralashtirish sozlamasi bo‘lsa, uning qiymati ikkala sozlamaga ham qo‘llanadi.
+
+## Mahalliy tekshiruv
+
+Node.js 24 bilan loyiha papkasida `npm test` buyrug‘ini ishga tushiring. Sinovlar server funksiyalarini chaqiradi va Firestore javoblarini xotirada taqlid qiladi. Haqiqiy bazaga ulanilmaydi. Lint va build uchun `npm run lint` hamda `npm run build` buyruqlari ishlatiladi.

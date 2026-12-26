@@ -20,7 +20,11 @@ type Value = {
 };
 type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
 
-async function read(env: Env & ServiceEnv, paths: string[], forPublish = false) {
+async function read(
+  env: Env & ServiceEnv,
+  paths: string[],
+  forPublish = false,
+) {
   const docs = new Map<string, Doc>();
   if (!paths.length) return { docs };
   const root = rootOf(env);
@@ -29,7 +33,10 @@ async function read(env: Env & ServiceEnv, paths: string[], forPublish = false) 
     ...(forPublish && { newTransaction: { readWrite: {} } }),
   });
   if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await response.json()) as { found?: Doc; transaction?: string }[];
+  const rows = (await response.json()) as {
+    found?: Doc;
+    transaction?: string;
+  }[];
   for (const { found } of rows) {
     if (found) docs.set(found.name, found);
   }
@@ -49,9 +56,13 @@ function summary(f: Doc["fields"]) {
 function readDraft(f: Doc["fields"]): Draft {
   return {
     ...summary(f),
-    shuffle: f.shuffle.booleanValue!,
+    shuffleQuestions:
+      f.shuffleQuestions?.booleanValue ?? f.shuffle?.booleanValue ?? true,
+    shuffleOptions:
+      f.shuffleOptions?.booleanValue ?? f.shuffle?.booleanValue ?? true,
     results: f.results.stringValue!,
-    questionIds: f.questionIds?.arrayValue?.values?.map((v) => v.stringValue!) ?? [],
+    questionIds:
+      f.questionIds?.arrayValue?.values?.map((v) => v.stringValue!) ?? [],
     questionVersions: Object.fromEntries(
       Object.entries(f.questionVersions?.mapValue?.fields ?? {}).map(
         ([id, version]) => [id, version.stringValue!],
@@ -75,9 +86,10 @@ export async function createTest(
   if (typeof draft === "string") return fail(draft);
   const { groupId, duration, opensAt, closesAt, questionIds } = draft;
   const root = rootOf(env);
-  const editId = request.method === "PUT"
-    ? new URL(request.url).searchParams.get("id") ?? ""
-    : null;
+  const editId =
+    request.method === "PUT"
+      ? (new URL(request.url).searchParams.get("id") ?? "")
+      : null;
   if (editId !== null && !isId(editId)) return fail("Test topilmadi", 404);
   const paths = [
     ...(editId ? [`tests/${editId}`] : []),
@@ -89,7 +101,11 @@ export async function createTest(
   if (editId && current?.fields.teacherId.stringValue !== teacherId) {
     return fail("Test topilmadi", 404);
   }
-  if (groupId && docs.get(`${root}/groups/${groupId}`)?.fields.teacherId.stringValue !== teacherId) {
+  if (
+    groupId &&
+    docs.get(`${root}/groups/${groupId}`)?.fields.teacherId.stringValue !==
+      teacherId
+  ) {
     return fail("Guruh topilmadi", 404);
   }
   if (current && current.fields.status.stringValue !== "draft") {
@@ -103,7 +119,11 @@ export async function createTest(
   for (const q of questionIds) {
     const question = docs.get(`${root}/questions/${q}`);
     // Avval tanlangan savol o'chirilsa, uni qoralamada ko'rsatishda davom etamiz.
-    if (question ? question.fields.teacherId.stringValue !== teacherId : !previous?.questionIds.includes(q)) {
+    if (
+      question
+        ? question.fields.teacherId.stringValue !== teacherId
+        : !previous?.questionIds.includes(q)
+    ) {
       return fail("Savol topilmadi. Savollar bankini yangilang.", 404);
     }
     const version = draft.questionVersions[q] ?? previous?.questionVersions[q];
@@ -119,10 +139,13 @@ export async function createTest(
             teacherId: text(teacherId),
             title: text(draft.title),
             ...(groupId && { groupId: text(groupId) }),
-            ...(duration !== null && { duration: { integerValue: String(duration) } }),
+            ...(duration !== null && {
+              duration: { integerValue: String(duration) },
+            }),
             ...(opensAt && { opensAt: { timestampValue: opensAt } }),
             ...(closesAt && { closesAt: { timestampValue: closesAt } }),
-            shuffle: { booleanValue: draft.shuffle },
+            shuffleQuestions: { booleanValue: draft.shuffleQuestions },
+            shuffleOptions: { booleanValue: draft.shuffleOptions },
             results: text(draft.results),
             status: text("draft"),
             questionIds: { arrayValue: { values: questionIds.map(text) } },
@@ -157,12 +180,16 @@ export async function listTests(env: Env & ServiceEnv, teacherId: string) {
   const rows = (await response.json()) as { document?: Doc }[];
   return Response.json(
     rows.flatMap(({ document }) =>
-      document ? [{
-        id: document.name.split("/").pop()!,
-        ...summary(document.fields),
-        status: document.fields.status.stringValue,
-        revision: document.updateTime,
-      }] : [],
+      document
+        ? [
+            {
+              id: document.name.split("/").pop()!,
+              ...summary(document.fields),
+              status: document.fields.status.stringValue,
+              revision: document.updateTime,
+            },
+          ]
+        : [],
     ),
   );
 }
@@ -173,7 +200,7 @@ export async function handleTest(
   teacherId: string,
 ) {
   const id = new URL(request.url).searchParams.get("id") ?? "";
-  if (!/^[0-9a-f-]{36}$/.test(id)) return fail("Test topilmadi", 404);
+  if (!isId(id)) return fail("Test topilmadi", 404);
 
   const root = rootOf(env);
   const loaded = await read(env, [`tests/${id}`]);
@@ -190,7 +217,10 @@ export async function handleTest(
   }
   const unchanged = { updateTime: test.updateTime };
   if (request.method === "GET") {
-    return Response.json({ ...readDraft(test.fields), revision: test.updateTime });
+    return Response.json({
+      ...readDraft(test.fields),
+      revision: test.updateTime,
+    });
   }
 
   if (request.method === "DELETE") {
@@ -210,16 +240,23 @@ export async function handleTest(
 
   const ids = draft.questionIds;
   // O'qishdan keyin bank o'zgarsa, tranzaksiya eskirgan nusxani e'lon qilmaydi.
-  const { docs, transaction } = await read(env, [
-    `groups/${draft.groupId}`,
-    ...ids.flatMap((q) => [`questions/${q}`, `answerKeys/${q}`]),
-  ], true);
+  const { docs, transaction } = await read(
+    env,
+    [
+      `groups/${draft.groupId}`,
+      ...ids.flatMap((q) => [`questions/${q}`, `answerKeys/${q}`]),
+    ],
+    true,
+  );
   if (!transaction) return fail("E'lon qilishni boshlab bo'lmadi", 500);
   async function cancel(message: string, status = 409) {
     await firestore(env, "rollback", { transaction });
     return fail(message, status);
   }
-  if (docs.get(`${root}/groups/${draft.groupId}`)?.fields.teacherId.stringValue !== teacherId) {
+  if (
+    docs.get(`${root}/groups/${draft.groupId}`)?.fields.teacherId
+      .stringValue !== teacherId
+  ) {
     return cancel("Guruh topilmadi", 404);
   }
 
@@ -228,12 +265,16 @@ export async function handleTest(
   for (const q of ids) {
     const question = docs.get(`${root}/questions/${q}`);
     const key = docs.get(`${root}/answerKeys/${q}`);
-    if (question?.fields.teacherId.stringValue !== teacherId ||
-        key?.fields.teacherId.stringValue !== teacherId) {
+    if (
+      question?.fields.teacherId.stringValue !== teacherId ||
+      key?.fields.teacherId.stringValue !== teacherId
+    ) {
       return cancel("Savol yoki kalit topilmadi. Qoralamani tahrirlang.");
     }
-    if (!key.fields.correct?.arrayValue?.values?.length ||
-        draft.questionVersions[q] !== questionVersion(question, key)) {
+    if (
+      !key.fields.correct?.arrayValue?.values?.length ||
+      draft.questionVersions[q] !== questionVersion(question, key)
+    ) {
       return cancel("Savollarni tahrirlash oynasida tekshirib tasdiqlang.");
     }
     const { topic, text: body, type, options } = question.fields;
@@ -265,7 +306,11 @@ export async function handleTest(
       },
     ],
   });
-  if (!saved.ok) return cancel("E'lon qilinmadi. Qoralamani qayta tekshiring.", saved.status === 409 ? 409 : 500);
+  if (!saved.ok)
+    return cancel(
+      "E'lon qilinmadi. Qoralamani qayta tekshiring.",
+      saved.status === 409 ? 409 : 500,
+    );
 
   return Response.json({ ok: true });
 }

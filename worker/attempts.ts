@@ -70,20 +70,25 @@ export async function startAttempt(
       return fail("Test hali ochilmagan");
     if (!retake && now >= closesAt) return fail("Test yopilgan");
 
-    const mix = <T>(items: T[]) =>
-      test.shuffle.booleanValue ? shuffled(items) : items;
-    const order = mix(questions).map((q) => ({
-      mapValue: {
-        fields: {
-          id: q.id,
-          options: {
-            arrayValue: {
-              values: mix(list(q.options)).map((o) => o.mapValue!.fields!.id),
-            },
+    // Eski testlarda bitta sozlama ikkala tartibni ham boshqaradi.
+    const legacy = test.shuffle?.booleanValue ?? true;
+    const mixQuestions = test.shuffleQuestions?.booleanValue ?? legacy;
+    const mixOptions = test.shuffleOptions?.booleanValue ?? legacy;
+    const ordered = mixQuestions ? shuffled(questions) : questions;
+    const order = ordered.map((q) => {
+      const options = list(q.options);
+      const optionIds = (mixOptions ? shuffled(options) : options).map(
+        (o) => o.mapValue!.fields!.id,
+      );
+      return {
+        mapValue: {
+          fields: {
+            id: q.id,
+            options: { arrayValue: { values: optionIds } },
           },
         },
-      },
-    }));
+      };
+    });
 
     const end = now + Number(test.duration.integerValue) * 60_000;
     const deadline = retake ? end : Math.min(end, closesAt);
