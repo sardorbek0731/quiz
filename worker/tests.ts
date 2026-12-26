@@ -69,7 +69,28 @@ export async function createTest(
     return fail("Guruh yoki savol topilmadi", 404);
   }
 
-  const id = crypto.randomUUID();
+  const editId =
+    request.method === "PUT"
+      ? (new URL(request.url).searchParams.get("id") ?? "")
+      : null;
+  let current: { updateTime: string } | undefined;
+
+  if (editId !== null) {
+    if (!isId(editId)) return fail("Test topilmadi", 404);
+    const response = await firestore(env, "batchGet", {
+      documents: [`${root}/tests/${editId}`],
+    });
+    if (!response.ok) throw new Error("Firestore o'qilmadi");
+    const [row] = (await response.json()) as {
+      found?: { updateTime: string; fields: Fields };
+    }[];
+    if (row.found?.fields.teacherId.stringValue !== teacherId)
+      return fail("Test topilmadi", 404);
+    if (row.found.fields.status.stringValue !== "draft")
+      return fail("Faqat qoralama tahrirlanadi");
+    current = row.found;
+  }
+  const id = editId ?? crypto.randomUUID();
   const saved = await firestore(env, "commit", {
     writes: [
       {
@@ -88,6 +109,9 @@ export async function createTest(
             questionIds: { arrayValue: { values: questionIds.map(text) } },
           },
         },
+        currentDocument: current
+          ? { updateTime: current.updateTime }
+          : { exists: false },
       },
     ],
   });
@@ -138,6 +162,8 @@ type Value = {
   timestampValue?: string;
   arrayValue?: { values?: Value[] };
   mapValue?: { fields: Record<string, Value> };
+  integerValue?: string;
+  booleanValue?: boolean;
 };
 type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
 
@@ -173,6 +199,19 @@ export async function handleTest(
   }
   // Shu orada test o'zgargan bo'lsa, amal bajarilmaydi
   const unchanged = { updateTime: test.updateTime };
+  if (request.method === "GET") {
+    const f = test.fields;
+    return Response.json({
+      title: f.title.stringValue,
+      groupId: f.groupId.stringValue,
+      duration: Number(f.duration.integerValue),
+      opensAt: f.opensAt.timestampValue,
+      closesAt: f.closesAt.timestampValue,
+      shuffle: f.shuffle.booleanValue,
+      results: f.results.stringValue,
+      questionIds: f.questionIds.arrayValue?.values?.map((v) => v.stringValue),
+    });
+  }
 
   if (request.method === "DELETE") {
     const deleted = await firestore(env, "commit", {

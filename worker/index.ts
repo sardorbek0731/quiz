@@ -115,6 +115,7 @@ async function route(
     }
     if (request.method === "PATCH")
       return controlTest(request, env, teacher.uid);
+    if (request.method === "PUT") return createTest(request, env, teacher.uid);
     return handleTest(request, env, teacher.uid);
   }
 
