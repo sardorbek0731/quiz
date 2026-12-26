@@ -9,14 +9,18 @@ interface Test {
   duration: number;
   opensAt: string;
   closesAt: string;
-  state: "upcoming" | "open" | "closed";
+  state: "upcoming" | "open" | "resume" | "done" | "missed";
 }
 
 const labels = {
   upcoming: "Hali ochilmagan",
   open: "Ochiq",
-  closed: "Yopilgan",
+  resume: "Davom etmoqda",
+  done: "Yakunlangan",
+  missed: "Qatnashmagan",
 };
+
+const actions = { open: "Boshlash", resume: "Davom ettirish", done: "Natija" };
 
 export function StudentTests({
   onStart,
@@ -24,6 +28,7 @@ export function StudentTests({
   onStart: (data: Attempt | Result) => void;
 }) {
   const [tests, setTests] = useState<Test[] | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -35,18 +40,28 @@ export function StudentTests({
       .catch(() => setError("Testlarni yuklab bo'lmadi"));
   }, []);
 
-  async function start(testId: string) {
+  async function start(test: Test) {
+    if (
+      test.state === "open" &&
+      !confirm(
+        `"${test.title}" boshlansinmi? Vaqt darhol ketadi (${test.duration} daqiqagacha).`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
     setError("");
     try {
-      const response = await api(`/api/student/attempt?testId=${testId}`, {
+      const response = await api(`/api/student/attempt?testId=${test.id}`, {
         method: "POST",
       });
       const data = await response.json();
-      if (response.ok) onStart(data);
-      else setError(data.error);
+      if (response.ok) return onStart(data);
+      setError(data.error);
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
     }
+    setBusy(false);
   }
 
   return (
@@ -63,9 +78,9 @@ export function StudentTests({
             <br />
             {new Date(test.opensAt).toLocaleString()} dan{" "}
             {new Date(test.closesAt).toLocaleString()} gacha{" "}
-            {test.state !== "upcoming" && (
-              <button onClick={() => start(test.id)}>
-                {test.state === "open" ? "Boshlash" : "Natija"}
+            {test.state !== "upcoming" && test.state !== "missed" && (
+              <button disabled={busy} onClick={() => start(test)}>
+                {actions[test.state]}
               </button>
             )}
           </li>

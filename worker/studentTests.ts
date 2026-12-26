@@ -13,19 +13,25 @@ type Doc = { name: string; fields: Record<string, Value> };
 export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
-  async function read(path: string) {
+  async function readMany(paths: string[]) {
     const response = await firestore(env, "batchGet", {
-      documents: [`${root}/${path}`],
+      documents: paths.map((path) => `${root}/${path}`),
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const [row] = (await response.json()) as { found?: Doc }[];
-    return row.found?.fields;
+    const rows = (await response.json()) as { found?: Doc }[];
+    return new Map(
+      rows.flatMap(({ found }) =>
+        found ? [[found.name, found.fields] as const] : [],
+      ),
+    );
   }
+
+  const read = async (path: string) =>
+    (await readMany([path])).get(`${root}/${path}`);
 
   const user = await read(`users/${uid}`);
   const groupIds =
     user?.groupIds?.arrayValue?.values?.map((v) => v.stringValue!) ?? [];
-  const now = Date.now();
 
   const lists = await Promise.all(
     groupIds.map(async (groupId) => {
@@ -48,67 +54,54 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
       if (!response.ok) throw new Error("Firestore o'qilmadi");
       const rows = (await response.json()) as { document?: Doc }[];
 
-      const items = rows.flatMap(({ document }) => {
+      return rows.flatMap(({ document }) => {
         if (document?.fields.status.stringValue !== "published") return [];
         const f = document.fields;
-        const opensAt = f.opensAt.timestampValue!;
-        const closesAt = f.closesAt.timestampValue!;
-        // Holatni server vaqti bo'yicha aniqlaymiz, o'quvchi soatiga ishonmaymiz
-        const state =
-          now < Date.parse(opensAt)
-            ? "upcoming"
-            : now < Date.parse(closesAt)
-              ? "open"
-              : "closed";
         return [
           {
             id: document.name.split("/").pop()!,
             title: f.title.stringValue!,
             groupName: group?.name.stringValue ?? "",
             duration: Number(f.duration.integerValue),
-            opensAt,
-            closesAt,
-            state,
+            opensAt: f.opensAt.timestampValue!,
+            closesAt: f.closesAt.timestampValue!,
           },
         ];
       });
-
-      return items;
     }),
   );
 
   const tests = lists.flat();
-  const locked = tests.filter((test) => test.state !== "open");
+  if (!tests.length) return Response.json([]);
 
-  // Ruxsat va urinishlar bitta so'rovda o'qiladi
-  if (locked.length) {
-    const response = await firestore(env, "batchGet", {
-      documents: locked.flatMap((test) => [
-        `${root}/permissions/${test.id}_${uid}`,
-        `${root}/attempts/${test.id}_${uid}`,
-      ]),
-    });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const rows = (await response.json()) as { found?: Doc }[];
-    const docs = new Map(
-      rows.flatMap(({ found }) =>
-        found ? [[found.name, found.fields] as const] : [],
-      ),
-    );
+  // Barcha urinish va ruxsatlar bitta so'rovda o'qiladi
+  const docs = await readMany(
+    tests.flatMap((t) => [
+      `attempts/${t.id}_${uid}`,
+      `permissions/${t.id}_${uid}`,
+    ]),
+  );
+  // Holat server vaqti bo'yicha aniqlanadi
+  const now = Date.now();
 
-    for (const test of locked) {
+  return Response.json(
+    tests.map((test) => {
       const attempt = docs.get(`${root}/attempts/${test.id}_${uid}`);
       const permission = docs.get(`${root}/permissions/${test.id}_${uid}`);
-      // Vaqti qolgan urinish davom ettiriladi, ruxsat esa bir marta ishlatiladi
-      const canResume =
-        attempt?.status.stringValue === "active" &&
-        now < Date.parse(attempt.deadline.timestampValue!);
-      const canRetake =
-        !attempt &&
+      const retake =
         now < Date.parse(permission?.expiresAt.timestampValue ?? "");
-      if (canResume || canRetake) test.state = "open";
-    }
-  }
 
-  return Response.json(tests);
+      let state: "upcoming" | "open" | "resume" | "done" | "missed";
+      if (attempt) {
+        const running =
+          attempt.status.stringValue === "active" &&
+          now < Date.parse(attempt.deadline.timestampValue!);
+        state = running ? "resume" : "done";
+      } else if (retake) state = "open";
+      else if (now < Date.parse(test.opensAt)) state = "upcoming";
+      else state = now < Date.parse(test.closesAt) ? "open" : "missed";
+
+      return { ...test, state };
+    }),
+  );
 }
