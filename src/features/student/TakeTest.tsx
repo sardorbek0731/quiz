@@ -84,7 +84,7 @@ export function TakeTest({
       const rest = Math.max(0, end.current - now);
       setLeft(rest);
 
-      if (!syncing && now - last >= (rest === 0 ? 5000 : 30000)) {
+      if (!syncing && now - last >= (rest < 60_000 ? 5000 : 30000)) {
         syncing = true;
         last = now;
         queue.current = queue.current

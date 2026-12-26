@@ -20,6 +20,14 @@ export async function addTime(
     return fail("Urinish topilmadi", 404);
   }
 
+  const body = (await request.json().catch(() => null)) as {
+    minutes?: unknown;
+  } | null;
+  const minutes = Number(body?.minutes);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 180) {
+    return fail("1 dan 180 gacha daqiqa kiriting");
+  }
+
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const found = await firestore(env, "batchGet", {
     documents: [`${root}/attempts/${testId}_${studentId}`],
@@ -40,7 +48,7 @@ export async function addTime(
 
   const current = Date.parse(attempt.fields.deadline.timestampValue!);
   const deadline = new Date(
-    Math.max(current, Date.now()) + 10 * 60_000,
+    Math.max(current, Date.now()) + minutes * 60_000,
   ).toISOString();
 
   const saved = await firestore(env, "commit", {
@@ -58,6 +66,7 @@ export async function addTime(
           name: `${root}/auditLog/${crypto.randomUUID()}`,
           fields: {
             action: { stringValue: "addTime" },
+            minutes: { integerValue: String(minutes) },
             teacherId: { stringValue: teacherId },
             testId: { stringValue: testId },
             studentId: { stringValue: studentId },
