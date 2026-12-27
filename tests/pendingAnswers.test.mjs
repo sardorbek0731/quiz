@@ -116,6 +116,44 @@ test("a change from another tab stops retries and preserves both choices until r
   assert.deepEqual(draft.view().waiting, []);
 });
 
+test("reload keeps a repeated choice pending until its own revision is saved", (t) => {
+  tab(t);
+  for (const [id, choice, middle] of [
+    ["s", ["b"], ["a"]],
+    ["s", ["a"], ["b"]],
+    ["m", [], ["a"]],
+    ["m", ["b", "a"], ["b"]],
+  ]) {
+    const draft = pendingAnswers(attempt);
+    const send = (values) => {
+      draft.choose(id, values);
+      return draft.prepare(id);
+    };
+    const first = send(choice);
+    const delayed = send(middle);
+    const last = send(choice);
+    const snapshot = {
+      ...attempt,
+      answers: { [id]: choice.toReversed() },
+      answerRevisions: { [id]: first.changeId },
+    };
+    const restored = pendingAnswers(snapshot);
+    assert.deepEqual(restored.view().waiting, [id]);
+    assert.deepEqual(restored.view().conflicts, {});
+    const replay = restored.prepare(id);
+    assert.equal(replay.changeId, last.changeId);
+    assert.equal(replay.baseRevision, first.changeId);
+    assert.deepEqual(replay.supersedes, [delayed.changeId]);
+    assert.deepEqual(replay.optionIds, choice);
+    restored.sync({
+      ...snapshot,
+      answerRevisions: { [id]: last.changeId },
+    });
+    assert.deepEqual(restored.view().waiting, []);
+    assert.deepEqual(pendingAnswers(snapshot).view().waiting, []);
+  }
+});
+
 test("sync adopts remote changes to other questions and never replays an already saved selection", (t) => {
   tab(t);
   const draft = pendingAnswers(attempt);

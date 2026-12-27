@@ -249,6 +249,39 @@ test("a lost response and changed selection are reconciled without grading the o
   );
 });
 
+for (const delayedFirst of [true, false]) {
+  test(
+    "a recovered B → A → B grades the last B, middle write arrives first=" +
+      delayedFirst,
+    async (t) => {
+      const { id, session, questionId, sync, finish } = await fixture(t);
+      const buffer = pendingAnswers(session);
+      const pick = (option) => {
+        buffer.choose(questionId, [option]);
+        return buffer.prepare(questionId);
+      };
+      const send = (body) =>
+        saveAnswer(req(id, body, "PUT", "", session.attemptId), env, "a");
+      const first = pick("b");
+      const delayed = pick("a");
+      const last = pick("b");
+      await ok(await send(first));
+      buffer.sync(await sync());
+      assert.deepEqual(buffer.view().waiting, [questionId]);
+      const replay = buffer.prepare(questionId);
+      if (delayedFirst) await ok(await send(delayed));
+      assert.equal((await ok(await send(replay))).revision, last.changeId);
+      buffer.confirm(replay);
+      if (!delayedFirst) await conflict(await send(delayed));
+      const saved = await sync();
+      assert.equal(saved.answerRevisions[questionId], last.changeId);
+      assert.deepEqual(saved.answers[questionId], ["b"]);
+      const result = await ok(await finish(buffer.view().answerRevisions));
+      assert.equal(result.score, 1);
+    },
+  );
+}
+
 test("an answer changed during submission keeps the attempt open for review", async (t) => {
   const { doc, put, finish, sync, questionId } = await fixture(t);
   const first = await ok(await put(["a"]));

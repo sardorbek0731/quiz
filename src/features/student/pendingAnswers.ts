@@ -97,12 +97,13 @@ export function pendingAnswers(attempt: Attempt) {
       if (questionId && id !== questionId) continue;
       const current = revisions[id] ?? null;
       if (current === change.baseRevision) continue;
-      if (same(change.choice, saved[id] ?? [])) delete pending[id];
-      else if (current && change.sent.includes(current)) {
-        // Aynan shu oynaning oldingi yozuvi serverga yetgan, tasdiq yo'qolgan.
+      const previous = current ? change.sent.indexOf(current) : -1;
+      if (previous >= 0 && current !== change.changeId) {
+        // B → A → B da serverdagi birinchi B oxirgi B ni tasdiqlamaydi.
+        // Oradagi A hali yo‘lda bo‘lishi mumkin.
         change.baseRevision = current;
-        change.sent = change.sent.slice(change.sent.indexOf(current) + 1);
-      }
+        change.sent = change.sent.slice(previous + 1);
+      } else if (same(change.choice, saved[id] ?? [])) delete pending[id];
     }
   }
   reconcile(attempt);
