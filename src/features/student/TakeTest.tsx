@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
+import { pendingAnswers } from "./pendingAnswers";
 import type { AvailableAnalysis } from "../../shared/analysisMode";
 import {
   scoreLabels,
@@ -95,14 +96,31 @@ export function TakeTest({
   onFinish: (result: Result) => void;
 }) {
   const [left, setLeft] = useState(attempt.remaining);
-  const [answers, setAnswers] = useState(attempt.answers);
+  const [buffer] = useState(() => pendingAnswers(attempt));
+  const [answers, setAnswers] = useState(() => ({
+    ...attempt.answers,
+    ...buffer.restored,
+  }));
   const [saving, setSaving] = useState(0);
-  const [failed, setFailed] = useState<string[]>([]);
+  const [failed, setFailed] = useState(() => Object.keys(buffer.restored));
   const [finishError, setFinishError] = useState("");
   const [cancelled, setCancelled] = useState(false);
   const [moved, setMoved] = useState(false);
   const [stale, setStale] = useState(false);
   const stopped = stale || moved || cancelled;
+  const unsaved = saving > 0 || failed.length > 0;
+  useEffect(() => {
+    if (stopped || !unsaved) {
+      buffer.clear();
+      return;
+    }
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [buffer, stopped, unsaved]);
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -124,12 +142,14 @@ export function TakeTest({
       if (response.status === 404) return setCancelled(true);
       if (!response.ok) throw new Error();
       const data = await response.json();
-      if (active.current && data.attemptId === attempt.attemptId)
+      if (active.current && data.attemptId === attempt.attemptId) {
+        buffer.clear();
         onFinish(data);
+      }
     } catch {
       setFinishError("Yakunlab bo'lmadi, qayta urinib ko'ring");
     }
-  }, [attempt.testId, attempt.attemptId, onFinish]);
+  }, [attempt.testId, attempt.attemptId, buffer, onFinish]);
 
   const end = useRef(0);
 
@@ -149,10 +169,13 @@ export function TakeTest({
     const data = await response.json();
     if (!active.current) return;
     if (data.attemptId !== attempt.attemptId) return setStale(true);
-    if ("finished" in data) return onFinish(data);
+    if ("finished" in data) {
+      buffer.clear();
+      return onFinish(data);
+    }
     end.current = performance.now() + data.remaining;
     setFinishError("");
-  }, [attempt.testId, attempt.attemptId, onFinish]);
+  }, [attempt.testId, attempt.attemptId, buffer, onFinish]);
 
   useEffect(() => {
     if (stopped) return;
@@ -220,6 +243,7 @@ export function TakeTest({
             return;
           }
           if (!response.ok) throw new Error();
+          buffer.confirm(questionId, optionIds);
           setFailed((ids) => ids.filter((id) => id !== questionId));
           setFinishError("");
         } catch {
@@ -229,7 +253,7 @@ export function TakeTest({
         }
       });
     },
-    [attempt.testId, attempt.attemptId, sync],
+    [attempt.testId, attempt.attemptId, buffer, sync],
   );
 
   // Saqlanmagan javoblar har 5 soniyada va internet qaytganda qayta yuboriladi
@@ -245,6 +269,7 @@ export function TakeTest({
   }, [failed, saving, stopped, answers, save]);
 
   function choose(questionId: string, optionIds: string[]) {
+    buffer.choose(questionId, optionIds);
     setAnswers((current) => ({ ...current, [questionId]: optionIds }));
     save(questionId, optionIds);
   }
@@ -334,13 +359,13 @@ export function TakeTest({
             : "Saqlandi ✅"}
       </p>
       <button
-        disabled={left === 0 || saving > 0 || failed.length > 0}
+        disabled={left === 0 || unsaved}
         onClick={() => confirm("Test yakunlansinmi?") && finish()}
       >
         Testni yakunlash
       </button>
       {finishError && <p>{finishError}</p>}
-      <button disabled={saving > 0} onClick={onExit}>
+      <button disabled={unsaved} onClick={onExit}>
         Orqaga
       </button>
     </div>
