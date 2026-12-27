@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
+import type { AvailableAnalysis } from "../../shared/analysisMode";
 import {
   scoreLabels,
   type ScorePolicy,
@@ -72,6 +73,7 @@ export interface Attempt extends Scores {
 }
 
 export interface Result extends Scores {
+  analysis?: AvailableAnalysis;
   attemptId: string;
   finished: true;
   testId: string;

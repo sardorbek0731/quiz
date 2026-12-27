@@ -33,7 +33,7 @@ export async function ok(response) {
   return value;
 }
 
-export async function setup(t, results, scorePolicy) {
+export async function setup(t, results, scorePolicy, analysisMode) {
   const db = mockFirestore(t),
     groupId = crypto.randomUUID(),
     teacher = "owner";
@@ -74,6 +74,7 @@ export async function setup(t, results, scorePolicy) {
         groupId,
         title: "Test",
         scorePolicy,
+        analysisMode,
         results,
         timingMode,
         opensAt: iso("10:00"),

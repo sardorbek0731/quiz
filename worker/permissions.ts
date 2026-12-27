@@ -4,6 +4,11 @@ import { firestore } from "./groups";
 import { attemptIdOf, staleAttempt } from "./attemptId";
 import { validTime } from "./draft";
 import {
+  analysisLocked,
+  analysisModeOf,
+  lockedMessage,
+} from "./analysisPolicy";
+import {
   currentGrade,
   versionOf,
   type GradeDoc as Doc,
@@ -23,6 +28,7 @@ export function permissionType(
 ) {
   if (
     test.status.stringValue !== "published" ||
+    analysisLocked(test) ||
     !(now >= Date.parse(test.opensAt.timestampValue!))
   )
     return;
@@ -73,7 +79,12 @@ export function usablePermission(
   fields: Fields | undefined,
   now: number,
 ) {
-  if (!fields || !(now >= Date.parse(test.opensAt.timestampValue!))) return;
+  if (
+    !fields ||
+    analysisLocked(test) ||
+    !(now >= Date.parse(test.opensAt.timestampValue!))
+  )
+    return;
   const p = permissionState(fields, testId, uid, attempt, now);
   if (
     p.status.stringValue !== "available" ||
@@ -197,6 +208,7 @@ export async function changePermission(
         revokeReason: text(reason),
       };
     } else if (body.action === "grant") {
+      if (analysisLocked(test.fields)) return fail(lockedMessage, 409);
       if (previous?.status.stringValue === "available")
         return fail("Bu o‘quvchida amaldagi ruxsat bor.", 409);
       const type = permissionType(test.fields, attempt, now);
@@ -237,6 +249,14 @@ export async function changePermission(
         ? { updateTime: slot.updateTime }
         : { exists: false },
     });
+    // Tahlilni ochish tranzaksiyasi yangi ruxsat qo‘shilganini ham payqaydi.
+    if (analysisModeOf(test.fields) !== "closed")
+      writes.push({
+        update: {
+          name: root + "/permissionChanges/" + testId,
+          fields: { revision: text(crypto.randomUUID()) },
+        },
+      });
     const saved = await firestore(env, "commit", { transaction, writes });
     committed = saved.ok;
     if (saved.status === 409 || saved.status === 400) return staleAttempt();

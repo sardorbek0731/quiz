@@ -96,11 +96,20 @@ export function hasGrade(fields: ResultFields) {
 }
 
 // Bir xil sondagi urinishlar almashishi yoki ball o'zgarishi ham tasdiqni eskirtiradi.
-async function reviewRevision(test: ResultDoc, attempts: ResultDoc[]) {
+export async function reviewRevision(
+  test: ResultDoc,
+  attempts: ResultDoc[],
+  action?: "openAnalysis",
+) {
   const versions = attempts
     .map((a) => [a.name, a.updateTime])
     .sort(([a], [b]) => a.localeCompare(b));
-  const data = JSON.stringify([test.name, test.updateTime, versions]);
+  const data = JSON.stringify([
+    ...(action ? [action] : []),
+    test.name,
+    test.updateTime,
+    versions,
+  ]);
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(data),

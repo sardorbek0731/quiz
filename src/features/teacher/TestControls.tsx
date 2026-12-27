@@ -4,10 +4,12 @@ import { api } from "../../shared/api";
 export function TestControls({
   testId,
   fullTime,
+  locked,
   onDone,
 }: {
   testId: string;
   fullTime: boolean;
+  locked: boolean;
   onDone: () => void;
 }) {
   const [closesAt, setClosesAt] = useState("");
@@ -40,37 +42,43 @@ export function TestControls({
 
   return (
     <div>
-      <button
-        disabled={busy}
-        onClick={() =>
-          send(
-            "close",
-            fullTime
-              ? "Yangi kirish yopilsinmi? Boshlagan o'quvchilar davom etadi."
-              : "Test yopilsinmi? Oddiy urinishlar hozir tugaydi. Alohida berilgan vaqt va qayta ishlash ruxsati saqlanadi.",
-          )
-        }
-      >
-        Yopish
-      </button>
-      <input
-        type="datetime-local"
-        value={closesAt}
-        onChange={(e) => setClosesAt(e.target.value)}
-      />
-      <button
-        disabled={busy}
-        onClick={() =>
-          send(
-            "extend",
-            fullTime
-              ? "Kirish muddati o'zgartirilsinmi? Boshlangan urinishlar vaqti saqlanadi."
-              : "Muddat o'zgartirilsinmi? Faol urinishlar vaqti test davomiyligi doirasida yangilanadi.",
-          )
-        }
-      >
-        Muddatni o'zgartirish
-      </button>
+      {locked ? (
+        <p>Javoblar tahlili ochilgan. Testga kirishni qayta ochib bo‘lmaydi.</p>
+      ) : (
+        <>
+          <button
+            disabled={busy}
+            onClick={() =>
+              send(
+                "close",
+                fullTime
+                  ? "Yangi kirish yopilsinmi? Boshlagan o'quvchilar davom etadi."
+                  : "Test yopilsinmi? Oddiy urinishlar hozir tugaydi. Alohida berilgan vaqt va qayta ishlash ruxsati saqlanadi.",
+              )
+            }
+          >
+            Yopish
+          </button>
+          <input
+            type="datetime-local"
+            value={closesAt}
+            onChange={(e) => setClosesAt(e.target.value)}
+          />
+          <button
+            disabled={busy}
+            onClick={() =>
+              send(
+                "extend",
+                fullTime
+                  ? "Kirish muddati o'zgartirilsinmi? Boshlangan urinishlar vaqti saqlanadi."
+                  : "Muddat o'zgartirilsinmi? Faol urinishlar vaqti test davomiyligi doirasida yangilanadi.",
+              )
+            }
+          >
+            Muddatni o'zgartirish
+          </button>
+        </>
+      )}
       <button
         disabled={busy}
         onClick={() => send("cancel", "Bekor qilinsinmi? Qaytarib bo'lmaydi.")}

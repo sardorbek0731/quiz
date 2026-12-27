@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AttemptHistory } from "../../shared/AttemptHistory";
 import { api } from "../../shared/api";
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
+import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 import type { Attempt, Result } from "./TakeTest";
 
 interface Test {
@@ -14,6 +15,7 @@ interface Test {
   closesAt: string;
   timingMode: "fixed" | "full";
   scorePolicy: ScorePolicy;
+  analysisMode: AnalysisMode;
   permissionType?: "makeup" | "retake";
   permissionId?: string;
   expiresAt?: string;
@@ -165,6 +167,10 @@ export function StudentTests({
             {labels[test.state]}
             <div>
               Yakuniy baholash tartibi — {scoreLabels[test.scorePolicy]}
+            </div>
+            <div>
+              Javoblar tahlili — {analysisLabels[test.analysisMode]}
+              {test.analysisMode !== "closed" && " (o‘qituvchi tasdig‘i bilan)"}
             </div>
             {test.permissionType && test.expiresAt
               ? `${permissionLabel[test.permissionType]} uchun ${new Date(test.expiresAt).toLocaleString()} gacha boshlang. To‘liq vaqt`

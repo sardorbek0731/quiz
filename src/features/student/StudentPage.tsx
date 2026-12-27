@@ -5,6 +5,7 @@ import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
 import { StudentTests } from "./StudentTests";
+import { StudentAnalysis } from "./StudentAnalysis";
 import { FinalScore, TakeTest, type Attempt, type Result } from "./TakeTest";
 import { ChangePassword } from "../auth/ChangePassword";
 
@@ -125,9 +126,19 @@ export function StudentPage() {
             <p>Javoblar kalitining {result.correction.version}-versiyasi</p>
           </section>
         )}
+        {result.score !== null && result.analysis && (
+          <StudentAnalysis
+            key={result.analysis.version}
+            testId={result.testId}
+            attemptId={result.attemptId}
+            title="Oxirgi urinish"
+            analysis={result.analysis}
+          />
+        )}
         <AttemptHistory
           key={[
             result.attemptId,
+            result.analysis?.mode,
             result.keyVersion,
             result.score,
             result.finalResult?.attemptId,

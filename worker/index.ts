@@ -17,6 +17,8 @@ import { addTime } from "./extraTime";
 import { controlTest } from "./testControl";
 import { studentAnswers } from "./studentAnswers";
 import { attemptHistory } from "./attemptHistory";
+import { openAnalysis } from "./analysisRelease";
+import { studentAnalysis } from "./studentAnalysis";
 import { runGrading } from "./grading";
 import { resumeRegrading } from "./regrading";
 
@@ -150,6 +152,20 @@ async function route(
     const user = await getUser(request, env, role);
     if (!user) return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     return attemptHistory(request, env, role, user.uid);
+  }
+
+  if (pathname === "/api/teacher/analysis" && request.method === "POST") {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher)
+      return Response.json({ error: "Ruxsat yo‘q" }, { status: 401 });
+    return openAnalysis(request, env, teacher.uid);
+  }
+
+  if (pathname === "/api/student/analysis" && request.method === "GET") {
+    const student = await getUser(request, env, "student");
+    if (!student)
+      return Response.json({ error: "Ruxsat yo‘q" }, { status: 401 });
+    return studentAnalysis(request, env, student.uid);
   }
 
   if (pathname === "/api/teacher/results") {

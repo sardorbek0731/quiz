@@ -13,6 +13,8 @@ import type { Env } from "./auth";
 import { answersClosed } from "./timing";
 import { isReleased } from "./resultRelease";
 import { finalScores } from "./finalScore";
+import { analysisReview } from "./analysisRelease";
+import { analysisLocked, analysisModeOf } from "./analysisPolicy";
 import { currentGrade, scorePolicyOf, versionOf } from "./grades";
 import {
   hasGrade,
@@ -49,9 +51,10 @@ export async function handleResults(
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
-  async function read(path: string) {
+  async function read(path: string, fieldPaths?: string[]) {
     const response = await firestore(env, "batchGet", {
       documents: [`${root}/${path}`],
+      ...(fieldPaths && { mask: { fieldPaths } }),
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
     const [row] = (await response.json()) as { found?: Doc }[];
@@ -97,20 +100,20 @@ export async function handleResults(
 
   const fieldsOf = ({ fields }: Doc) => currentGrade(test, fields);
   const readFields = async (
-    collection:
-      | "attemptHistory"
-      | "permissions"
-      | "permissionHistory"
-      | "attemptFlags",
+    collection: "attemptHistory" | "permissionHistory" | "attemptFlags",
   ) => (await testDocuments(env, testId, collection)).map(fieldsOf);
-  const [loaded, history, permissions, archivedPermissions, flags] =
+  const [loaded, history, slots, archivedPermissions, flags, job] =
     await Promise.all([
       testDocuments(env, testId, "attempts"),
       readFields("attemptHistory"),
-      readFields("permissions"),
+      testDocuments(env, testId, "permissions"),
       readFields("permissionHistory"),
       readFields("attemptFlags"),
+      analysisModeOf(test) !== "closed" && !analysisLocked(test)
+        ? read("regradeJobs/" + testId, ["status"])
+        : undefined,
     ]);
+  const permissions = slots.map(fieldsOf);
 
   const manual = test.results?.stringValue === "manual";
   let attempts = loaded;
@@ -268,6 +271,12 @@ export async function handleResults(
     cancelled: test.status.stringValue === "cancelled",
     canPublish: Boolean(review?.revision),
     scorePolicy: scorePolicyOf(test),
+    analysis: await analysisReview(
+      testDoc,
+      attempts,
+      slots,
+      job?.fields.status?.stringValue === "running",
+    ),
     manual: review,
     students,
   });

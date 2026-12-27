@@ -1,5 +1,6 @@
 import type { TimingMode } from "./timing";
 import type { ScorePolicy } from "./grades";
+import type { AnalysisMode } from "./analysisPolicy";
 
 export const isId = (id: string) => /^[0-9a-f-]{36}$/.test(id);
 
@@ -25,6 +26,7 @@ export interface Draft {
   shuffleOptions: boolean;
   results: string;
   scorePolicy: ScorePolicy;
+  analysisMode: AnalysisMode;
   questionIds: string[];
   questionVersions: Record<string, string>;
 }
@@ -37,6 +39,8 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   const closesAt = body.closesAt ?? "";
   const timingMode = body.timingMode ?? "fixed";
   const results = body.results ?? "afterAll";
+  const analysisMode =
+    body.analysisMode === undefined ? "closed" : body.analysisMode;
   const scorePolicy =
     body.scorePolicy === undefined ? "best" : body.scorePolicy;
   const questionIds = body.questionIds ?? [];
@@ -70,6 +74,12 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   if (scorePolicy !== "best" && scorePolicy !== "latest") {
     return "Yakuniy ballni hisoblash tartibini tanlang.";
   }
+  if (
+    analysisMode !== "closed" &&
+    analysisMode !== "mistakes" &&
+    analysisMode !== "full"
+  )
+    return "Javoblar tahlili rejimini tanlang.";
   if (
     typeof results !== "string" ||
     !["instant", "afterClose", "afterAll", "manual"].includes(results)
@@ -114,6 +124,7 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
     shuffleQuestions,
     shuffleOptions,
     results,
+    analysisMode,
     scorePolicy,
     questionIds: [...new Set(questionIds)],
     questionVersions,

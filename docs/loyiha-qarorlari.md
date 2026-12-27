@@ -222,6 +222,30 @@ Joriy urinish `attempts/{testId}_{studentId}` manzilida saqlanadi. Ruxsat bilan 
 - Har so‘rov ichida ma’lumotlar Firestore qaytargan bir xil `readTime` bilan o‘qiladi. Keyingi sahifa uchun `cursor` va `revision` yuboriladi. Test, joriy urinish yoki e’lon holati o‘zgarsa, server eskirgan sahifani rad etadi. Tafsilotlar faqat tanlangan urinishga yuklanadi.
 - `best` uchun birinchi sahifada zarur bo‘lsa shu o‘quvchining e’lon qilingan arxiv baholari ham o‘qiladi. Keyingi sahifalarda yakuniy ball qayta hisoblanmaydi. Eski testlarda sahifa raqami yo‘qligi sababli server shu test va o‘quvchi arxivining qisqa yozuvlarini o‘qib, bog‘lanish va vaqt bo‘yicha tartiblaydi. Tartib aniq bo‘lmasa raqam noma’lum qoladi. Eski hujjatlar qayta yozilmaydi.
 
+### 1.5.5.5. O‘quvchiga javoblar tahlilini ochish
+
+**Kelishildi (C varianti).** Ballni e’lon qilish va javoblar tahlilini ochish alohida boshqariladi. O‘qituvchi qoralamada tahlil rejimini tanlaydi. Test e’lon qilingach rejim o‘zgarmaydi. O‘qituvchi tahlilni natijalar oynasida alohida tasdiqlaydi.
+
+| `analysisMode` | O‘quvchiga ko‘rinadigan ma’lumot |
+|---|---|
+| `closed` | Tahlil yopiq. Yangi qoralama, sozlamasiz eski test yoki noma’lum rejim uchun standart qiymat. |
+| `mistakes` | Noto‘g‘ri va javobsiz savollarning urinishdagi raqami, matni va holati. Server variantlar, tanlangan javoblar va kalitni yubormaydi. |
+| `full` | Urinishda saqlangan tartibdagi savol va variantlar, o‘quvchi tanlovi va amaldagi kalit bo‘yicha to‘g‘ri javoblar. |
+
+**Ochish shartlari**
+
+1. Test egasi e’lon qilingan va bekor qilinmagan testni tanlaydi. Kirish yopilgan bo‘lishi, barcha boshlangan urinishlar amaldagi kalit bilan baholangan bo‘lishi va kamida bitta joriy natija e’lon qilingan bo‘lishi kerak. Guruhdan chiqarilgan o‘quvchilarning davom etayotgan urinishlari ham hisobga olinadi.
+2. Ishlatilmagan amaldagi ruxsat yoki davom etayotgan qayta baholash bo‘lsa, tahlil ochilmaydi. Ruxsatni ishlatish, bekor qilish yoki muddati tugashini kutish mumkin.
+3. Tahlil ochilishi testni qayta ochish, kechikib topshirish va qayta ishlashga yangi ruxsat berishni shu test uchun butunlay yopadi. Bu qoida ikkala tahlil rejimida ham amal qiladi. Tasdiqlash oynasidan qaytish hech narsani o‘zgartirmaydi.
+4. Ochish amalining o‘zi ballarni e’lon qilmaydi. Hali e’lon qilinmagan joriy ball va tahlil yashirin qoladi. Joriy ball keyinroq e’lon qilinsa uning tahlili ham ko‘rinadi. E’lon qilinmay arxivlangan urinish yopiq qoladi.
+
+**Server kafolatlari**
+
+- `POST /api/teacher/analysis` test egasi, tanlangan rejim va ko‘rib chiqilgan test, urinishlar, ruxsatlar versiyalarini qayta tekshiradi. Tranzaksiya `attemptChanges`, `permissionChanges` va qayta baholash vazifasini ham o‘qiydi. Yangi ruxsat yoki urinish tasdiq bilan bir paytga to‘g‘ri kelsa, eskirgan amal rad etiladi.
+- `analysisOpenedAt` va `analysisOpenedBy` bilan birga `auditLog/analysis_{testId}` ga test, o‘qituvchi, vaqt, rejim va kalit versiyasi yoziladi. Bir vaqtda berilgan ikki tasdiqdan faqat bittasi saqlanadi.
+- `GET /api/student/analysis` faqat guruhning tasdiqlangan a’zosiga o‘zining e’lon qilingan urinishini ko‘rsatadi. Server `X-Attempt-Id`, test, o‘quvchi, e’lon holati, kalit versiyasi, savollar soni va hisoblangan ball mosligini tekshiradi. Ro‘yxat va tarix javoblarida kalit uzatilmaydi.
+- Tahlil ochilgach ham o‘qituvchi kalitdagi xatoni odatdagi tartibda tuzata oladi. Yangi baholar faollashgach eski versiyaga so‘rov rad etiladi. O‘quvchi natijani yangilab, yangi kalitga mos tahlilni ko‘radi.
+
 ## Mahalliy tekshiruv
 
 Node.js 24 bilan loyiha papkasida `npm test` buyrug‘ini ishga tushiring. Sinovlar server funksiyalarini chaqiradi va Firestore javoblarini xotirada taqlid qiladi. Haqiqiy bazaga ulanilmaydi. Lint va build uchun `npm run lint` hamda `npm run build` buyruqlari ishlatiladi.

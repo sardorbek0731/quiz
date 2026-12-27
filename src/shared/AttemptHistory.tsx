@@ -2,6 +2,8 @@ import { Fragment, useState } from "react";
 import { api } from "./api";
 import { scoreLabels, type ScorePolicy } from "./scorePolicy";
 import { AttemptReview } from "../features/teacher/AttemptReview";
+import { StudentAnalysis } from "../features/student/StudentAnalysis";
+import type { AvailableAnalysis } from "./analysisMode";
 
 const labels = {
   active: "Davom etmoqda",
@@ -13,6 +15,7 @@ const labels = {
   unknown: "E’lon holati noma’lum",
 };
 interface Row {
+  analysis?: AvailableAnalysis;
   attemptId: string;
   number: number | null;
   state: keyof typeof labels;
@@ -176,6 +179,17 @@ export function AttemptHistory({
                           {item.attemptId === final?.attemptId && (
                             <strong> 🏆 Yakuniy natija</strong>
                           )}
+                          {!studentId &&
+                            item.state === "released" &&
+                            item.analysis && (
+                              <StudentAnalysis
+                                key={item.analysis.version}
+                                testId={testId}
+                                attemptId={item.attemptId}
+                                title={title}
+                                analysis={item.analysis}
+                              />
+                            )}
                         </td>
                         {studentId && (
                           <td>

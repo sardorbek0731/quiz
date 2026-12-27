@@ -1,6 +1,7 @@
 import { usablePermission } from "./permissions";
 import { attemptIdOf } from "./attemptId";
 import { scorePolicyOf } from "./grades";
+import { analysisModeOf } from "./analysisPolicy";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
@@ -71,6 +72,7 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
             closesAt: f.closesAt.timestampValue!,
             timingMode: timingMode(f),
             scorePolicy: scorePolicyOf(f),
+            analysisMode: analysisModeOf(f),
             fields: f,
           },
         ];

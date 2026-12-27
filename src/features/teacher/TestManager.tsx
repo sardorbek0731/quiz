@@ -8,6 +8,7 @@ import {
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { TestControls } from "./TestControls";
 import { TestResults } from "./TestResults";
+import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 
 interface Group {
   id: string;
@@ -22,6 +23,8 @@ interface Test {
   timingMode: "fixed" | "full";
   results: string;
   scorePolicy: ScorePolicy;
+  analysisMode: AnalysisMode;
+  analysisOpenedAt?: string;
   status: string;
   revision: string;
 }
@@ -37,6 +40,7 @@ interface Draft {
   shuffleOptions: boolean;
   results: string;
   scorePolicy: ScorePolicy;
+  analysisMode: AnalysisMode;
   questionIds: string[];
   questionVersions: Record<string, string>;
 }
@@ -88,7 +92,7 @@ export function TestManager() {
     if (
       !confirm(
         method === "POST"
-          ? `Test e’lon qilinsinmi?\nYakuniy baholash tartibi — ${scoreLabels[test.scorePolicy]}. E’lon qilingach, bu tartibni o‘zgartirib bo‘lmaydi.`
+          ? `Test e’lon qilinsinmi?\nYakuniy baholash tartibi — ${scoreLabels[test.scorePolicy]}.\nJavoblar tahlili — ${analysisLabels[test.analysisMode]}.\nE’lon qilingach, bu sozlamalarni o‘zgartirib bo‘lmaydi.`
           : "Test o'chirilsinmi?",
       )
     )
@@ -149,6 +153,10 @@ export function TestManager() {
             ({statusLabels[test.status]}){" "}
             <div>Natija ko‘rinishi — {resultLabels[test.results]}</div>
             <div>
+              Javoblar tahlili — {analysisLabels[test.analysisMode]}
+              {test.analysisOpenedAt && " (ochilgan)"}
+            </div>
+            <div>
               Yakuniy baholash tartibi — {scoreLabels[test.scorePolicy]}
             </div>
             {test.status === "draft" ? (
@@ -185,6 +193,7 @@ export function TestManager() {
             {shownId === test.id && (
               <TestResults
                 key={test.revision}
+                onAnalysisOpened={reload}
                 testId={test.id}
                 title={test.title}
               />
@@ -193,6 +202,7 @@ export function TestManager() {
               <TestControls
                 testId={test.id}
                 fullTime={test.timingMode === "full"}
+                locked={!!test.analysisOpenedAt}
                 onDone={reload}
               />
             )}
@@ -280,6 +290,7 @@ function TestForm({
             shuffleQuestions: form.has("shuffleQuestions"),
             shuffleOptions: form.has("shuffleOptions"),
             results: form.get("results"),
+            analysisMode: form.get("analysisMode"),
             scorePolicy: form.get("scorePolicy"),
             questionIds: selected.map((q) => q.id),
             questionVersions: Object.fromEntries(
@@ -411,6 +422,33 @@ function TestForm({
             ))}
           </select>
         </label>
+
+        <fieldset>
+          <legend>Javoblar tahlili</legend>
+          <label>
+            Tahlil rejimi{" "}
+            <select
+              name="analysisMode"
+              defaultValue={draft?.analysisMode ?? "closed"}
+            >
+              {Object.entries(analysisLabels).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p>
+            Yopiq rejimda faqat ball ko‘rinadi. Xatolar rejimida o‘quvchi
+            noto‘g‘ri va javobsiz savollarni, to‘liq tahlilda o‘z tanlovi va
+            to‘g‘ri javoblarni ham ko‘radi.
+          </p>
+          <p>
+            Tahlilni test tugagach natijalar oynasida alohida ochasiz.
+            Ochilgach, testni qayta ochish va yangi ruxsat berish imkoni
+            bo‘lmaydi. Test e’lon qilingach, rejimni o‘zgartirib bo‘lmaydi.
+          </p>
+        </fieldset>
 
         <fieldset>
           <legend>Yakuniy ballni hisoblash tartibi</legend>

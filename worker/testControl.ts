@@ -3,6 +3,7 @@ import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { timingMode } from "./timing";
 import { validTime } from "./draft";
+import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import { nextResultsRound, releasedBeforeReopening } from "./resultRelease";
 
 const fail = (error: string, status = 400) =>
@@ -43,6 +44,8 @@ export async function controlTest(
   } | null;
   const action = body?.action;
   const fields: typeof test.fields = {};
+  if (action !== "cancel" && analysisLocked(test.fields))
+    return fail(lockedMessage, 409);
 
   if (action === "close") {
     if (Date.parse(test.fields.closesAt.timestampValue!) <= Date.now()) {
@@ -117,6 +120,8 @@ export async function controlTest(
       },
     ],
   });
+  if (saved.status === 409 || saved.status === 400)
+    return fail("Test holati o‘zgardi. Sahifani yangilang.", 409);
   if (!saved.ok) return fail("Saqlanmadi, sahifani yangilang", 500);
   return Response.json({ ok: true });
 }

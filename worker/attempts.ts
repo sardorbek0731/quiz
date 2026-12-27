@@ -4,6 +4,11 @@ import type { Env } from "./auth";
 import { usablePermission } from "./permissions";
 import { gradeDetails, studentScores } from "./finalScore";
 import {
+  analysisLocked,
+  availableAnalysis,
+  lockedMessage,
+} from "./analysisPolicy";
+import {
   nextResultsRound,
   isReleased,
   releasedBeforeReopening,
@@ -91,6 +96,7 @@ async function createAttempt(
       slot = get(permissionName);
     if (
       get(test.name)?.updateTime !== test.updateTime ||
+      analysisLocked(test.fields) ||
       get(memberName)?.fields.status?.stringValue !== "approved"
     )
       return staleAttempt();
@@ -272,6 +278,14 @@ export async function startAttempt(
 
   const device = request.headers.get("X-Device") ?? "";
   if (!attempt) {
+    if (analysisLocked(test)) {
+      if (preview && existing)
+        return Response.json({
+          alreadyStarted: true,
+          attemptId: attemptIdOf(existing.fields),
+        });
+      return fail(lockedMessage, 409);
+    }
     const slot = await read(`permissions/${testId}_${uid}`);
     const now = Date.now();
     const { permission, revision } = entry(
@@ -622,6 +636,7 @@ export async function finishAttempt(
       submitted.total?.integerValue ?? list(attempt.fields.order).length,
     ),
     scorePolicy: scorePolicyOf(testDoc.fields),
+    analysis: waitingFor ? undefined : availableAnalysis(testDoc.fields),
     ...(waitingFor ? { score: null } : gradeDetails(submitted)),
     ...(await studentScores(env, root, testDoc.fields, submitted, !waitingFor)),
     waitingFor,

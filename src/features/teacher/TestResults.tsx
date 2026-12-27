@@ -9,6 +9,7 @@ import {
 import { AnswerKey } from "./AnswerKey";
 import { AttemptHistory } from "../../shared/AttemptHistory";
 import { StudentAnswers } from "./StudentAnswers";
+import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 
 interface ManualReview {
   groupSize: number;
@@ -23,6 +24,12 @@ interface ManualReview {
 }
 
 interface Results {
+  analysis: {
+    mode: AnalysisMode;
+    openedAt?: string;
+    reason: string | null;
+    revision: string | null;
+  };
   scorePolicy: ScorePolicy;
   canPublish: boolean;
   cancelled: boolean;
@@ -121,12 +128,82 @@ function ManualRelease({
   );
 }
 
+function AnalysisRelease({
+  analysis,
+  title,
+  busy,
+  onOpen,
+}: {
+  analysis: Results["analysis"];
+  title: string;
+  busy: boolean;
+  onOpen: (revision: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const { mode, revision, reason, openedAt } = analysis;
+  if (mode === "closed") return <p>Javoblar tahlili yopiq.</p>;
+  return (
+    <section>
+      <h3>Javoblar tahlili · {analysisLabels[mode]}</h3>
+      {openedAt ? (
+        <p>
+          Tahlil ochilgan — {new Date(openedAt).toLocaleString()}. Yangi ruxsat
+          berib bo‘lmaydi.
+        </p>
+      ) : (
+        <>
+          {reason && <p role="status">{reason}</p>}
+          <button
+            type="button"
+            disabled={!revision || busy}
+            onClick={() => dialog.current?.showModal()}
+          >
+            Tahlilni ochish
+          </button>
+          <dialog ref={dialog} aria-label="Tahlilni ochishni tasdiqlash">
+            <h3>
+              “{title}” · {analysisLabels[mode]}
+            </h3>
+            <p>
+              {mode === "full"
+                ? "O‘quvchilar o‘z javoblari va to‘g‘ri variantlarni ko‘radi."
+                : "O‘quvchilar noto‘g‘ri va javobsiz qolgan savollarni ko‘radi."}{" "}
+              Tahlil faqat bali e’lon qilingan urinishlarga ochiladi. Joriy ball
+              keyinroq e’lon qilinsa, uning tahlili ham o‘sha paytda ko‘rinadi.
+            </p>
+            <p>
+              <strong>Bu amalni qaytarib bo‘lmaydi.</strong> Keyin testni qayta
+              ocha olmaysiz, kechikib topshirish yoki qayta ishlashga ruxsat
+              bera olmaysiz.
+            </p>
+            <button type="button" onClick={() => dialog.current?.close()}>
+              Bekor qilish
+            </button>
+            <button
+              type="button"
+              disabled={!revision || busy}
+              onClick={() => {
+                dialog.current?.close();
+                if (revision && !busy) onOpen(revision);
+              }}
+            >
+              Tasdiqlash va tahlilni ochish
+            </button>
+          </dialog>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function TestResults({
   testId,
   title,
+  onAnalysisOpened,
 }: {
   testId: string;
   title: string;
+  onAnalysisOpened: () => void;
 }) {
   const [data, setData] = useState<Results | null>(null);
   const [version, setVersion] = useState(0);
@@ -135,6 +212,7 @@ export function TestResults({
   const [showKey, setShowKey] = useState(false);
   const [answersFor, setAnswersFor] = useState<string | null>(null);
   const url = `/api/teacher/results?testId=${testId}`;
+  const analysisUrl = `/api/teacher/analysis?testId=${testId}`;
   const reload = () => {
     setAnswersFor(null);
     setError("");
@@ -172,13 +250,15 @@ export function TestResults({
         body: body ? JSON.stringify(body) : undefined,
       });
       if (!response.ok) {
-        if (path === url || response.status === 412) setData(null);
+        if (path === url || path === analysisUrl || response.status === 412)
+          setData(null);
         setError(((await response.json()) as { error: string }).error);
         return;
       }
+      if (path === analysisUrl) onAnalysisOpened();
       reload();
     } catch {
-      if (path === url) setData(null);
+      if (path === url || path === analysisUrl) setData(null);
       setError("Server bilan bog'lanib bo'lmadi. Natijalarni yangilang.");
     } finally {
       setBusy(false);
@@ -202,6 +282,16 @@ export function TestResults({
           review={data.manual}
           enabled={data.canPublish && !busy}
           onPublish={(revision) => post(url, { revision })}
+        />
+      )}
+      {data && !data.cancelled && (
+        <AnalysisRelease
+          title={title}
+          analysis={data.analysis}
+          busy={busy}
+          onOpen={(revision) =>
+            post(analysisUrl, { mode: data.analysis.mode, revision })
+          }
         />
       )}
       <button onClick={() => setShowKey(!showKey)}>Javoblar kaliti</button>

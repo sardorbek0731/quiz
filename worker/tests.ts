@@ -4,6 +4,7 @@ import type { Env } from "./auth";
 import { questionVersion } from "./questions";
 import { isId, parseDraft, publishError, type Draft } from "./draft";
 import { timingMode } from "./timing";
+import { analysisModeOf } from "./analysisPolicy";
 import { scorePolicyOf, historyPageSize } from "./grades";
 
 const rootOf = (env: Env) =>
@@ -54,6 +55,7 @@ function summary(f: Doc["fields"]) {
     closesAt: f.closesAt?.timestampValue ?? "",
     timingMode: timingMode(f),
     results: f.results?.stringValue ?? "afterClose",
+    analysisMode: analysisModeOf(f),
     scorePolicy: scorePolicyOf(f),
   };
 }
@@ -149,6 +151,11 @@ export async function createTest(
             ...(opensAt && { opensAt: { timestampValue: opensAt } }),
             ...(closesAt && { closesAt: { timestampValue: closesAt } }),
             timingMode: text(draft.timingMode),
+            analysisMode: text(
+              body.analysisMode === undefined && previous
+                ? previous.analysisMode
+                : draft.analysisMode,
+            ),
             scorePolicy: text(
               body.scorePolicy === undefined && previous
                 ? previous.scorePolicy
@@ -199,6 +206,8 @@ export async function listTests(env: Env & ServiceEnv, teacherId: string) {
             {
               id: document.name.split("/").pop()!,
               ...summary(document.fields),
+              analysisOpenedAt:
+                document.fields.analysisOpenedAt?.timestampValue,
               status: document.fields.status.stringValue,
               revision: document.updateTime,
             },
@@ -324,6 +333,7 @@ export async function handleTest(
           name: test.name,
           fields: {
             status: text("published"),
+            analysisMode: text(draft.analysisMode),
             scorePolicy: text(draft.scorePolicy),
             historyPageSize: { integerValue: String(historyPageSize) },
             keyVersion: { integerValue: "1" },
@@ -332,6 +342,7 @@ export async function handleTest(
         updateMask: {
           fieldPaths: [
             "status",
+            "analysisMode",
             "scorePolicy",
             "historyPageSize",
             "keyVersion",

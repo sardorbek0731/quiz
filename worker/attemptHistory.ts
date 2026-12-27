@@ -17,6 +17,7 @@ import { isReleased, releasedBeforeReopening } from "./resultRelease";
 import { answersClosed } from "./timing";
 import { historyStore, type HistoryStore } from "./historyStore";
 import { reviewAttempt } from "./reviewAttempt";
+import { availableAnalysis } from "./analysisPolicy";
 
 const missing = () =>
   Response.json({ error: "Urinish topilmadi" }, { status: 404 });
@@ -247,6 +248,7 @@ export async function attemptHistory(
       number,
       state,
       score: show ? Number(f.score.integerValue) : null,
+      ...(!teacher && show && { analysis: availableAnalysis(test) }),
       ...(show && { total: Number(f.total.integerValue) }),
       ...(teacher && {
         ...(archived && { archiveId: archiveId(doc) }),
