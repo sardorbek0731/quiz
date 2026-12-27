@@ -133,6 +133,17 @@ export async function startAttempt(
           },
           currentDocument: { exists: false },
         },
+        // E'lon qilish tekshiruvi davomida yangi urinish qo'shilganini ham aniqlaymiz.
+        ...(test.results?.stringValue === "manual"
+          ? [
+              {
+                update: {
+                  name: `${root}/manualStarts/${testId}`,
+                  fields: { lastAttempt: text(crypto.randomUUID()) },
+                },
+              },
+            ]
+          : []),
       ],
     });
     // Ikki marta bosilgan bo'lsa ham bitta urinish qoladi

@@ -47,12 +47,18 @@ export function mockFirestore(t) {
 
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(new URL(url).host, "firestore.googleapis.com");
-    if (url.endsWith("/members?pageSize=300")) {
+    if (new URL(url).pathname.endsWith("/members")) {
+      const params = new URL(url).searchParams;
+      const start = Number(params.get("pageToken") ?? 0);
+      const end = start + Number(params.get("pageSize"));
+      assert.ok(end > start);
       const prefix = pathOf(new URL(url).pathname.slice("/v1/".length)) + "/";
+      const members = [...docs]
+        .filter(([path]) => path.startsWith(prefix))
+        .map(([, doc]) => doc);
       return Response.json({
-        documents: [...docs]
-          .filter(([path]) => path.startsWith(prefix))
-          .map(([, doc]) => doc),
+        documents: members.slice(start, end),
+        nextPageToken: end < members.length ? String(end) : undefined,
       });
     }
     const body = JSON.parse(init.body);
@@ -96,7 +102,17 @@ export function mockFirestore(t) {
                 f.value.stringValue,
           )
         ) {
-          rows.push({ document });
+          const selection = query.select?.fields;
+          const fields = selection
+            ? Object.fromEntries(
+                selection.flatMap(({ fieldPath }) =>
+                  document.fields[fieldPath]
+                    ? [[fieldPath, document.fields[fieldPath]]]
+                    : [],
+                ),
+              )
+            : document.fields;
+          rows.push({ document: { ...document, fields } });
           if (rows.length === query.limit) break;
         }
       }
@@ -108,6 +124,10 @@ export function mockFirestore(t) {
           rows.map(({ document }) => ({ found: document })),
         );
         rows.unshift({ transaction });
+      } else if (body.transaction) {
+        const reads = transactions.get(body.transaction);
+        assert.ok(reads);
+        reads.push(...rows.map(({ document }) => ({ found: document })));
       }
       return Response.json(rows);
     }
@@ -116,7 +136,9 @@ export function mockFirestore(t) {
       const rows = transactions.get(body.transaction);
       assert.ok(rows);
       transactions.delete(body.transaction);
-      for (const { found } of rows) {
+      for (const { found, missing } of rows) {
+        if (missing && get(pathOf(missing)))
+          return Response.json({}, { status: 409 });
         if (found && get(pathOf(found.name))?.updateTime !== found.updateTime) {
           return Response.json({}, { status: 409 });
         }

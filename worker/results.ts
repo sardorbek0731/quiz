@@ -4,15 +4,15 @@ import { handleMembers } from "./members";
 import { finishAttempt } from "./attempts";
 import type { Env } from "./auth";
 import { answersClosed } from "./timing";
-
-type Value = {
-  stringValue?: string;
-  integerValue?: string;
-  booleanValue?: boolean;
-  timestampValue?: string;
-};
-type Fields = Record<string, Value>;
-type Doc = { name: string; updateTime: string; fields: Fields };
+import { resultReleased } from "./resultRelease";
+import {
+  hasGrade,
+  manualReview,
+  publishManualResults,
+  testDocuments,
+  type ResultDoc as Doc,
+  type ResultFields as Fields,
+} from "./manualResults";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -38,32 +38,14 @@ export async function handleResults(
     return row.found;
   }
 
-  async function query(collectionId: string) {
-    const response = await firestore(env, "runQuery", {
-      structuredQuery: {
-        from: [{ collectionId }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: "testId" },
-            op: "EQUAL",
-            value: { stringValue: testId },
-          },
-        },
-      },
-    });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const rows = (await response.json()) as { document?: Doc }[];
-    return rows.flatMap(({ document }) => (document ? [document.fields] : []));
-  }
-
   const testDoc = await read(`tests/${testId}`);
-  const test = testDoc?.fields;
   if (
-    test?.teacherId.stringValue !== teacherId ||
-    test.status.stringValue === "draft"
+    testDoc?.fields.teacherId.stringValue !== teacherId ||
+    testDoc.fields.status.stringValue === "draft"
   ) {
     return fail("Test topilmadi", 404);
   }
+  const test = testDoc.fields;
 
   // Qayta ishlashga ruxsat
   if (request.method === "POST" && studentId !== null) {
@@ -126,29 +108,7 @@ export async function handleResults(
 
   // Natijalarni e'lon qilish
   if (request.method === "POST") {
-    if (
-      test.status.stringValue !== "published" ||
-      test.results?.stringValue !== "manual"
-    ) {
-      return fail(
-        "Faqat faol testning qo'lda e'lon qilish rejimida ruxsat beriladi.",
-      );
-    }
-    if (test.resultsPublished?.booleanValue) return Response.json({ ok: true });
-    const saved = await firestore(env, "commit", {
-      writes: [
-        {
-          update: {
-            name: testDoc!.name,
-            fields: { resultsPublished: { booleanValue: true } },
-          },
-          updateMask: { fieldPaths: ["resultsPublished"] },
-          currentDocument: { updateTime: testDoc!.updateTime },
-        },
-      ],
-    });
-    if (!saved.ok) return fail("E'lon qilinmadi", 500);
-    return Response.json({ ok: true });
+    return publishManualResults(request, env, testDoc, testId);
   }
 
   const membersResponse = await handleMembers(
@@ -163,14 +123,38 @@ export async function handleResults(
     status: string;
   }[];
 
-  const [current, history, permissions, flags] = await Promise.all([
-    query("attempts"),
-    query("attemptHistory"),
-    query("permissions"),
-    query("attemptFlags"),
+  const fieldsOf = ({ fields }: Doc) => fields;
+  const readFields = async (
+    collection: "attemptHistory" | "permissions" | "attemptFlags",
+  ) => (await testDocuments(env, testId, collection)).map(fieldsOf);
+  const [loaded, history, permissions, flags] = await Promise.all([
+    testDocuments(env, testId, "attempts"),
+    readFields("attemptHistory"),
+    readFields("permissions"),
+    readFields("attemptFlags"),
   ]);
 
-  let checked = 0;
+  const manual = test.results?.stringValue === "manual";
+  let attempts = loaded;
+  const checked = new Set<string>();
+  if (test.status.stringValue === "published") {
+    const expired = attempts
+      .filter(
+        ({ fields }) =>
+          fields.status?.stringValue === "active" &&
+          answersClosed(test, fields, Date.now()),
+      )
+      .slice(0, 4);
+    for (const { fields } of expired) {
+      const uid = fields.studentId.stringValue!;
+      const finished = await finishAttempt(request, env, uid, "expired");
+      if (finished.ok) checked.add(uid);
+    }
+    // O'qituvchi aynan ko'rib chiqqan ballarini tasdiqlaydi.
+    if (manual && expired.length)
+      attempts = await testDocuments(env, testId, "attempts");
+  }
+  const current = attempts.map(fieldsOf);
   const students = [];
   const approved = members.filter((m) => m.status === "approved");
 
@@ -182,26 +166,22 @@ export async function handleResults(
   const removed: typeof approved = [];
   if (removedIds.length) {
     const users = await firestore(env, "batchGet", {
-      documents: removedIds.map(
-        (uid) =>
-          `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${uid}`,
-      ),
+      documents: removedIds.map((uid) => `${root}/users/${uid}`),
     });
     if (!users.ok) throw new Error("Firestore o'qilmadi");
-    const rows = (await users.json()) as { found?: Doc & { name: string } }[];
-    removed.push(
-      ...rows.flatMap(({ found }) =>
-        found
-          ? [
-              {
-                uid: found.name.split("/").pop()!,
-                name: found.fields.name.stringValue!,
-                status: "removed",
-              },
-            ]
-          : [],
+    const rows = (await users.json()) as { found?: Doc }[];
+    const names = new Map(
+      rows.flatMap(({ found }) =>
+        found ? [[found.name, found.fields.name?.stringValue] as const] : [],
       ),
     );
+    for (const uid of removedIds) {
+      removed.push({
+        uid,
+        name: names.get(`${root}/users/${uid}`) ?? "Sobiq o'quvchi",
+        status: "removed",
+      });
+    }
   }
 
   for (const member of [...approved, ...removed]) {
@@ -212,24 +192,18 @@ export async function handleResults(
     let score: number | null = null;
     let total: number | null = null;
 
-    if (attempt?.status.stringValue === "submitted") {
+    if (attempt && hasGrade(attempt)) {
       state = "submitted";
       score = Number(attempt.score.integerValue);
       total = Number(attempt.total.integerValue);
+    } else if (attempt?.status?.stringValue === "active") {
+      state = checked.has(member.uid)
+        ? "checked"
+        : answersClosed(test, attempt, Date.now())
+          ? "expired"
+          : "active";
     } else if (attempt) {
-      const expired = answersClosed(test, attempt, Date.now());
-      state = expired ? "expired" : "active";
-      // Vaqti tugaganlar shu yerda tekshiriladi, bir so'rovda ko'pi bilan 4 ta
-      if (expired && checked < 4) {
-        checked++;
-        const finished = await finishAttempt(
-          request,
-          env,
-          member.uid,
-          "expired",
-        );
-        if (finished.ok) state = "checked";
-      }
+      state = "ungraded";
     }
 
     const previous = mine(history)
@@ -256,6 +230,10 @@ export async function handleResults(
       state,
       score,
       total,
+      released:
+        manual && state === "submitted"
+          ? resultReleased(test, attempt)
+          : undefined,
       previous,
       retake,
       leaves,
@@ -263,11 +241,22 @@ export async function handleResults(
     });
   }
 
+  const review = manual
+    ? {
+        ...(await manualReview(testDoc, attempts)),
+        groupSize: approved.length,
+        absent: students.filter(
+          (s) => !s.removed && s.state === "notStarted" && !s.previous.length,
+        ).length,
+        removed: current.filter((f) =>
+          removedIds.includes(f.studentId.stringValue!),
+        ).length,
+      }
+    : undefined;
   return Response.json({
-    canPublish:
-      test.status.stringValue === "published" &&
-      test.results?.stringValue === "manual" &&
-      !test.resultsPublished?.booleanValue,
+    cancelled: test.status.stringValue === "cancelled",
+    canPublish: Boolean(review?.revision),
+    manual: review,
     students,
   });
 }

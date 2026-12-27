@@ -86,6 +86,8 @@ export async function setup(t, results) {
     await ok(await publish(id));
     return id;
   };
+  const review = async (id) =>
+    ok(await handleResults(req(id, undefined, "GET"), env, teacher));
   return {
     db,
     at,
@@ -94,7 +96,12 @@ export async function setup(t, results) {
     make,
     draft: (id) => handleTest(req(id, undefined, "GET"), env, teacher),
     all: () => listTests(env, teacher),
-    release: (id) => handleResults(req(id), env, teacher),
+    review,
+    release: async (id, revision) => {
+      if (revision === undefined && results === "manual")
+        revision = (await review(id)).manual?.revision;
+      return handleResults(req(id, { revision }), env, teacher);
+    },
     retake: (id, uid) =>
       handleResults(
         req(id, undefined, "POST", "&studentId=" + uid),
@@ -103,9 +110,7 @@ export async function setup(t, results) {
       ),
     cancel: (id) =>
       controlTest(req(id, { action: "cancel" }, "PATCH"), env, teacher),
-    results: async (id) =>
-      (await ok(await handleResults(req(id, undefined, "GET"), env, teacher)))
-        .students,
+    results: async (id) => (await review(id)).students,
     list: async (uid = "a") => ok(await listStudentTests(env, uid)),
     start: (id, uid = "a", query = "") =>
       startAttempt(req(id, undefined, "POST", query), env, uid),

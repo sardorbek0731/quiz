@@ -174,7 +174,13 @@ export function TestManager() {
                 Natijalar
               </button>
             )}
-            {shownId === test.id && <TestResults testId={test.id} />}
+            {shownId === test.id && (
+              <TestResults
+                key={test.revision}
+                testId={test.id}
+                title={test.title}
+              />
+            )}
             {test.status === "published" && (
               <TestControls
                 testId={test.id}

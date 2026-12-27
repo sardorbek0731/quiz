@@ -34,18 +34,26 @@ export async function handleMembers(
     return fail("Guruh topilmadi", 404);
 
   if (request.method === "GET") {
-    const response = await fetch(
-      `https://firestore.googleapis.com/v1/${root}/groups/${groupId}/members?pageSize=300`,
-      { headers: { Authorization: `Bearer ${await getAccessToken(env)}` } },
-    );
-    if (!response.ok) return fail("Ro'yxat olinmadi", 500);
-
-    const { documents = [] } = (await response.json()) as {
-      documents?: {
-        name: string;
-        fields: Record<string, { stringValue: string }>;
-      }[];
+    type MemberDoc = {
+      name: string;
+      fields: Record<string, { stringValue: string }>;
     };
+    const documents: MemberDoc[] = [];
+    const url = new URL(
+      `https://firestore.googleapis.com/v1/${root}/groups/${groupId}/members?pageSize=300`,
+    );
+    const headers = { Authorization: `Bearer ${await getAccessToken(env)}` };
+    while (true) {
+      const response = await fetch(url.href, { headers });
+      if (!response.ok) return fail("Ro'yxat olinmadi", 500);
+      const page = (await response.json()) as {
+        documents?: MemberDoc[];
+        nextPageToken?: string;
+      };
+      documents.push(...(page.documents ?? []));
+      if (!page.nextPageToken) break;
+      url.searchParams.set("pageToken", page.nextPageToken);
+    }
     return Response.json(
       documents.map((document) => ({
         uid: document.name.split("/").pop(),

@@ -96,6 +96,24 @@ Masalan, kirish 11:00 da yopildi. Bir o‘quvchi oldinroq topshirdi, ikkinchi o�
 - E’lon qilingan urinishlarning bali kirish qayta ochilganda yoki boshqa o‘quvchi qayta ishlashni boshlaganda yashirilmaydi. Yangi topshirilgan urinishlarga joriy e’lon shartlari qo‘llanadi. Qayta ishlashga ruxsat olgan o‘quvchining avvalgi urinishi tarixga o‘tadi. Tarixni o‘quvchiga ko‘rsatish alohida bosqichda ko‘riladi.
 - Hozir tekshiruv urinishni yakunlash yoki natijani so‘rash vaqtida ishlaydi. `afterAll` bir so‘rovda muddati o‘tgan 300 tagacha qolgan urinishni 100 tadan baholaydi. Ko‘proq urinish qolsa, keyingi so‘rov davom ettiradi. Oxirgi baholar va e’lon birga saqlanadi. Tekshiruvda uzilish bo‘lsa, o‘quvchi qayta tekshirishi mumkin.
 
+### 1.5.2. Natijalarni qo‘lda e’lon qilish
+
+**Kelishildi (C varianti).** “Men e’lon qilganda” rejimida o‘qituvchi natijalarni ko‘rib chiqadi va alohida tasdiqlaydi. Server quyidagi shartlarni ro‘yxatni ko‘rsatishda ham, e’lon qilishda ham tekshiradi.
+
+- Test e’lon qilingan, bekor qilinmagan va umumiy kirish yopilgan.
+- Boshlangan barcha urinishlar yakunlangan va baholangan. To‘liq vaqt, qo‘shimcha vaqt, tarmoq zaxirasi va boshlangan qayta urinishlar hisobga olinadi.
+- Kamida bitta yangi natija bor. Nol ball ham baholangan natija hisoblanadi. Testni boshlamaganlar va ishlatilmagan ruxsatlar e’lonni kechiktirmaydi.
+
+Tasdiqlash oynasi guruhdagi o‘quvchilar, baholanganlar, ishlayotganlar, baholashni kutayotganlar, qatnashmaganlar va e’lon qilinadigan natijalar sonini ko‘rsatadi. Guruhdan chiqarilganlarning boshlangan urinishlari ham hisobga olinadi va alohida ko‘rsatiladi. Ro‘yxatda har bir joriy ballning e’lon holati bor. Bekor qilish hech qanday natijani ochmaydi.
+
+Masalan, 27 ta natija e’lon qilingach, bir o‘quvchi qayta topshirdi. Qolgan 26 o‘quvchining natijalari ochiq qoladi. O‘qituvchi keyingi safar faqat bitta yangi natijani tasdiqlaydi. Qayta ishlashga ruxsat berilganda oldingi urinish tarixga ko‘chadi.
+
+**Saqlash va moslik**
+
+- Tasdiq testning va uning joriy urinishlarining ko‘rib chiqilgan versiyalariga bog‘lanadi. Son o‘zgarmagan taqdirda ham baho, urinish yoki jadval o‘zgarsa, o‘qituvchi ro‘yxatni yangilab, qayta tekshiradi.
+- Qo‘lda e’lon qilinadigan testda yangi urinish yaratish bilan birga `manualStarts/{testId}` yangilanadi. E’lon tranzaksiyasi shu hujjatni va urinishlarni o‘qib, test versiyasini tekshiradi. Muvaffaqiyatli tasdiqda `resultsRound` bittaga oshadi. Avvalgi tasdiqni qayta yuborish yangi natijalarni ochmaydi.
+- Eski `resultsPublished: true` belgisi bilan e’lon qilingan natijalar ochiq qoladi. Keyingi baholar alohida tasdiq kutadi. Mavjud hujjatlarni oldindan o‘zgartirish talab qilinmaydi.
+
 ## Mahalliy tekshiruv
 
 Node.js 24 bilan loyiha papkasida `npm test` buyrug‘ini ishga tushiring. Sinovlar server funksiyalarini chaqiradi va Firestore javoblarini xotirada taqlid qiladi. Haqiqiy bazaga ulanilmaydi. Lint va build uchun `npm run lint` hamda `npm run build` buyruqlari ishlatiladi.

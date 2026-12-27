@@ -15,8 +15,18 @@ type Fields = Record<string, Value>;
 type Doc = { name: string; updateTime: string; fields: Fields };
 type Waiting = "close" | "attempts" | "manual" | "retry" | undefined;
 const list = (v?: Value) => v?.arrayValue?.values ?? [];
+// Eski qo'lda e'lon qilingan testning mavjud ballari 0-bosqichga tegishli.
+// Yangi baholar 1-bosqichdan boshlanadi va yana tasdiq talab qiladi.
 const round = (fields: Fields) =>
-  Number(fields.resultsRound?.integerValue ?? 0);
+  Number(
+    fields.resultsRound?.integerValue ??
+      (fields.results?.stringValue === "manual" &&
+      fields.resultsPublished?.booleanValue
+        ? 1
+        : 0),
+  );
+export const resultReleased = (test: Fields, attempt: Fields) =>
+  round(attempt) < round(test);
 export const nextResultsRound = (fields: Fields) => ({
   integerValue: String(round(fields) + 1),
 });
@@ -147,9 +157,9 @@ export async function resultWait(
   const mode = fields.results?.stringValue ?? "afterClose";
   if (mode === "instant") return;
   if (mode === "manual")
-    return fields.resultsPublished?.booleanValue ? undefined : "manual";
+    return resultReleased(fields, attempt) ? undefined : "manual";
   if (mode !== "afterClose" && mode !== "afterAll") return "manual";
-  if (round(attempt) < round(fields)) return;
+  if (resultReleased(fields, attempt)) return;
   if (Date.now() < Date.parse(fields.closesAt.timestampValue!)) return "close";
   if (mode === "afterClose") return;
   // Server bir so'rovda ko'pi bilan 300 ta qolgan urinishni tekshiradi.
