@@ -46,12 +46,23 @@ export function questionText(text = "") {
 }
 const printVersion = "v2:";
 // Mavzu, kalit yoki variantlar tartibini o‘zgartirish savolni yangilamaydi.
-export async function questionPrint(fields: Fields) {
-  const text = questionText(fields.text?.stringValue);
+export async function questionPrint(
+  fields: Fields,
+  source: "bank" | "snapshot" = "bank",
+) {
+  // Eski nusxada ko‘rinmas belgilardan iborat matn ham saqlangan bo‘lishi
+  // mumkin. Uni bo‘sh satr sifatida solishtiramiz. Yo‘q maydon esa xato.
+  function label(raw?: string) {
+    if (!raw?.trim()) return;
+    const normalized = questionText(raw);
+    if (normalized || source === "snapshot") return normalized;
+  }
+  const text = label(fields.text?.stringValue);
   const choices = list(fields.options).map((o) =>
-    questionText(o.mapValue?.fields?.text?.stringValue),
+    label(o.mapValue?.fields?.text?.stringValue),
   );
-  if (!text || choices.length < 2 || choices.some((c) => !c)) return;
+  if (text === undefined || choices.length < 2 || choices.includes(undefined))
+    return;
   return printVersion + (await digest([text, choices.sort()]));
 }
 
@@ -84,7 +95,7 @@ export async function savedQuestions(questions: Question[], content?: Fields) {
       const current = questions[i];
       if (!f || !id || (current && current.id !== id))
         throw new Error("Test savollari o‘zgargan.");
-      const print = current?.print ?? (await questionPrint(f));
+      const print = current?.print ?? (await questionPrint(f, "snapshot"));
       if (!print) throw new Error("Test savoli to‘liq emas.");
       return { ...current, id, print, text: f.text?.stringValue };
     }),
@@ -302,14 +313,29 @@ export async function priorExposure(
   return { sources, revision };
 }
 
-export const exposureMessage =
-  "Bu nazorat testidagi savollar boshqa test tahlilida ochilgan. Yangi test uchun savollarni qayta ko‘rib chiqing.";
-export async function newlyExposed(
+export async function exposureError(
   env: Database,
   test: Doc,
   transaction?: string,
 ) {
-  if (testKindOf(test.fields) === "practice") return false;
-  const { revision } = await priorExposure(env, test, transaction);
-  return !!revision && revision !== test.fields.acceptedExposure?.stringValue;
+  if (testKindOf(test.fields) === "practice") return;
+  const exposure = await priorExposure(env, test, transaction).catch(
+    () => null,
+  );
+  if (!exposure)
+    return Response.json(
+      { error: "Savollar tarixini tekshirib bo‘lmadi. Qayta urinib ko‘ring." },
+      { status: 503 },
+    );
+  if (
+    exposure.revision &&
+    exposure.revision !== test.fields.acceptedExposure?.stringValue
+  )
+    return Response.json(
+      {
+        error:
+          "Bu nazorat testidagi savollar boshqa test tahlilida ochilgan. Yangi test uchun savollarni qayta ko‘rib chiqing.",
+      },
+      { status: 409 },
+    );
 }

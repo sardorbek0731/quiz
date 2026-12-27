@@ -355,6 +355,93 @@ test("older tests with no kind or fingerprints protect their saved version and i
   assert.equal((await f.bank())[0].usage[0].relation, "different");
 });
 
+for (const field of ["text", "option"]) {
+  test(
+    "invisible-only legacy " +
+      field +
+      " does not block unrelated publications, grants or reopening",
+    async (t) => {
+      const f = await fixture(t);
+      f.at("10:30");
+      const different = await f.editQuestion("Different", ["X", "Y"], null);
+      const target = await f.make(different);
+      f.at("11:01");
+      await ok(await f.open());
+      const content = f.db.get("testContent/" + f.id).fields;
+      const question = content.questions.arrayValue.values[0].mapValue.fields;
+      if (field === "text") question.text = str("\u200b");
+      else
+        question.options.arrayValue.values[0].mapValue.fields.text =
+          str("\u00ad");
+      delete f.fields().questionPrints;
+      const original = structuredClone(content);
+      const next = await f.save({ ...future, ...different });
+      await ok(await f.publish(next));
+      await ok(await f.retake(target, "b"));
+      await ok(await f.edit(target, "12:30"));
+      assert.deepEqual(f.db.get("testContent/" + f.id).fields, original);
+      assert.equal((await ok(await f.start(f.id, "a", "&result=1"))).score, 1);
+      const invalid = await createQuestion(
+        req("", {
+          text: field === "text" ? "\u200b" : "Test",
+          topic: "T",
+          type: "single",
+          options: field === "option" ? ["\u00ad", "B"] : ["A", "B"],
+          correct: [1],
+        }),
+        env,
+        teacher,
+      );
+      assert.equal(invalid.status, 400);
+    },
+  );
+}
+
+test("a legacy invisible label does not hide a second, reused question in the same snapshot", async (t) => {
+  const f = await fixture(t);
+  f.at("10:30");
+  const copy = await f.editQuestion("Hidden", ["C", "D"], null);
+  const source = await f.make({
+    questionIds: [...copy.questionIds, f.qid],
+    questionVersions: {
+      ...copy.questionVersions,
+      ...f.template.questionVersions,
+    },
+  });
+  await f.submit(source);
+  f.at("11:01");
+  await ok(await f.open(source));
+  delete f.fields(source).questionPrints;
+  f.db.get(
+    "testContent/" + source,
+  ).fields.questions.arrayValue.values[0].mapValue.fields.text = str("\u2060");
+  const peer = await f.editQuestion("Q\u200b", ["B", "A"], null);
+  const draft = await f.save({ ...future, ...peer });
+  const warning = await f.publish(draft);
+  assert.equal(warning.status, 409);
+  assert.equal((await warning.json()).sources[0].testId, source);
+  assert.equal((await f.retake(f.id, "b")).status, 409);
+  assert.equal((await f.edit(f.id, "12:30")).status, 409);
+});
+
+test("missing archived question text defers publication, permission and reopen without partial changes", async (t) => {
+  const f = await fixture(t);
+  f.at("10:30");
+  const target = await f.make();
+  f.at("11:01");
+  await ok(await f.open());
+  delete f.fields().questionPrints;
+  delete f.db.get("testContent/" + f.id).fields.questions.arrayValue.values[0]
+    .mapValue.fields.text;
+  const draft = await f.save(future);
+  assert.equal((await f.publish(draft)).status, 503);
+  assert.equal((await f.retake(target, "b")).status, 503);
+  assert.equal((await f.edit(target, "12:30")).status, 503);
+  assert.equal(f.fields(draft).status.stringValue, "draft");
+  assert.equal(f.db.get("permissions/" + target + "_b"), undefined);
+  assert.equal(f.fields(target).closesAt.timestampValue, iso("11:00"));
+});
+
 test("publication requires explicit acknowledgement of the current exposure, even after the source test is cancelled", async (t) => {
   const f = await fixture(t);
   const next = await f.save(future);

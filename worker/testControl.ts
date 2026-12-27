@@ -4,12 +4,7 @@ import type { Env } from "./auth";
 import { reopeningFields, timingMode } from "./timing";
 import { validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
-import {
-  usageGate,
-  usageChange,
-  newlyExposed,
-  exposureMessage,
-} from "./questionUsage";
+import { usageGate, usageChange, exposureError } from "./questionUsage";
 import type { GradeDoc } from "./grades";
 import { preserveRound, retryRelease } from "./resultRelease";
 import {
@@ -94,8 +89,10 @@ export async function controlTest(
       const previousClose = test.fields.closesAt.timestampValue!;
       const reopening =
         Date.parse(previousClose) <= snapshotTime(testRow?.readTime);
-      if (reopening && (await newlyExposed(env, test, transaction)))
-        return fail(exposureMessage, 409);
+      if (reopening) {
+        const blocked = await exposureError(env, test, transaction);
+        if (blocked) return blocked;
+      }
       if (closesAt.getTime() > Date.parse(previousClose)) {
         const eligible = await preserveRound(
           env,

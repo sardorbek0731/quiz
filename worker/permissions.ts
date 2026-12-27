@@ -10,12 +10,7 @@ import {
   type GradeDoc as Doc,
   type GradeFields as Fields,
 } from "./grades";
-import {
-  usageGate,
-  newlyExposed,
-  exposureMessage,
-  readUsageDocs,
-} from "./questionUsage";
+import { usageGate, exposureError, readUsageDocs } from "./questionUsage";
 
 const text = (stringValue: string) => ({ stringValue });
 const time = (ms: number) => ({ timestampValue: new Date(ms).toISOString() });
@@ -329,8 +324,8 @@ export async function changePermission(
       const end = deadline(body, now);
       if (!end || end <= now)
         return fail("Ruxsat tugashi uchun kelajakdagi vaqtni tanlang.");
-      if (await newlyExposed(env, test, transaction))
-        return fail(exposureMessage, 409);
+      const blocked = await exposureError(env, test, transaction);
+      if (blocked) return blocked;
       // A’zoni chiqarish ruxsatlarni o‘qib bo‘lgach yangi ruxsat paydo
       // bo‘lsa, ikkala amal bir vaqtda tasdiqlanmasligi kerak.
       writes.push({
