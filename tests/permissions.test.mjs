@@ -173,6 +173,92 @@ test("only the owner can revoke an orphan left by an earlier removal", async (t)
   assert.equal(f.slot().status.stringValue, "revoked");
 });
 
+async function rejoining(t, kind) {
+  const f = await fixture(t, "instant");
+  if (kind === "retake") {
+    f.at("10:10");
+    await f.submit();
+  }
+  f.at("11:01");
+  const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
+  const member = "groups/" + group + "/members/a";
+  const grant = (await ok(await f.grant())).permission;
+  const preview = await f.preview();
+  // Older removals left the permission behind when a new application arrived.
+  f.db.put(member, {
+    name: { stringValue: "a" },
+    login: { stringValue: "a" },
+    status: { stringValue: "pending" },
+  });
+  const approve = () =>
+    handleMembers(
+      req("", { uid: "a", action: "approve" }, "POST", "&groupId=" + group),
+      env,
+      "owner",
+    );
+  return { ...f, member, approve, grantId: grant.permissionId, preview };
+}
+
+for (const kind of ["makeup", "retake"]) {
+  test(
+    "the owner can revoke an old " + kind + " while rejoining is pending",
+    async (t) => {
+      const f = await rejoining(t, kind);
+      assert.equal((await f.grant()).status, 404);
+      assert.equal((await f.revoke({ permissionId: "stale" })).status, 412);
+      await ok(await f.revoke());
+      assert.equal(f.slot().revokedBy.stringValue, "owner");
+      assert.equal(f.db.get(f.member).fields.status.stringValue, "pending");
+      await ok(await f.approve());
+      assert.equal(f.slot().revokedBy.stringValue, "owner");
+      assert.equal((await f.row()).permission.status, "revoked");
+    },
+  );
+
+  test(
+    "approving a rejoin cannot restore an unused " +
+      kind +
+      " or revoke a subsequent grant",
+    async (t) => {
+      const f = await rejoining(t, kind);
+      const prior = structuredClone(f.current());
+      await ok(await f.approve());
+      assert.equal(f.db.get(f.member).fields.status.stringValue, "approved");
+      assert.equal(f.slot().status.stringValue, "revoked");
+      assert.equal(f.slot().revokedBy.stringValue, "system");
+      assert.equal((await f.startPreview(f.preview)).status, 412);
+      assert.deepEqual(f.current(), prior);
+      assert.equal(
+        (await f.list()).find((test) => test.id === f.id).permissionId,
+        undefined,
+      );
+      const fresh = (await ok(await f.grant())).permission;
+      await ok(await f.approve());
+      assert.notEqual(fresh.permissionId, f.grantId);
+      assert.equal(f.slot().status.stringValue, "available");
+      assert.equal(
+        (await f.row()).permissionHistory[0].permissionId,
+        f.grantId,
+      );
+      await ok(await f.start(f.id));
+      assert.equal(f.slot().status.stringValue, "used");
+    },
+  );
+}
+
+test("approval fails atomically when previous permissions cannot be read", async (t) => {
+  const f = await rejoining(t, "makeup");
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) =>
+    url.endsWith(":runQuery")
+      ? Response.json({}, { status: 503 })
+      : send(url, init),
+  );
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(f.db.get(f.member).fields.status.stringValue, "pending");
+  assert.equal(f.slot().status.stringValue, "available");
+});
+
 test("a permission read outage cannot leave a half-removed member", async (t) => {
   const f = await fixture(t);
   f.at("11:00");

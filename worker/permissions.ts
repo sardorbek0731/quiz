@@ -151,6 +151,7 @@ export async function revokeGroupPermissions(
   teacherId: string,
   uid: string,
   transaction: string,
+  action: "remove" | "approve",
 ) {
   const response = await firestore(env, "runQuery", {
     transaction,
@@ -216,7 +217,11 @@ export async function revokeGroupPermissions(
             status: text("revoked"),
             revokedAt: time(now),
             revokedBy: text("system"),
-            revokeReason: text("O‘quvchi guruhdan chiqarildi."),
+            revokeReason: text(
+              action === "remove"
+                ? "O‘quvchi guruhdan chiqarildi."
+                : "Qayta a’zo bo‘lganda avvalgi ruxsat bekor qilindi.",
+            ),
           },
         },
         currentDocument: { updateTime: document.updateTime },
@@ -274,9 +279,14 @@ export async function changePermission(
       test.fields.teacherId.stringValue !== teacherId
     )
       return staleAttempt();
-    // Avvalgi versiyada guruhdan chiqarilgach qolib ketgan ruxsat.
-    const orphan = !get(memberName) && body.action === "revoke" && get(name);
-    if (!orphan && get(memberName)?.fields.status.stringValue !== "approved")
+    // Avvalgi versiyada guruhdan chiqarilgach qolib ketgan ruxsatni
+    // yangi ariza kutilayotganida ham faqat bekor qilish mumkin.
+    const member = get(memberName);
+    const orphan =
+      (!member || member.fields.status?.stringValue === "pending") &&
+      body.action === "revoke" &&
+      get(name);
+    if (!orphan && member?.fields.status?.stringValue !== "approved")
       return fail("O‘quvchi topilmadi.", 404);
     const attempt = get(attemptName)?.fields;
     const target = attempt ? attemptIdOf(attempt) : "none";

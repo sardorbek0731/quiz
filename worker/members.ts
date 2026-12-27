@@ -183,54 +183,58 @@ export async function handleMembers(
           },
         ];
 
-  if (action === "remove") {
-    const read = await firestore(env, "batchGet", {
-      documents: [member, root + "/groups/" + groupId],
-      newTransaction: { readWrite: {} },
-    });
-    if (!read.ok) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
-    const rows = (await read.json()) as {
-      transaction?: string;
-      found?: GradeDoc;
-    }[];
-    const transaction = rows[0]?.transaction;
-    if (!transaction) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
-    let committed = false;
-    try {
-      const get = (name: string) =>
-        rows.find((row) => row.found?.name === name)?.found;
-      if (
-        !get(member) ||
-        get(root + "/groups/" + groupId)?.fields.teacherId?.stringValue !==
-          teacherId
-      )
-        return fail("O‘quvchi topilmadi.", 404);
-      const revoke = await revokeGroupPermissions(
-        env,
-        root,
-        groupId,
-        teacherId,
-        uid,
-        transaction,
-      );
-      const saved = await firestore(env, "commit", {
-        transaction,
-        writes: [...writes, ...revoke],
-      });
-      committed = saved.ok;
-      if (!committed)
-        return fail(
-          "Guruhni yangilab qayta urinib ko‘ring.",
-          saved.status === 409 ? 409 : 503,
-        );
-      return Response.json({ ok: true });
-    } catch {
-      return fail("A’zolik va ruxsatlarni yangilab bo‘lmadi.", 503);
-    } finally {
-      if (!committed) await firestore(env, "rollback", { transaction });
+  const membership = await firestore(env, "batchGet", {
+    documents: [member, root + "/groups/" + groupId],
+    newTransaction: { readWrite: {} },
+  });
+  if (!membership.ok) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+  const rows = (await membership.json()) as {
+    transaction?: string;
+    found?: GradeDoc;
+  }[];
+  const transaction = rows[0]?.transaction;
+  if (!transaction) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+  let committed = false;
+  try {
+    const get = (name: string) =>
+      rows.find((row) => row.found?.name === name)?.found;
+    const target = get(member);
+    if (
+      !target ||
+      get(root + "/groups/" + groupId)?.fields.teacherId?.stringValue !==
+        teacherId
+    )
+      return fail("O‘quvchi topilmadi.", 404);
+    // Eski a’zolikdan qolgan ruxsatlar yangi arizaga o‘tmasin.
+    // Takroriy tasdiqdan keyin berilgan yangi ruxsatlar saqlanadi.
+    if (action === "approve") {
+      const status = target.fields.status?.stringValue;
+      if (status === "approved") return Response.json({ ok: true });
+      if (status !== "pending") return fail("Ariza topilmadi.", 404);
     }
+    const revoke = await revokeGroupPermissions(
+      env,
+      root,
+      groupId,
+      teacherId,
+      uid,
+      transaction,
+      action,
+    );
+    const saved = await firestore(env, "commit", {
+      transaction,
+      writes: [...writes, ...revoke],
+    });
+    committed = saved.ok;
+    if (!committed)
+      return fail(
+        "Guruhni yangilab qayta urinib ko‘ring.",
+        saved.status === 409 ? 409 : 503,
+      );
+    return Response.json({ ok: true });
+  } catch {
+    return fail("A’zolik va ruxsatlarni yangilab bo‘lmadi.", 503);
+  } finally {
+    if (!committed) await firestore(env, "rollback", { transaction });
   }
-  const saved = await firestore(env, "commit", { writes });
-  if (!saved.ok) return fail("Bajarilmadi, sahifani yangilang", 500);
-  return Response.json({ ok: true });
 }
