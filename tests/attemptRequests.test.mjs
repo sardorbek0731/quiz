@@ -51,14 +51,164 @@ test("a stalled final PUT gets one identical retry before the fixed cutoff", asy
 });
 
 test("a failed retry cannot discard a successful original PUT", async (t) => {
-  const { calls, save, tick } = lastAnswer(t, 800);
+  const { calls, requests, save, tick } = lastAnswer(t, 800);
   const saving = save("last");
   await tick(400);
   assert.equal(calls.length, 2);
   calls[1].resolve(Response.json({}, { status: 503 }));
   await tick(100);
+  await requests.replay(["q"], () => save("last"));
+  await tick(0);
+  assert.equal(calls.length, 2);
   assert.equal(calls[0].signal.aborted, false);
   calls[0].resolve(Response.json({ revision: "last" }));
+  await saving;
+});
+
+for (const failure of ["503", "offline"]) {
+  test("a slow " + failure + " does not cost the next retry before cutoff", async (t) => {
+    const { calls, requests, save, tick } = lastAnswer(t, 2500);
+    const id = crypto.randomUUID();
+    const saving = save(id);
+    const fail = (call) => {
+      if (failure === "503") call.resolve(Response.json({}, { status: 503 }));
+      else call.reject(new TypeError("Failed to fetch"));
+    };
+    await tick(1000);
+    assert.equal(calls.length, 2);
+    await tick(250);
+    fail(calls[0]);
+    await tick(750);
+    const replay = requests.replay(["q"], () => save(id));
+    await tick(0);
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].body, calls[0].body);
+    assert.equal(calls[1].signal.aborted, false);
+    await tick(250);
+    fail(calls[1]);
+    calls[2].resolve(Response.json({ revision: id }));
+    await Promise.all([saving, replay]);
+    await tick(1000);
+    assert.equal(calls.length, 3);
+  });
+}
+
+test("a queued save can recover once without replacing a valid backup", async (t) => {
+  const { calls, requests, save, tick } = lastAnswer(t);
+  const replay = () => requests.replay(["q"], () => save("last"));
+  const saving = replay();
+  await tick(1000);
+  await replay();
+  await tick(0);
+  assert.equal(calls.length, 2);
+  calls[0].resolve(Response.json({}, { status: 503 }));
+  await tick(500);
+  await replay();
+  await tick(0);
+  assert.equal(calls.length, 3);
+  calls[2].resolve(Response.json({}, { status: 503 }));
+  await tick(500);
+  await replay();
+  await tick(0);
+  assert.equal(calls.length, 3);
+  calls[1].resolve(Response.json({ revision: "last" }));
+  await saving;
+});
+
+test("replay does not duplicate a conflict or a closed attempt", async (t) => {
+  const { calls, requests, save, tick } = lastAnswer(t);
+  for (const status of [404, 409, 410, 412]) {
+    const count = calls.length;
+    const saving = save("last");
+    await tick(1000);
+    calls[count].resolve(Response.json({}, { status }));
+    await tick(250);
+    await requests.replay(["q"], () => save("last"));
+    await tick(0);
+    assert.equal(calls.length, count + 2);
+    calls[count + 1].resolve(Response.json({ revision: "last" }));
+    await saving;
+  }
+});
+
+test("the normal retry cannot replace a failed copy after the deadline", async (t) => {
+  const { calls, requests, save, tick } = lastAnswer(t, 1500);
+  const now = t.mock.method(performance, "now", () => 0);
+  const saving = save("last");
+  await tick(750);
+  calls[0].resolve(Response.json({}, { status: 503 }));
+  await tick(750);
+  now.mock.mockImplementation(() => 1500);
+  await requests.replay(["q"], () => save("last"));
+  await tick(0);
+  assert.equal(calls.length, 2);
+  calls[1].resolve(Response.json({ revision: "last" }));
+  await saving;
+});
+
+test("a late network error can still use the final replay before cutoff", async (t) => {
+  const { calls, requests, save, tick } = lastAnswer(t, 2500);
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  const saving = save("last");
+  for (elapsed of [1000, 2000]) {
+    await tick(1000);
+    await requests.replay(["q"], () => save("last"));
+    await tick(0);
+    assert.equal(calls.length, 2);
+  }
+  elapsed = 2250;
+  await tick(250);
+  calls[1].reject(new TypeError("Failed to fetch"));
+  await tick(0);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].signal.aborted, false);
+  calls[2].resolve(Response.json({ revision: "last" }));
+  await saving;
+});
+
+test("a late temporary failure cannot reopen an already rejected save", async (t) => {
+  const { calls, requests, tick } = lastAnswer(t);
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  const saving = requests.run("q", async (read) => {
+    const { response } = await read(
+      "/attempt",
+      { method: "PUT" },
+      { changeId: "last", remaining: 2500 },
+    );
+    assert.equal(response.status, 409);
+  });
+  elapsed = 1000;
+  await tick(1000);
+  calls[0].resolve(Response.json({ code: "ANSWER_CHANGED" }, { status: 409 }));
+  elapsed = 2000;
+  await tick(1000);
+  await requests.replay(["q"], () => assert.fail("already saving"));
+  calls[1].resolve(Response.json({}, { status: 503 }));
+  await tick(0);
+  assert.equal(calls.length, 2);
+  await saving;
+});
+
+test("a temporary failure cannot mask a conflict from the pending backup", async (t) => {
+  const { calls, requests, tick } = lastAnswer(t);
+  const saving = requests.run("q", async (read) => {
+    const { response, data } = await read(
+      "/attempt",
+      { method: "PUT" },
+      { changeId: "last", remaining: 2500 },
+    );
+    assert.equal(response.status, 409);
+    assert.equal(data.code, "ANSWER_CHANGED");
+  });
+  await tick(1000);
+  calls[0].reject(new TypeError("Failed to fetch"));
+  await tick(1000);
+  await requests.replay(["q"], () => assert.fail("already saving"));
+  await tick(0);
+  calls[2].resolve(Response.json({}, { status: 503 }));
+  calls[1].resolve(Response.json({ code: "ANSWER_CHANGED" }, { status: 409 }));
   await saving;
 });
 

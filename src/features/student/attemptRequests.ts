@@ -15,13 +15,16 @@ async function receive(
 }
 
 type AnswerSave = { changeId: string; remaining: number };
+type ActiveRequest = { controller: AbortController; retry?: () => void };
 
-// Oxirgi soniyalarda tasdiq kechiksa, ayni tanlovni bir marta takrorlaymiz.
+// Oxirgi soniyalarda tasdiq kechiksa, ayni tanlov uchun zaxira so‘rov yuboramiz.
 // Birinchi yozuv hali serverda saqlanayotgan bo‘lishi mumkin.
 async function saveNearDeadline(
   send: () => ReturnType<typeof receive>,
   { changeId, remaining }: AnswerSave,
+  active: ActiveRequest,
 ) {
+  const deadline = performance.now() + remaining;
   const first = send();
   if (remaining <= 0 || remaining > 5000) return first;
   let timer: ReturnType<typeof setTimeout>;
@@ -42,8 +45,43 @@ async function saveNearDeadline(
   };
   // Bitta xato ikkinchi so‘rovning tasdig‘ini yo‘qotmasin. Ikkalasi ham
   // tasdiqlanmasa, odatdagi xato va ziddiyat tekshiruvlari ishlaydi.
-  return Promise.any([confirmed(first), confirmed(retry)]).catch(() =>
+  const attempts = [confirmed(first), confirmed(retry)];
+  const pair = Promise.any(attempts).catch(() =>
     first.catch(() => retry),
+  );
+  // Oxirgi takrorlash paytida ikkala so‘rov ham band bo‘lsa, vaqtinchalik
+  // xato kelishi bilan bo‘shagan o‘rindan muddatgacha bir marta foydalanamiz.
+  let denied: Awaited<typeof first> | undefined;
+  const replay = new Promise<undefined>((resolve) => {
+    let firstFailed = false;
+    let lastTick = false;
+    active.retry = () => {
+      const left = deadline - performance.now();
+      if (left <= 0) return;
+      if (firstFailed) resolve(undefined);
+      else if (left <= 1000) lastTick = true;
+    };
+    for (const request of [first, retry]) {
+      const failed = () => {
+        if (request === first) firstFailed = true;
+        if (lastTick && performance.now() < deadline) resolve(undefined);
+      };
+      request.then((reply) => {
+        if (reply.response.status >= 500) failed();
+        else if (reply.response.status >= 400) denied ??= reply;
+      }, failed);
+    }
+  });
+  const result = await Promise.race([pair, replay]).finally(() => {
+    delete active.retry;
+  });
+  if (result) return result;
+  if (denied) return denied;
+  if (performance.now() >= deadline) return pair;
+  const next = send();
+  // Vaqtinchalik xato server aniqlagan ziddiyatni yashirmasin.
+  return Promise.any([...attempts, confirmed(next)]).catch(
+    () => denied ?? next.catch(() => pair),
   );
 }
 
@@ -54,12 +92,13 @@ export type ReadAttempt = (
 ) => ReturnType<typeof receive>;
 
 export function attemptRequests(send: Send) {
-  const active = new Map<string, AbortController>();
+  const active = new Map<string, ActiveRequest>();
   let replaying = false;
   return {
     // Bitta urinishdagi yozuvlar bir hujjatni yangilaydi. Aloqa tiklanganda
     // eski navbatni ketma-ket yuboramiz, yangi tanlov esa darhol yuboriladi.
     async replay(ids: string[], save: (id: string) => Promise<void>) {
+      for (const id of ids) active.get(id)?.retry?.();
       if (replaying) return;
       replaying = true;
       try {
@@ -77,11 +116,12 @@ export function attemptRequests(send: Send) {
     ) {
       // To‘liq nusxa faqat yozuvlar orasida olinadi. Yangi tanlov uni bekor qiladi.
       if (key === "sync" && active.size) return;
-      active.get("sync")?.abort();
-      active.get(key)?.abort();
+      active.get("sync")?.controller.abort();
+      active.get(key)?.controller.abort();
       const controller = new AbortController();
       const { signal } = controller;
-      active.set(key, controller);
+      const current = { controller };
+      active.set(key, current);
       const timer = setTimeout(
         () => controller.abort(new DOMException("Timeout", "TimeoutError")),
         timeout,
@@ -97,7 +137,7 @@ export function attemptRequests(send: Send) {
             Promise.race([receive(send, signal, path, init), cancelled]);
           const result =
             answer && init.method === "PUT"
-              ? await saveNearDeadline(once, answer)
+              ? await saveNearDeadline(once, answer, current)
               : await once();
           signal.throwIfAborted();
           return result;
@@ -109,11 +149,11 @@ export function attemptRequests(send: Send) {
         clearTimeout(timer);
         // Tasdiq olingach hali kutilayotgan ikkinchi so‘rovni to‘xtatamiz.
         controller.abort();
-        if (active.get(key) === controller) active.delete(key);
+        if (active.get(key) === current) active.delete(key);
       }
     },
     cancel() {
-      for (const controller of active.values()) controller.abort();
+      for (const { controller } of active.values()) controller.abort();
       active.clear();
     },
   };
