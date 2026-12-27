@@ -234,6 +234,58 @@ test("the teacher summary defers expired attempts when the key is unreachable", 
   assert.equal(recovered.students.find((s) => s.uid === "a").released, true);
 });
 
+for (const mode of ["instant", "manual", "afterAll", "afterClose"])
+  test(
+    mode + " results survive a grading outage after the initial reads",
+    async (t) => {
+      const f = await prepare(t, mode);
+      await ok(await f.start(f.id, "b"));
+      await ok(await f.answer(f.id, "b"));
+      const original = structuredClone(f.fields("b"));
+      f.at("11:01");
+      const send = globalThis.fetch;
+      let interrupted = 0;
+      const outage = t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (url.endsWith(":batchGet")) {
+          const body = JSON.parse(init.body);
+          if (
+            body.newTransaction &&
+            body.documents.some((d) => d.endsWith("/testKeys/" + f.id))
+          ) {
+            if (++interrupted === 1) return Response.json({}, { status: 503 });
+            throw new TypeError("offline");
+          }
+        }
+        return send(url, init);
+      });
+      for (const query of ["", "&summary=1"]) {
+        const result = await ok(
+          await handleResults(req(f.id, undefined, "GET", query), env, "owner"),
+        );
+        assert.equal(result.gradingDeferred, true);
+        assert.equal(result.canPublish, false);
+        assert.equal(result.analysis.revision, null);
+        assert.equal(
+          result.students.find((r) => r.uid === "a").released,
+          mode === "instant" || mode === "afterClose",
+        );
+        const row = result.students.find((r) => r.uid === "b");
+        assert.equal(row.state, "expired");
+        assert.equal(row.score, null);
+        assert.equal(row.finalResult, null);
+        assert.deepEqual(f.fields("b"), original);
+        assert.equal(f.record(), undefined);
+      }
+      assert.equal(interrupted, 2);
+      outage.mock.restore();
+      const fresh = await f.review(f.id);
+      assert.ok(!fresh.gradingDeferred);
+      assert.equal(fresh.students.find((r) => r.uid === "b").score, 1);
+      assert.equal(fresh.canPublish, mode === "manual");
+      assert.equal(f.fields("b").nextGradeAt, undefined);
+    },
+  );
+
 test("a mismatched key blocks a new round even if every attempt is already submitted", async (t) => {
   const f = await prepare(t);
   const key = f.db.get("testKeys/" + f.id).fields;

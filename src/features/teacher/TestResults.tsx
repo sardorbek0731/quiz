@@ -35,6 +35,7 @@ interface Results {
   scorePolicy: ScorePolicy;
   canPublish: boolean;
   cancelled: boolean;
+  gradingDeferred: boolean;
   manual?: ManualReview;
   students: {
     uid: string;
@@ -275,6 +276,12 @@ export function TestResults({
       <button disabled={busy} onClick={reload}>
         Yangilash
       </button>
+      {data?.gradingDeferred && (
+        <p role="status">
+          Ayrim urinishlarni baholab bo‘lmadi. Birozdan so‘ng natijalarni
+          yangilang.
+        </p>
+      )}
       {data && (
         <p>
           Yakuniy ball — {scoreLabels[data.scorePolicy]}. Faqat e’lon qilingan

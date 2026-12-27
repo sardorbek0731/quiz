@@ -130,16 +130,24 @@ export async function handleResults(
 
   const manual = test.results?.stringValue === "manual";
   let attempts = loaded;
-  if (test.status.stringValue === "published" && keyReady) {
+  let gradingDeferred = false;
+  if (test.status.stringValue === "published") {
     const expired = attempts.filter(
       ({ fields }) =>
         fields.status?.stringValue === "active" &&
         answersClosed(test, fields, Date.now()),
     );
-    // O'qituvchi aynan ko'rib chiqqan ballarini tasdiqlaydi.
-    if (expired.length) {
-      await gradeExpired(env, testId, expired);
-      attempts = await testDocuments(env, testId, "attempts");
+    if (expired.length && !keyReady) gradingDeferred = true;
+    else if (expired.length) {
+      // Uzilishda dastlabki ro‘yxatdagi tugallanmagan urinishlar e’lonni to‘sadi.
+      try {
+        await gradeExpired(env, testId, expired);
+      } catch {
+        gradingDeferred = true;
+        console.warn("Natijalar oynasida avtomatik baholash kechiktirildi.");
+      }
+      if (!gradingDeferred)
+        attempts = await testDocuments(env, testId, "attempts");
     }
   }
   const current = attempts.map(fieldsOf);
@@ -284,6 +292,7 @@ export async function handleResults(
     : undefined;
   return Response.json({
     cancelled: test.status.stringValue === "cancelled",
+    gradingDeferred,
     canPublish: Boolean(review?.revision),
     scorePolicy: scorePolicyOf(test),
     analysis: await analysisReview(
