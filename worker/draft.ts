@@ -34,7 +34,7 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   const opensAt = body.opensAt ?? "";
   const closesAt = body.closesAt ?? "";
   const timingMode = body.timingMode ?? "fixed";
-  const results = body.results ?? "afterClose";
+  const results = body.results ?? "afterAll";
   const questionIds = body.questionIds ?? [];
 
   if (!title || title.length > 100)
@@ -65,7 +65,7 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   }
   if (
     typeof results !== "string" ||
-    !["instant", "afterClose", "manual"].includes(results)
+    !["instant", "afterClose", "afterAll", "manual"].includes(results)
   ) {
     return "Natija ko'rsatish turini tanlang";
   }

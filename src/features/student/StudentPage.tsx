@@ -7,6 +7,50 @@ import { StudentTests } from "./StudentTests";
 import { TakeTest, type Attempt, type Result } from "./TakeTest";
 import { ChangePassword } from "../auth/ChangePassword";
 
+const waitingMessages = {
+  close: "Testga kirish hali ochiq. Natijani kirish yopilgach tekshiring.",
+  attempts: "Barcha boshlangan urinishlar baholangach natijangiz ko'rinadi.",
+  manual: "O'qituvchi natijalarni e'lon qilgach ballingiz ko'rinadi.",
+  retry:
+    "Javoblaringiz saqlandi. Natijani hozir tekshirib bo'lmadi. Qayta urinib ko'ring.",
+};
+
+function RefreshResult({
+  testId,
+  onResult,
+}: {
+  testId: string;
+  onResult: (result: Result) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function refresh() {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await api(
+        `/api/student/attempt?testId=${testId}&result=1`,
+        { method: "POST" },
+      );
+      const data = await response.json();
+      if (response.ok && data.finished) onResult(data);
+      else setError(data.error || "Natija hozircha tayyor emas.");
+    } catch {
+      setError("Server bilan bog'lanib bo'lmadi");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button disabled={busy} onClick={refresh}>
+        {busy ? "Tekshirilmoqda..." : "Natijani yangilash"}
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </>
+  );
+}
+
 interface Group {
   id: string;
   name: string;
@@ -58,9 +102,20 @@ export function StudentPage() {
         <h2>{result.title}</h2>
         <p>
           {result.score === null
-            ? "Test yakunlandi. Natija hali e'lon qilinmagan."
+            ? "Test yakunlandi. " +
+              (result.waitingFor
+                ? waitingMessages[result.waitingFor]
+                : "Natija hali e'lon qilinmagan.")
             : `Natija: ${result.score} / ${result.total}`}
         </p>
+        {result.score === null && (
+          <RefreshResult
+            testId={result.testId}
+            onResult={(updated) =>
+              setResult((current) => (current === result ? updated : current))
+            }
+          />
+        )}
         <button
           onClick={() => {
             setResult(null);

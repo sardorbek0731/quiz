@@ -16,9 +16,11 @@ export interface Attempt {
 
 export interface Result {
   finished: true;
+  testId: string;
   title: string;
   total: number;
   score: number | null;
+  waitingFor?: "close" | "attempts" | "manual" | "retry";
 }
 
 export function TakeTest({

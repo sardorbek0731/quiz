@@ -1,6 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
+import { resultWait, saveGrade } from "./resultRelease";
 import {
   answersClosed,
   attemptDeadline,
@@ -60,6 +61,7 @@ export async function startAttempt(
     return fail("Test topilmadi", 404);
 
   const params = new URL(request.url).searchParams;
+  if (params.has("result")) return finishAttempt(request, env, uid, "result");
   const preview = params.has("preview");
   const path = `attempts/${testId}_${uid}`;
   let attempt = await read(path);
@@ -282,7 +284,7 @@ export async function finishAttempt(
   request: Request,
   env: Env & ServiceEnv,
   uid: string,
-  reason: "manual" | "expired" = "manual",
+  reason: "manual" | "expired" | "result" = "manual",
 ) {
   const testId = new URL(request.url).searchParams.get("testId") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
@@ -300,13 +302,16 @@ export async function finishAttempt(
   }
 
   const attempt = await read(`attempts/${testId}_${uid}`);
-  const test = (await read(`tests/${testId}`))?.fields;
-  if (!attempt || !test) return fail("Urinish topilmadi", 404);
+  let testDoc = await read(`tests/${testId}`);
+  if (!attempt || testDoc?.fields.status.stringValue !== "published")
+    return fail("Urinish topilmadi", 404);
+  const test = testDoc.fields;
 
-  const total = list(attempt.fields.order).length;
-  let score = Number(attempt.fields.score?.integerValue ?? 0);
+  let submitted = attempt.fields;
 
   if (attempt.fields.status.stringValue === "active") {
+    if (reason === "result" && !answersClosed(test, attempt.fields, Date.now()))
+      return fail("Urinish hali yakunlanmagan. Ro'yxatni yangilang.");
     const device = attempt.fields.deviceId?.stringValue;
     const expired = Date.now() >= attemptDeadline(test, attempt.fields);
     if (reason === "expired" && !expired) {
@@ -316,55 +321,38 @@ export async function finishAttempt(
       return fail("Test boshqa qurilmada ochilgan", 409);
     }
 
-    const keys = (await read(`testKeys/${testId}`))?.fields.answers.mapValue
-      ?.fields;
-    if (!keys) throw new Error("Test kaliti topilmadi");
-    const answers = attempt.fields.answers?.mapValue?.fields ?? {};
-
-    // Hammasi yoki hech narsa
-    score = list(attempt.fields.order).filter((item) => {
-      const id = item.mapValue!.fields!.id.stringValue!;
-      const correct = list(keys[id]).map((v) => v.stringValue);
-      const given = list(answers[id]).map((v) => v.stringValue);
-      return (
-        correct.length === given.length &&
-        correct.every((c) => given.includes(c))
-      );
-    }).length;
-
-    const saved = await firestore(env, "commit", {
-      writes: [
-        {
-          update: {
-            name: attempt.name,
-            fields: {
-              status: text("submitted"),
-              score: { integerValue: String(score) },
-              total: { integerValue: String(total) },
-              submittedAt: { timestampValue: new Date().toISOString() },
-            },
-          },
-          updateMask: {
-            fieldPaths: ["status", "score", "total", "submittedAt"],
-          },
-          currentDocument: { updateTime: attempt.updateTime },
-        },
-      ],
-    });
-    if (!saved.ok) return fail("Yakunlanmadi, qayta urinib ko'ring", 500);
+    const saved = await saveGrade(env, testDoc, attempt);
+    if (saved) submitted = saved;
+    else {
+      // Boshqa so'rov aynan shu urinishni baholab ulgurgan bo'lishi mumkin.
+      const current = await read(`attempts/${testId}_${uid}`);
+      if (
+        current?.fields.status.stringValue !== "submitted" ||
+        current.fields.startedAt?.timestampValue !==
+          attempt.fields.startedAt?.timestampValue
+      )
+        return fail("Yakunlanmadi, qayta urinib ko'ring", 503);
+      submitted = current.fields;
+      testDoc = await read(`tests/${testId}`);
+      if (testDoc?.fields.status.stringValue !== "published")
+        return fail("Test topilmadi", 404);
+    }
   }
 
-  const results = test.results.stringValue;
-  const visible =
-    test.resultsPublished?.booleanValue === true ||
-    results === "instant" ||
-    (results === "afterClose" &&
-      Date.now() >= Date.parse(test.closesAt.timestampValue!));
-
+  if (
+    submitted.status.stringValue !== "submitted" ||
+    !submitted.score?.integerValue
+  )
+    return fail("Natija tayyor emas", 503);
+  const waitingFor = await resultWait(env, testId, testDoc, submitted);
   return Response.json({
     finished: true,
+    testId,
     title: test.title.stringValue,
-    total,
-    score: visible ? score : null,
+    total: Number(
+      submitted.total?.integerValue ?? list(attempt.fields.order).length,
+    ),
+    score: waitingFor ? null : Number(submitted.score.integerValue),
+    waitingFor,
   });
 }

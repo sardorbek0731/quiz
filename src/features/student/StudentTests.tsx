@@ -88,12 +88,13 @@ export function StudentTests({
         )
           return;
       }
-      const response = await api(
-        test.state === "open" ? path : path + "&resume=1",
-        {
-          method: "POST",
-        },
-      );
+      const query =
+        test.state === "done"
+          ? "&result=1"
+          : test.state === "resume"
+            ? "&resume=1"
+            : "";
+      const response = await api(path + query, { method: "POST" });
       const data = await response.json();
       if (response.ok) return onStart(data);
       setError(data.error);

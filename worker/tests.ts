@@ -52,6 +52,7 @@ function summary(f: Doc["fields"]) {
     opensAt: f.opensAt?.timestampValue ?? "",
     closesAt: f.closesAt?.timestampValue ?? "",
     timingMode: timingMode(f),
+    results: f.results?.stringValue ?? "afterClose",
   };
 }
 
@@ -62,7 +63,6 @@ function readDraft(f: Doc["fields"]): Draft {
       f.shuffleQuestions?.booleanValue ?? f.shuffle?.booleanValue ?? true,
     shuffleOptions:
       f.shuffleOptions?.booleanValue ?? f.shuffle?.booleanValue ?? true,
-    results: f.results.stringValue!,
     questionIds:
       f.questionIds?.arrayValue?.values?.map((v) => v.stringValue!) ?? [],
     questionVersions: Object.fromEntries(
@@ -149,7 +149,11 @@ export async function createTest(
             timingMode: text(draft.timingMode),
             shuffleQuestions: { booleanValue: draft.shuffleQuestions },
             shuffleOptions: { booleanValue: draft.shuffleOptions },
-            results: text(draft.results),
+            results: text(
+              body.results == null && previous
+                ? previous.results
+                : draft.results,
+            ),
             status: text("draft"),
             questionIds: { arrayValue: { values: questionIds.map(text) } },
             questionVersions: { mapValue: { fields: versions } },

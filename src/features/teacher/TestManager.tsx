@@ -19,6 +19,7 @@ interface Test {
   opensAt: string;
   closesAt: string;
   timingMode: "fixed" | "full";
+  results: string;
   status: string;
   revision: string;
 }
@@ -51,6 +52,13 @@ function toLocal(iso?: string) {
     .toISOString()
     .slice(0, 16);
 }
+
+const resultLabels: Record<string, string> = {
+  instant: "Darhol",
+  afterClose: "Testga kirish yopilgach",
+  afterAll: "Kirish yopilib, barcha urinishlar baholangach",
+  manual: "Men e'lon qilganda",
+};
 
 const statusLabels: Record<string, string> = {
   draft: "qoralama",
@@ -134,6 +142,7 @@ export function TestManager() {
               ? ", to'liq vaqt"
               : ", qat'iy yakunlash"}{" "}
             ({statusLabels[test.status]}){" "}
+            <div>Natija ko‘rinishi — {resultLabels[test.results]}</div>
             {test.status === "draft" ? (
               <>
                 <button
@@ -379,10 +388,12 @@ function TestForm({
         <br />
         <label>
           Natija ko'rinishi{" "}
-          <select name="results" defaultValue={draft?.results ?? "afterClose"}>
-            <option value="afterClose">Test yopilgandan keyin</option>
-            <option value="instant">Darhol</option>
-            <option value="manual">Men e'lon qilganda</option>
+          <select name="results" defaultValue={draft?.results ?? "afterAll"}>
+            {Object.entries(resultLabels).map(([mode, label]) => (
+              <option key={mode} value={mode}>
+                {label}
+              </option>
+            ))}
           </select>
         </label>
 

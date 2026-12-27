@@ -3,6 +3,7 @@ import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { timingMode } from "./timing";
 import { validTime } from "./draft";
+import { nextResultsRound, releasedBeforeReopening } from "./resultRelease";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -66,6 +67,9 @@ export async function controlTest(
     const previousClose = test.fields.closesAt.timestampValue!;
     if (Date.parse(previousClose) <= Date.now()) {
       fields.closedThrough = { timestampValue: previousClose };
+      if (await releasedBeforeReopening(env, id, test.fields)) {
+        fields.resultsRound = nextResultsRound(test.fields);
+      }
     }
     fields.closesAt = { timestampValue: closesAt.toISOString() };
   } else if (action === "cancel") {

@@ -76,7 +76,25 @@ Server o‘quvchi tasdiqlashidan oldin taxminiy vaqtni hisoblaydi. Shu paytda ur
 - Alohida berilgan qo‘shimcha daqiqalar joriy tugash vaqtidan, muddat o‘tgan va urinish hali topshirilmagan bo‘lsa hozirgi vaqtdan boshlab hisoblanadi. Jadval o‘zgarsa, o‘quvchi uchun keyinroq tugaydigan muddat amal qiladi.
 - Avval boshlangan, vaqt rejimi saqlanmagan urinishlar o‘zining saqlangan muddatini saqlab qoladi. Ularda avval berilgan alohida vaqtni oddiy muddatdan ajratib bo‘lmaydi.
 - Shaxsiy muddatdan keyingi 5 soniyalik tarmoq zaxirasi qat’iy yopilishdan o‘tmaydi. Server yopilishni darhol hisobga oladi. Ekrandagi taymer keyingi sinxronlashda yoki javob yuborilganda yangilanadi.
-- “Test yopilgandan keyin” tanlansa, o‘quvchi ballini urinishni topshirgach va umumiy kirish yopilgach ko‘radi. Boshqa o‘quvchilar hali to‘liq vaqt rejimida ishlayotgan bo‘lishi mumkin.
+- “Testga kirish yopilgach” tanlansa, o‘quvchi ballini urinishni topshirgach va umumiy kirish yopilgach ko‘radi. Boshqa o‘quvchilar hali to‘liq vaqt rejimida ishlayotgan bo‘lishi mumkin.
+
+### 1.5.1. O‘quvchi natijasini qachon ko‘radi?
+
+**Kelishildi (C varianti).** Yangi test uchun “Kirish yopilib, barcha urinishlar baholangach” tanlanadi. Eski test va qoralamalarning tanlovi saqlanadi. Avval rejim yozilmagan bo‘lsa, “Testga kirish yopilgach” amal qiladi.
+
+| Rejim | O‘quvchi o‘z ballini ko‘rish sharti |
+|---|---|
+| Darhol (`instant`) | O‘z urinishi baholandi. |
+| Testga kirish yopilgach (`afterClose`) | O‘z urinishi baholandi va umumiy kirish yopildi. |
+| Kirish yopilib, barcha urinishlar baholangach (`afterAll`) | Umumiy kirish yopildi va shu testdagi barcha boshlangan urinishlar baholandi. |
+| Men e’lon qilganda (`manual`) | O‘z urinishi baholandi va o‘qituvchi natijalarni e’lon qildi. |
+
+Masalan, kirish 11:00 da yopildi. Bir o‘quvchi oldinroq topshirdi, ikkinchi o‘quvchining to‘liq vaqti 11:25 gacha. Ikkinchisi 11:12 da topshirsa, birinchisi `afterClose` rejimida 11:00 dan, `afterAll` rejimida esa ikkinchi urinish baholangan 11:12 dan boshlab ballini ko‘ra oladi.
+
+- `afterAll` alohida qo‘shimcha vaqtni, tarmoq zaxirasini va boshlangan qayta urinishlarni ham hisobga oladi. Testni boshlamaganlar va ishlatilmagan ruxsatlar e’lonni kechiktirmaydi.
+- Shartlar bajarilguncha server o‘quvchiga ballni yubormaydi. O‘quvchi kutish sababini ko‘radi va “Natijani yangilash” tugmasi bilan tekshirishi mumkin.
+- E’lon qilingan urinishlarning bali kirish qayta ochilganda yoki boshqa o‘quvchi qayta ishlashni boshlaganda yashirilmaydi. Yangi topshirilgan urinishlarga joriy e’lon shartlari qo‘llanadi. Qayta ishlashga ruxsat olgan o‘quvchining avvalgi urinishi tarixga o‘tadi. Tarixni o‘quvchiga ko‘rsatish alohida bosqichda ko‘riladi.
+- Hozir tekshiruv urinishni yakunlash yoki natijani so‘rash vaqtida ishlaydi. `afterAll` bir so‘rovda muddati o‘tgan 300 tagacha qolgan urinishni 100 tadan baholaydi. Ko‘proq urinish qolsa, keyingi so‘rov davom ettiradi. Oxirgi baholar va e’lon birga saqlanadi. Tekshiruvda uzilish bo‘lsa, o‘quvchi qayta tekshirishi mumkin.
 
 ## Mahalliy tekshiruv
 

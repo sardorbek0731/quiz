@@ -126,6 +126,15 @@ export async function handleResults(
 
   // Natijalarni e'lon qilish
   if (request.method === "POST") {
+    if (
+      test.status.stringValue !== "published" ||
+      test.results?.stringValue !== "manual"
+    ) {
+      return fail(
+        "Faqat faol testning qo'lda e'lon qilish rejimida ruxsat beriladi.",
+      );
+    }
+    if (test.resultsPublished?.booleanValue) return Response.json({ ok: true });
     const saved = await firestore(env, "commit", {
       writes: [
         {
@@ -134,7 +143,7 @@ export async function handleResults(
             fields: { resultsPublished: { booleanValue: true } },
           },
           updateMask: { fieldPaths: ["resultsPublished"] },
-          currentDocument: { exists: true },
+          currentDocument: { updateTime: testDoc!.updateTime },
         },
       ],
     });
@@ -256,7 +265,8 @@ export async function handleResults(
 
   return Response.json({
     canPublish:
-      test.results.stringValue === "manual" &&
+      test.status.stringValue === "published" &&
+      test.results?.stringValue === "manual" &&
       !test.resultsPublished?.booleanValue,
     students,
   });

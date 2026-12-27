@@ -73,21 +73,41 @@ export function mockFirestore(t) {
         const transaction = crypto.randomUUID();
         transactions.set(transaction, rows);
         rows.unshift({ transaction });
+      } else if (body.transaction) {
+        const reads = transactions.get(body.transaction);
+        assert.ok(reads);
+        reads.push(...rows);
       }
       return Response.json(rows);
     }
     if (url.endsWith(":runQuery")) {
       const query = body.structuredQuery;
-      const filter = query.where.fieldFilter;
+      const filters = query.where.compositeFilter?.filters ?? [query.where];
+      if (query.where.compositeFilter)
+        assert.equal(query.where.compositeFilter.op, "AND");
       const rows = [];
       for (const [path, document] of docs) {
         if (
           path.split("/")[0] === query.from[0].collectionId &&
-          document.fields[filter.field.fieldPath]?.stringValue ===
-            filter.value.stringValue
+          filters.every(
+            ({ fieldFilter: f }) =>
+              f.op === "EQUAL" &&
+              document.fields[f.field.fieldPath]?.stringValue ===
+                f.value.stringValue,
+          )
         ) {
           rows.push({ document });
+          if (rows.length === query.limit) break;
         }
+      }
+      if (body.newTransaction) {
+        assert.deepEqual(body.newTransaction, { readWrite: {} });
+        const transaction = crypto.randomUUID();
+        transactions.set(
+          transaction,
+          rows.map(({ document }) => ({ found: document })),
+        );
+        rows.unshift({ transaction });
       }
       return Response.json(rows);
     }
