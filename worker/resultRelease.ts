@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
 import type { Env } from "./auth";
 import { firestore } from "./groups";
-import { answersClosed } from "./timing";
+import { answersClosed, attemptDeadline } from "./timing";
 
 type Value = {
   stringValue?: string;
@@ -12,7 +12,8 @@ type Value = {
   mapValue?: { fields?: Record<string, Value> };
 };
 type Fields = Record<string, Value>;
-type Doc = { name: string; updateTime: string; fields: Fields };
+export type GradingDoc = { name: string; updateTime: string; fields: Fields };
+type Doc = GradingDoc;
 type Waiting = "close" | "attempts" | "manual" | "retry" | undefined;
 const list = (v?: Value) => v?.arrayValue?.values ?? [];
 // Eski qo'lda e'lon qilingan testning mavjud ballari 0-bosqichga tegishli.
@@ -93,13 +94,33 @@ async function gradingData(
   };
 }
 
-function gradeAttempt(attempt: Doc, keys: Fields, test: Fields) {
+export function gradeAttempt(
+  attempt: Doc,
+  keys: Fields,
+  test: Fields,
+  manualAt?: number,
+) {
+  const now = Date.now();
+  if (
+    test.status.stringValue !== "published" ||
+    attempt.fields.status.stringValue !== "active"
+  )
+    return;
+  const deadline = attemptDeadline(test, attempt.fields);
+  if (
+    !Number.isFinite(deadline) ||
+    (manualAt === undefined
+      ? !answersClosed(test, attempt.fields, now)
+      : manualAt >= deadline)
+  )
+    return;
   const questions = list(attempt.fields.order);
   const answers = attempt.fields.answers?.mapValue?.fields ?? {};
   if (!questions.length) return;
   let score = 0;
   for (const item of questions) {
-    const id = item.mapValue!.fields!.id.stringValue!;
+    const id = item.mapValue?.fields?.id?.stringValue;
+    if (!id) return;
     const correct = list(keys[id]).map((v) => v.stringValue);
     if (!correct.length || correct.some((c) => !c)) return;
     const given = list(answers[id]).map((v) => v.stringValue);
@@ -113,12 +134,19 @@ function gradeAttempt(attempt: Doc, keys: Fields, test: Fields) {
     status: { stringValue: "submitted" },
     score: { integerValue: String(score) },
     total: { integerValue: String(questions.length) },
-    submittedAt: { timestampValue: new Date(Date.now()).toISOString() },
+    deadline: { timestampValue: new Date(deadline).toISOString() },
+    submittedAt: {
+      timestampValue: new Date(manualAt ?? deadline).toISOString(),
+    },
+    gradedAt: { timestampValue: new Date(now).toISOString() },
+    finishReason: {
+      stringValue: manualAt === undefined ? "expired" : "manual",
+    },
     resultsRound: { integerValue: String(round(test)) },
   };
   return {
     update: { name: attempt.name, fields },
-    updateMask: { fieldPaths: Object.keys(fields) },
+    updateMask: { fieldPaths: [...Object.keys(fields), "nextGradeAt"] },
     currentDocument: { updateTime: attempt.updateTime },
   };
 }
@@ -127,13 +155,14 @@ export async function saveGrade(
   env: Env & ServiceEnv,
   test: Doc,
   attempt: Doc,
+  manualAt?: number,
 ) {
   const { transaction, unchanged, keys } = await gradingData(env, test);
   if (!transaction) return;
   let committed = false;
   try {
     if (!unchanged || !keys) return;
-    const write = gradeAttempt(attempt, keys, test.fields);
+    const write = gradeAttempt(attempt, keys, test.fields, manualAt);
     if (!write) return;
     const saved = await firestore(env, "commit", {
       transaction,
@@ -213,20 +242,23 @@ async function releaseNextBatch(
   let committed = false;
   try {
     const now = Date.now();
-    if (pending.some((doc) => !answersClosed(test.fields, doc.fields, now)))
-      return "waiting";
+    const expired = pending.filter((doc) =>
+      answersClosed(test.fields, doc.fields, now),
+    );
+    const waiting = expired.length !== pending.length;
+    if (waiting && !expired.length) return "waiting";
     const writes: unknown[] = [];
-    if (pending.length) {
+    if (expired.length) {
       const { unchanged, keys } = await gradingData(env, test, transaction);
       if (!unchanged) return "conflict";
       if (!keys) return "retry";
-      for (const doc of pending.slice(0, batchSize)) {
+      for (const doc of expired.slice(0, batchSize)) {
         const write = gradeAttempt(doc, keys, test.fields);
         if (!write) return "retry";
         writes.push(write);
       }
     }
-    const complete = pending.length <= batchSize;
+    const complete = !waiting && pending.length <= batchSize;
     if (complete) {
       writes.push({
         update: {
@@ -240,6 +272,7 @@ async function releaseNextBatch(
     const saved = await firestore(env, "commit", { transaction, writes });
     committed = saved.ok;
     if (!committed) return "conflict";
+    if (waiting) return "waiting";
     return complete ? "released" : "more";
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });

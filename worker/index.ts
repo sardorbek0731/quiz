@@ -16,6 +16,7 @@ import { handleKey } from "./answerKey";
 import { addTime } from "./extraTime";
 import { controlTest } from "./testControl";
 import { studentAnswers } from "./studentAnswers";
+import { runGrading } from "./grading";
 
 type Limits = {
   JOIN_LIMIT: {
@@ -210,6 +211,12 @@ async function route(
 }
 
 export default {
+  async scheduled(
+    _controller: { cron: string; scheduledTime: number },
+    env: Env & ServiceEnv,
+  ) {
+    await runGrading(env);
+  },
   async fetch(
     request: Request,
     env: Env & ServiceEnv & Limits,

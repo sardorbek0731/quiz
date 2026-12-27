@@ -88,19 +88,26 @@ export function mockFirestore(t) {
     }
     if (url.endsWith(":runQuery")) {
       const query = body.structuredQuery;
-      const filters = query.where.compositeFilter?.filters ?? [query.where];
-      if (query.where.compositeFilter)
+      const filters =
+        query.where?.compositeFilter?.filters ??
+        (query.where ? [query.where] : []);
+      if (query.where?.compositeFilter)
         assert.equal(query.where.compositeFilter.op, "AND");
       const rows = [];
+      const matches = (doc, filter) => {
+        const value = doc.fields[filter.field.fieldPath];
+        if (filter.op === "LESS_THAN_OR_EQUAL")
+          return (
+            Date.parse(value?.timestampValue) <=
+            Date.parse(filter.value.timestampValue)
+          );
+        assert.equal(filter.op, "EQUAL");
+        return value?.stringValue === filter.value.stringValue;
+      };
       for (const [path, document] of docs) {
         if (
           path.split("/")[0] === query.from[0].collectionId &&
-          filters.every(
-            ({ fieldFilter: f }) =>
-              f.op === "EQUAL" &&
-              document.fields[f.field.fieldPath]?.stringValue ===
-                f.value.stringValue,
-          )
+          filters.every(({ fieldFilter }) => matches(document, fieldFilter))
         ) {
           const selection = query.select?.fields;
           const fields = selection
@@ -113,9 +120,38 @@ export function mockFirestore(t) {
               )
             : document.fields;
           rows.push({ document: { ...document, fields } });
-          if (rows.length === query.limit) break;
         }
       }
+      if (query.orderBy) {
+        const [
+          {
+            field: { fieldPath },
+            direction,
+          },
+        ] = query.orderBy;
+        assert.equal(direction, "ASCENDING");
+        const key = (doc) =>
+          fieldPath === "__name__"
+            ? doc.name
+            : get(pathOf(doc.name)).fields[fieldPath].timestampValue;
+        rows.sort((a, b) =>
+          key(a.document) < key(b.document)
+            ? -1
+            : key(a.document) > key(b.document)
+              ? 1
+              : 0,
+        );
+        if (query.startAt) {
+          assert.equal(fieldPath, "__name__");
+          assert.equal(query.startAt.before, false);
+          while (
+            rows.length &&
+            rows[0].document.name <= query.startAt.values[0].referenceValue
+          )
+            rows.shift();
+        }
+      }
+      if (query.limit) rows.splice(query.limit);
       if (body.newTransaction) {
         assert.deepEqual(body.newTransaction, { readWrite: {} });
         const transaction = crypto.randomUUID();
@@ -169,11 +205,16 @@ export function mockFirestore(t) {
         const answers = { ...old.answers.mapValue.fields, ...changes };
         put(path, { ...old, answers: { mapValue: { fields: answers } } });
       } else if (w.updateMask) {
-        assert.deepEqual(
-          Object.keys(fields).sort(),
-          w.updateMask.fieldPaths.sort(),
-        );
-        put(path, { ...get(path).fields, ...fields });
+        const merged = { ...get(path).fields, ...fields };
+        for (const key of w.updateMask.fieldPaths) {
+          if (!(key in fields)) {
+            assert.equal(key, "nextGradeAt");
+            delete merged[key];
+          }
+        }
+        for (const key of Object.keys(fields))
+          assert.ok(w.updateMask.fieldPaths.includes(key));
+        put(path, merged);
       } else {
         put(path, fields);
       }

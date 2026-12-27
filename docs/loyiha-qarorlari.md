@@ -94,7 +94,7 @@ Masalan, kirish 11:00 da yopildi. Bir o‘quvchi oldinroq topshirdi, ikkinchi o�
 - `afterAll` alohida qo‘shimcha vaqtni, tarmoq zaxirasini va boshlangan qayta urinishlarni ham hisobga oladi. Testni boshlamaganlar va ishlatilmagan ruxsatlar e’lonni kechiktirmaydi.
 - Shartlar bajarilguncha server o‘quvchiga ballni yubormaydi. O‘quvchi kutish sababini ko‘radi va “Natijani yangilash” tugmasi bilan tekshirishi mumkin.
 - E’lon qilingan urinishlarning bali kirish qayta ochilganda yoki boshqa o‘quvchi qayta ishlashni boshlaganda yashirilmaydi. Yangi topshirilgan urinishlarga joriy e’lon shartlari qo‘llanadi. Qayta ishlashga ruxsat olgan o‘quvchining avvalgi urinishi tarixga o‘tadi. Tarixni o‘quvchiga ko‘rsatish alohida bosqichda ko‘riladi.
-- Hozir tekshiruv urinishni yakunlash yoki natijani so‘rash vaqtida ishlaydi. `afterAll` bir so‘rovda muddati o‘tgan 300 tagacha qolgan urinishni 100 tadan baholaydi. Ko‘proq urinish qolsa, keyingi so‘rov davom ettiradi. Oxirgi baholar va e’lon birga saqlanadi. Tekshiruvda uzilish bo‘lsa, o‘quvchi qayta tekshirishi mumkin.
+- Urinishni yakunlash va natijani so‘rash paytidagi tekshiruv fon vazifasini to‘ldiradi. `afterAll` bir so‘rovda muddati o‘tgan 300 tagacha qolgan urinishni 100 tadan baholaydi. Ko‘proq urinish qolsa, keyingi so‘rov davom ettiradi. Oxirgi baholar va e’lon birga saqlanadi. Tekshiruvda uzilish bo‘lsa, o‘quvchi qayta tekshirishi mumkin.
 
 ### 1.5.2. Natijalarni qo‘lda e’lon qilish
 
@@ -113,6 +113,20 @@ Masalan, 27 ta natija e’lon qilingach, bir o‘quvchi qayta topshirdi. Qolgan 
 - Tasdiq testning va uning joriy urinishlarining ko‘rib chiqilgan versiyalariga bog‘lanadi. Son o‘zgarmagan taqdirda ham baho, urinish yoki jadval o‘zgarsa, o‘qituvchi ro‘yxatni yangilab, qayta tekshiradi.
 - Qo‘lda e’lon qilinadigan testda yangi urinish yaratish bilan birga `manualStarts/{testId}` yangilanadi. E’lon tranzaksiyasi shu hujjatni va urinishlarni o‘qib, test versiyasini tekshiradi. Muvaffaqiyatli tasdiqda `resultsRound` bittaga oshadi. Avvalgi tasdiqni qayta yuborish yangi natijalarni ochmaydi.
 - Eski `resultsPublished: true` belgisi bilan e’lon qilingan natijalar ochiq qoladi. Keyingi baholar alohida tasdiq kutadi. Mavjud hujjatlarni oldindan o‘zgartirish talab qilinmaydi.
+
+### 1.5.3. Muddati tugagan urinishlarni avtomatik baholash
+
+**Kelishildi (C varianti).** O‘quvchi sahifani yopib ketsa ham server saqlangan javoblarni baholaydi. Cloudflare Worker uchun `wrangler.jsonc` da har daqiqalik jadval belgilangan. O‘quvchi natijani so‘raganda yoki o‘qituvchi natijalarni ochganda ham shu baholash qoidalari ishlaydi. O‘qituvchi bir so‘rovda 300 tagacha muddati tugagan urinishni baholatib, yangilangan ballarni ko‘radi.
+
+- Shaxsiy muddatdan keyin oxirgi javoblar yetib kelishi uchun 5 soniya zaxira bor. Qat’iy yopilish bu zaxirani ham to‘xtatadi. Yopilishdan keyinga alohida qo‘shimcha vaqt berilgan bo‘lsa, yangi shaxsiy muddat amal qiladi. Taymer nolga yetganda yangi javob tanlab bo‘lmaydi.
+- `startedAt` boshlanishni, `deadline` amaldagi oxirgi muddatni, `submittedAt` topshirish vaqtini, `gradedAt` baholangan vaqtni saqlaydi. O‘quvchi erta topshirsa `finishReason` qiymati `manual`, vaqt tugasa `expired` bo‘ladi. Masalan, muddat 10:40 da tugab, server 10:42 da baholasa, topshirish vaqti 10:40 bo‘lib qoladi.
+- Bekor qilingan test baholanmaydi. Baholangan urinishga vaqt qo‘shib bo‘lmaydi. Zarur bo‘lsa, o‘qituvchi qayta ishlashga ruxsat beradi. Baholash e’lon tartibini o‘zgartirmaydi. `manual` rejimida o‘qituvchi tasdig‘i, `afterAll` rejimida kirish yopilishi va barcha boshlangan urinishlar baholanishi kutiladi.
+
+**Navbat va tiklanish**
+
+- Yangi urinish yoki qo‘shimcha vaqt bilan birga `nextGradeAt` yoziladi. Fon vazifasi muddati yetgan urinishlarni 100 tadan, bir chaqiruvda 300 tagacha oladi. Test, javoblar va kalit tranzaksiyada qayta tekshiriladi. Ballni saqlash bilan birga navbat belgisi o‘chiriladi. Bir nechta so‘rov bir vaqtda kelsa ham bitta urinish faqat bir marta yakunlanadi.
+- Kalit yetishmasa, urinish bir daqiqadan so‘ng qayta tekshiriladi. Saqlash uzilsa, ish navbatda qoladi. Katta navbat yoki uzilishda baho kechroq chiqishi mumkin.
+- Qat’iy yopilish oldinga surilsa, `gradingScans` orqali tegishli testning faol urinishlari qayta ko‘riladi. Har chaqiruvda ko‘pi bilan uchta shunday vazifaning har biridan 100 tagacha urinish tekshiriladi. Eski faol urinishlar ham 100 tadan bir marta ko‘rib chiqiladi. Davom etish nuqtasi va tugash belgisi `gradingState/legacy` da saqlanadi.
 
 ## Mahalliy tekshiruv
 

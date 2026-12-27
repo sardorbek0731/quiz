@@ -30,10 +30,10 @@ export function initialDeadline(test: Fields, mode: TimingMode, start: number) {
 // Uni va to'liq vaqtli urinishni saqlangan muddat bo'yicha davom ettiramiz.
 export function attemptDeadline(test: Fields, attempt: Fields) {
   if (attempt.timingMode?.stringValue !== "fixed") {
-    return Date.parse(attempt.deadline.timestampValue!);
+    return Date.parse(attempt.deadline?.timestampValue ?? "");
   }
 
-  const start = Date.parse(attempt.startedAt.timestampValue!);
+  const start = Date.parse(attempt.startedAt?.timestampValue ?? "");
   const regular = initialDeadline(test, "fixed", start);
   const extra = attempt.extraUntil?.timestampValue;
   return extra ? Math.max(regular, Date.parse(extra)) : regular;
@@ -41,10 +41,23 @@ export function attemptDeadline(test: Fields, attempt: Fields) {
 
 // Internet kechikishi uchun shaxsiy muddatdan keyin 5 soniya zaxira bor.
 // Guruhning qat'iy yopilish chegarasi bu zaxirani ham to'xtatadi.
-export function answersClosed(test: Fields, attempt: Fields, now: number) {
-  if (now > attemptDeadline(test, attempt) + 5000) return true;
-  if (attempt.timingMode?.stringValue !== "fixed") return false;
-  const close = cutoff(test, Date.parse(attempt.startedAt.timestampValue!));
+export function gradingTime(test: Fields, attempt: Fields) {
+  const afterGrace = attemptDeadline(test, attempt) + 5001;
+  if (attempt.timingMode?.stringValue !== "fixed") return afterGrace;
+  const close = cutoff(
+    test,
+    Date.parse(attempt.startedAt?.timestampValue ?? ""),
+  );
   const extra = attempt.extraUntil?.timestampValue;
-  return now >= close && (!extra || Date.parse(extra) <= close);
+  return extra && Date.parse(extra) > close
+    ? afterGrace
+    : Math.min(afterGrace, close);
+}
+
+export function answersClosed(test: Fields, attempt: Fields, now: number) {
+  return now >= gradingTime(test, attempt);
+}
+
+export function nextGradeAt(test: Fields, attempt: Fields) {
+  return { timestampValue: new Date(gradingTime(test, attempt)).toISOString() };
 }

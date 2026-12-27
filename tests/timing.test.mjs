@@ -49,7 +49,7 @@ test("the teacher and student see the same deadline after changing the schedule"
   }
   f.at("10:50");
   assert.equal((await f.answer(fixed)).status, 410);
-  assert.equal((await f.results(fixed))[0].state, "checked");
+  assert.equal((await f.results(fixed))[0].state, "submitted");
   assert.equal((await f.results(fixed))[0].score, 1);
   assert.equal((await f.results(full))[0].state, "active");
   assert.equal((await ok(await f.start(full))).remaining, 21 * minute);
@@ -152,7 +152,7 @@ test("extension restores only the unused duration and reopening does not revive 
   assert.equal((await ok(await f.start(expired))).finished, true);
   assert.equal((await ok(await f.start(expired, "b"))).remaining, 29 * minute);
   assert.equal((await f.answer(id)).ok, true);
-  f.at("11:25");
+  f.at("11:25", 5001);
   assert.equal((await ok(await f.start(id))).finished, true);
 });
 

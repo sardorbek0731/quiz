@@ -197,7 +197,9 @@ export function TakeTest({
         Qolgan vaqt: {Math.floor(seconds / 60)}:
         {String(seconds % 60).padStart(2, "0")}
       </p>
-      {left === 0 && <p>Vaqt tugadi</p>}
+      {left === 0 && (
+        <p role="status">Vaqt tugadi. Oxirgi javoblar tekshirilmoqda.</p>
+      )}
 
       {attempt.questions.map((question, index) => (
         <fieldset key={question.id} disabled={left === 0}>
@@ -237,7 +239,7 @@ export function TakeTest({
             : "Saqlandi ✅"}
       </p>
       <button
-        disabled={saving > 0 || (failed.length > 0 && left > 0)}
+        disabled={left === 0 || saving > 0 || failed.length > 0}
         onClick={() => confirm("Test yakunlansinmi?") && finish()}
       >
         Testni yakunlash

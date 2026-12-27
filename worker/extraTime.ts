@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-import { attemptDeadline } from "./timing";
+import { attemptDeadline, nextGradeAt } from "./timing";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -68,14 +68,18 @@ export async function addTime(
     Math.max(current, Date.now()) + minutes * 60_000,
   ).toISOString();
 
+  const changes = { [field]: { timestampValue: deadline } };
   const saved = await firestore(env, "commit", {
     writes: [
       {
         update: {
           name: attempt.name,
-          fields: { [field]: { timestampValue: deadline } },
+          fields: {
+            ...changes,
+            nextGradeAt: nextGradeAt(test, { ...attempt.fields, ...changes }),
+          },
         },
-        updateMask: { fieldPaths: [field] },
+        updateMask: { fieldPaths: [field, "nextGradeAt"] },
         currentDocument: { updateTime: attempt.updateTime },
       },
       {

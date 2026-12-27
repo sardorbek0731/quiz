@@ -6,6 +6,7 @@ import {
   answersClosed,
   attemptDeadline,
   initialDeadline,
+  nextGradeAt,
   timingMode,
 } from "./timing";
 
@@ -114,6 +115,11 @@ export async function startAttempt(
       };
     });
 
+    const timing = {
+      startedAt: { timestampValue: new Date(now).toISOString() },
+      timingMode: text(mode),
+      deadline: { timestampValue: new Date(deadline).toISOString() },
+    };
     await firestore(env, "commit", {
       writes: [
         {
@@ -123,9 +129,8 @@ export async function startAttempt(
               testId: text(testId),
               studentId: text(uid),
               teacherId: test.teacherId,
-              startedAt: { timestampValue: new Date(now).toISOString() },
-              timingMode: text(mode),
-              deadline: { timestampValue: new Date(deadline).toISOString() },
+              ...timing,
+              nextGradeAt: nextGradeAt(test, timing),
               status: text("active"),
               order: { arrayValue: { values: order } },
               answers: { mapValue: { fields: {} } },
@@ -321,18 +326,35 @@ export async function finishAttempt(
   let submitted = attempt.fields;
 
   if (attempt.fields.status.stringValue === "active") {
-    if (reason === "result" && !answersClosed(test, attempt.fields, Date.now()))
-      return fail("Urinish hali yakunlanmagan. Ro'yxatni yangilang.");
+    const now = Date.now();
     const device = attempt.fields.deviceId?.stringValue;
-    const expired = Date.now() >= attemptDeadline(test, attempt.fields);
-    if (reason === "expired" && !expired) {
-      return fail("Urinish muddati yangilandi. Davom eting.");
-    }
-    if (!expired && device && device !== request.headers.get("X-Device")) {
-      return fail("Test boshqa qurilmada ochilgan", 409);
+    const expired = answersClosed(test, attempt.fields, now);
+    if (!expired) {
+      if (reason === "result")
+        return fail("Urinish hali yakunlanmagan. Ro'yxatni yangilang.");
+      if (device && device !== request.headers.get("X-Device"))
+        return fail("Test boshqa qurilmada ochilgan", 409);
+      if (now >= attemptDeadline(test, attempt.fields)) {
+        if (
+          reason === "expired" &&
+          new URL(request.url).searchParams.has("sync")
+        )
+          return Response.json({ remaining: 0 });
+        return fail(
+          "Oxirgi javoblar saqlanmoqda. Birozdan so'ng qayta tekshiring.",
+          425,
+        );
+      }
+      if (reason === "expired")
+        return fail("Urinish muddati yangilandi. Davom eting.");
     }
 
-    const saved = await saveGrade(env, testDoc, attempt);
+    const saved = await saveGrade(
+      env,
+      testDoc,
+      attempt,
+      expired ? undefined : now,
+    );
     if (saved) submitted = saved;
     else {
       // Boshqa so'rov aynan shu urinishni baholab ulgurgan bo'lishi mumkin.

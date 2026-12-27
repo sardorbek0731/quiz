@@ -222,7 +222,7 @@ test("manual release needs all grades even when a class exceeds the current grad
     "groups/" +
     f.db.get("tests/" + id).fields.groupId.stringValue +
     "/members/";
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 300; i++) {
     const uid = "extra" + i;
     f.db.put(group + uid, {
       name: { stringValue: uid },
@@ -234,10 +234,10 @@ test("manual release needs all grades even when a class exceeds the current grad
   f.at("11:31");
   const review = await blocked(f, id);
   assert.equal(review.ungraded, 1);
-  assert.equal(review.pending, 5);
+  assert.equal(review.pending, 301);
   assert.equal(await score(f, id), null);
   const fresh = await f.review(id);
-  assert.equal(fresh.manual.pending, 6);
+  assert.equal(fresh.manual.pending, 302);
   await ok(await f.release(id, fresh.manual.revision));
 });
 

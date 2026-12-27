@@ -22,13 +22,7 @@ interface Results {
   students: {
     uid: string;
     name: string;
-    state:
-      | "notStarted"
-      | "active"
-      | "expired"
-      | "checked"
-      | "submitted"
-      | "ungraded";
+    state: "notStarted" | "active" | "expired" | "submitted" | "ungraded";
     released?: boolean;
     score: number | null;
     total: number | null;
@@ -43,7 +37,6 @@ const labels = {
   notStarted: "Boshlamagan",
   active: "Ishlayapti",
   expired: "Vaqti tugagan, tekshirilmagan",
-  checked: "Tekshirildi, ballni ko'rish uchun yangilang",
   submitted: "Yakunlagan",
   ungraded: "Ballni tekshirish kerak",
 };

@@ -2,6 +2,7 @@
   "name": "quiz",
   "compatibility_date": "2026-12-23",
   "main": "./worker/index.ts",
+  "triggers": { "crons": ["* * * * *"] },
   "ratelimits": [
     {
       "name": "JOIN_LIMIT",

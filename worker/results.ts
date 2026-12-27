@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { handleMembers } from "./members";
-import { finishAttempt } from "./attempts";
+import { gradeExpired } from "./grading";
 import type { Env } from "./auth";
 import { answersClosed } from "./timing";
 import { resultReleased } from "./resultRelease";
@@ -136,23 +136,17 @@ export async function handleResults(
 
   const manual = test.results?.stringValue === "manual";
   let attempts = loaded;
-  const checked = new Set<string>();
   if (test.status.stringValue === "published") {
-    const expired = attempts
-      .filter(
-        ({ fields }) =>
-          fields.status?.stringValue === "active" &&
-          answersClosed(test, fields, Date.now()),
-      )
-      .slice(0, 4);
-    for (const { fields } of expired) {
-      const uid = fields.studentId.stringValue!;
-      const finished = await finishAttempt(request, env, uid, "expired");
-      if (finished.ok) checked.add(uid);
-    }
+    const expired = attempts.filter(
+      ({ fields }) =>
+        fields.status?.stringValue === "active" &&
+        answersClosed(test, fields, Date.now()),
+    );
     // O'qituvchi aynan ko'rib chiqqan ballarini tasdiqlaydi.
-    if (manual && expired.length)
+    if (expired.length) {
+      await gradeExpired(env, testId, expired);
       attempts = await testDocuments(env, testId, "attempts");
+    }
   }
   const current = attempts.map(fieldsOf);
   const students = [];
@@ -197,11 +191,7 @@ export async function handleResults(
       score = Number(attempt.score.integerValue);
       total = Number(attempt.total.integerValue);
     } else if (attempt?.status?.stringValue === "active") {
-      state = checked.has(member.uid)
-        ? "checked"
-        : answersClosed(test, attempt, Date.now())
-          ? "expired"
-          : "active";
+      state = answersClosed(test, attempt, Date.now()) ? "expired" : "active";
     } else if (attempt) {
       state = "ungraded";
     }

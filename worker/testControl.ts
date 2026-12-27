@@ -42,7 +42,7 @@ export async function controlTest(
     closesAt?: unknown;
   } | null;
   const action = body?.action;
-  const fields: Record<string, unknown> = {};
+  const fields: typeof test.fields = {};
 
   if (action === "close") {
     if (Date.parse(test.fields.closesAt.timestampValue!) <= Date.now()) {
@@ -78,6 +78,12 @@ export async function controlTest(
     return fail("So'rov noto'g'ri");
   }
 
+  // Qisqartirilgan jadvalda avval yozilgan shaxsiy muddat kech bo'lishi mumkin.
+  const newClose = fields.closesAt?.timestampValue;
+  const earlier =
+    newClose &&
+    timingMode(test.fields) === "fixed" &&
+    Date.parse(newClose) < Date.parse(test.fields.closesAt.timestampValue!);
   const saved = await firestore(env, "commit", {
     writes: [
       {
@@ -85,6 +91,19 @@ export async function controlTest(
         updateMask: { fieldPaths: Object.keys(fields) },
         currentDocument: { updateTime: test.updateTime },
       },
+      ...(earlier
+        ? [
+            {
+              update: {
+                name: `${root}/gradingScans/${crypto.randomUUID()}`,
+                fields: {
+                  testId: { stringValue: id },
+                  dueAt: { timestampValue: newClose },
+                },
+              },
+            },
+          ]
+        : []),
       {
         update: {
           name: `${root}/auditLog/${crypto.randomUUID()}`,
