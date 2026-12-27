@@ -3,19 +3,15 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { nextResultsRound, resultReleased } from "./resultRelease";
 import { answersClosed } from "./timing";
+import {
+  currentGrade,
+  versionOf,
+  type GradeDoc,
+  type GradeFields,
+} from "./grades";
 
-type Value = {
-  stringValue?: string;
-  integerValue?: string;
-  booleanValue?: boolean;
-  timestampValue?: string;
-};
-export type ResultFields = Record<string, Value>;
-export type ResultDoc = {
-  name: string;
-  updateTime: string;
-  fields: ResultFields;
-};
+export type ResultFields = GradeFields;
+export type ResultDoc = GradeDoc;
 
 // Ro'yxat va e'lon uchun savollar tartibi yoki o'quvchi javoblarini yuklamaymiz.
 const resultFields = {
@@ -27,10 +23,19 @@ const resultFields = {
     "deadline",
     "extraUntil",
     "score",
+    "stagedGrade",
+    "keyVersion",
     "total",
     "resultsRound",
   ],
-  attemptHistory: ["studentId", "startedAt", "score", "total"],
+  attemptHistory: [
+    "studentId",
+    "startedAt",
+    "score",
+    "total",
+    "keyVersion",
+    "stagedGrade",
+  ],
   permissions: ["studentId", "expiresAt"],
   attemptFlags: ["studentId", "startedAt", "leaves"],
 };
@@ -98,8 +103,9 @@ export async function manualReview(test: ResultDoc, attempts: ResultDoc[]) {
     ungraded = 0,
     graded = 0,
     pending = 0;
-  for (const { fields: attempt } of attempts) {
-    if (hasGrade(attempt)) {
+  for (const doc of attempts) {
+    const attempt = currentGrade(fields, doc.fields);
+    if (hasGrade(attempt) && versionOf(attempt) === versionOf(fields)) {
       graded++;
       if (!resultReleased(fields, attempt)) pending++;
     } else if (
@@ -166,7 +172,7 @@ export async function publishManualResults(
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const gate = await firestore(env, "batchGet", {
     newTransaction: { readWrite: {} },
-    documents: [`${root}/manualStarts/${testId}`],
+    documents: [`${root}/attemptChanges/${testId}`],
   });
   const rows = gate.ok
     ? ((await gate.json()) as { transaction?: string }[])

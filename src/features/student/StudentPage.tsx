@@ -108,14 +108,25 @@ export function StudentPage() {
                 : "Natija hali e'lon qilinmagan.")
             : `Natija: ${result.score} / ${result.total}`}
         </p>
-        {result.score === null && (
-          <RefreshResult
-            testId={result.testId}
-            onResult={(updated) =>
-              setResult((current) => (current === result ? updated : current))
-            }
-          />
+        {result.score !== null && result.correction && (
+          <section aria-label="Natijadagi o‘zgarish">
+            <h3>Natijangiz qayta hisoblandi</h3>
+            <p>
+              Avvalgi ball — {result.correction.before}/{result.total}. Yangi
+              ball — {result.correction.after}/{result.total} (
+              {result.correction.after > result.correction.before ? "+" : ""}
+              {result.correction.after - result.correction.before}).
+            </p>
+            <p>O‘qituvchi izohi — {result.correction.reason}</p>
+            <p>Javoblar kalitining {result.correction.version}-versiyasi</p>
+          </section>
         )}
+        <RefreshResult
+          testId={result.testId}
+          onResult={(updated) =>
+            setResult((current) => (current === result ? updated : current))
+          }
+        />
         <button
           onClick={() => {
             setResult(null);

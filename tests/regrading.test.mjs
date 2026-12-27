@@ -1,0 +1,524 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { env } from "./firestore.mjs";
+import { ok, setup, req } from "./quiz.mjs";
+const { handleKey } = await import("../worker/answerKey.ts");
+const { studentAnswers } = await import("../worker/studentAnswers.ts");
+const { saveAnswer } = await import("../worker/attempts.ts");
+const { default: worker } = await import("../worker/index.ts");
+const tick = () =>
+  worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, env);
+const reason = "Savol kalitini tekshirib, xatoni tuzatdik.";
+test("the first afterAll result view during a regrade sees the current version and does not invalidate it", async (t) => {
+  const f = await prepare(t, "afterAll");
+  const job = await f.preview();
+  await ok(await f.confirm(job));
+  await ok(await f.advance(job));
+  assert.equal((await f.view()).score, 1);
+  assert.equal((await ok(await f.advance(job))).phase, "done");
+  const grade = await f.view();
+  assert.equal(grade.score, 0);
+  assert.equal(grade.correction.before, 1);
+});
+
+test("a cancelled preview never runs, even on a cron tick", async (t) => {
+  const f = await prepare(t);
+  const job = await f.preview();
+  await ok(await f.post({ action: "cancel", jobId: job.id }));
+  f.at("12:01");
+  await tick();
+  assert.equal((await f.read()).job, undefined);
+  assert.equal((await f.confirm(job)).status, 409);
+  assert.equal((await f.view()).score, 1);
+  assert.equal((await f.read()).history.length, 0);
+});
+
+test("cron never confirms an unapproved preview and cannot cancel a running correction", async (t) => {
+  const f = await prepare(t);
+  const job = await f.preview();
+  f.at("12:01");
+  await tick();
+  assert.equal((await f.read()).job.phase, "ready");
+  await ok(await f.confirm(job));
+  assert.equal((await f.post({ action: "cancel", jobId: job.id })).status, 409);
+  assert.equal((await f.post(f.draft)).status, 409);
+  assert.equal((await f.view()).score, 1);
+});
+const sheet = (id, uid = "a") => "attempts/" + id + "_" + uid;
+
+test("multiple answers compare by option IDs, ignoring order but not missing choices", async (t) => {
+  const f = await prepare(t, "instant", false);
+  const content = f.db.get("testContent/" + f.id).fields;
+  content.questions.arrayValue.values[0].mapValue.fields.type.stringValue =
+    "multiple";
+  await ok(await f.start(f.id));
+  await ok(
+    await saveAnswer(
+      req(f.id, { questionId: f.questionId, optionIds: ["a", "b"] }, "PUT"),
+      env,
+      "a",
+    ),
+  );
+  assert.equal((await ok(await f.finish(f.id))).score, 0);
+  await f.answer("b", "b");
+  f.at("11:01");
+  const job = await f.preview({ correct: ["b", "a"] });
+  assert.equal(job.report.increased, 1);
+  assert.equal(job.report.decreased, 1);
+  await f.run(job);
+  assert.equal((await f.view()).score, 1);
+  assert.equal((await f.view("b")).score, 0);
+  const key = await f.read();
+  assert.equal(
+    (await f.post({ ...f.draft, correct: ["a", "b"], revision: key.revision }))
+      .status,
+    400,
+  );
+});
+
+test("a failure at the final switch preserves the previous key, audit status and all public scores until retry", async (t) => {
+  const f = await prepare(t);
+  const job = await f.preview();
+  await ok(await f.confirm(job));
+  await ok(await f.advance(job));
+  const send = globalThis.fetch;
+  const unavailable = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":commit")) return Response.json({}, { status: 503 });
+    return send(url, init);
+  });
+  await assert.rejects(f.advance(job), /saqlanmadi/);
+  unavailable.mock.restore();
+  const old = await f.read();
+  assert.equal(old.version, 1);
+  assert.equal(old.history[0].status, "running");
+  assert.equal((await f.view()).score, 1);
+  assert.equal(f.db.get("keyVersions/" + f.id + "_2"), undefined);
+  await ok(await f.advance(job));
+  assert.equal((await f.view()).score, 0);
+  assert.equal((await f.read()).history[0].status, "done");
+});
+
+test("same-sized replacement after preview and a late retake after staging invalidate different jobs", async (t) => {
+  const f = await prepare(t);
+  const first = await f.preview();
+  await ok(await f.retake(f.id, "a"));
+  await f.answer("a", "b");
+  assert.equal((await f.confirm(first)).status, 409);
+  const next = await f.preview();
+  await ok(await f.confirm(next));
+  await ok(await f.advance(next));
+  await ok(await f.retake(f.id, "a"));
+  assert.equal((await f.advance(next)).status, 409);
+  const row = (await f.results(f.id))[0];
+  assert.deepEqual(row.previous, ["1/1", "1/1"]);
+  await f.run(await f.preview());
+  assert.deepEqual((await f.results(f.id))[0].previous, ["0/1", "0/1"]);
+});
+
+async function prepare(t, mode = "instant", submit = true) {
+  const f = await setup(t, mode);
+  const id = await f.make("full");
+  const get = (uid = "owner") => handleKey(req(id, undefined, "GET"), env, uid);
+  const read = async () => ok(await get());
+  const post = (body, uid = "owner") => handleKey(req(id, body), env, uid);
+  const old = await read();
+  const questionId = old.questions[0].id;
+  const data = (uid) => f.db.get(sheet(id, uid)).fields;
+  const answer = async (uid = "a", chosen = "b") => {
+    await ok(await f.start(id, uid));
+    if (chosen)
+      await ok(
+        await saveAnswer(
+          req(id, { questionId, optionIds: [chosen] }, "PUT"),
+          env,
+          uid,
+        ),
+      );
+    return ok(await f.finish(id, uid));
+  };
+  const view = async (uid = "a") => ok(await f.start(id, uid, "&result=1"));
+  const draft = {
+    action: "preview",
+    revision: old.revision,
+    questionId,
+    correct: ["a"],
+    reason,
+  };
+  const advance = (job) => post({ action: "advance", jobId: job.id });
+  const complete = async (job) => {
+    for (
+      let i = 0;
+      i < 150 && ["previewing", "running"].includes(job.phase);
+      i++
+    )
+      job = await ok(await advance(job));
+    assert.ok(["ready", "done"].includes(job.phase));
+    return job;
+  };
+  const preview = async (args = {}) =>
+    complete(await ok(await post({ ...draft, ...args })));
+  const confirm = (job) =>
+    post({ action: "confirm", jobId: job.id, revision: job.revision });
+  const run = async (job) => complete(await ok(await confirm(job)));
+  const details = async () =>
+    ok(
+      await studentAnswers(
+        req(id, undefined, "GET", "&studentId=a"),
+        env,
+        "owner",
+      ),
+    );
+  f.at("10:20");
+  if (submit) {
+    await answer();
+    f.at("11:01");
+  }
+  return {
+    ...f,
+    id,
+    get,
+    read,
+    post,
+    old,
+    questionId,
+    data,
+    answer,
+    view,
+    draft,
+    advance,
+    complete,
+    preview,
+    confirm,
+    run,
+    details,
+  };
+}
+
+test("preview shows the exact impact, changes nothing, and a versioned confirmation changes all readers", async (t) => {
+  const f = await prepare(t, "instant", false);
+  await f.answer();
+  await f.answer("b", "a");
+  await f.answer("c", null);
+  f.at("11:00");
+  const job = await f.preview();
+  assert.deepEqual(job.report, {
+    total: 3,
+    increased: 1,
+    decreased: 1,
+    unchanged: 1,
+    released: 3,
+    history: 0,
+  });
+  assert.equal((await f.view()).score, 1);
+  assert.equal((await f.read()).version, 1);
+  assert.equal(f.data().stagedGrade, undefined);
+  assert.deepEqual((await f.details())[0].correct, ["b"]);
+  assert.equal((await f.confirm({ ...job, revision: "bad" })).status, 409);
+  const running = await ok(await f.confirm(job));
+  assert.equal((await f.confirm(job)).status, 409);
+  const partial = await ok(await f.advance(running));
+  assert.equal(partial.phase, "running");
+  assert.equal(f.data().stagedGrade.mapValue.fields.score.integerValue, "0");
+  assert.equal((await f.view()).score, 1);
+  assert.equal((await f.view()).correction, undefined);
+  assert.deepEqual(
+    (await f.results(f.id)).map((a) => a.score),
+    [1, 0, 0],
+  );
+  assert.deepEqual((await f.details())[0].correct, ["b"]);
+  assert.equal((await f.complete(partial)).phase, "done");
+  const key = await f.read();
+  assert.equal(key.version, 2);
+  assert.deepEqual(key.questions[0].correct, ["a"]);
+  assert.deepEqual(
+    (await f.results(f.id)).map((a) => a.score),
+    [0, 1, 0],
+  );
+  assert.deepEqual((await f.details())[0].correct, ["a"]);
+  const student = await f.view();
+  assert.equal(student.score, 0);
+  assert.equal(student.keyVersion, 2);
+  assert.deepEqual(student.correction, {
+    before: 1,
+    after: 0,
+    version: 2,
+    reason,
+  });
+  assert.equal((await f.view("b")).score, 1);
+  assert.equal((await f.view("c")).correction, undefined);
+  assert.equal(key.history.length, 1);
+  assert.equal(key.history[0].status, "done");
+  assert.equal(key.history[0].reason, reason);
+  assert.equal(key.history[0].count, "3");
+  const audit = f.db.get("auditLog/" + job.id).fields;
+  assert.equal(audit.teacherId.stringValue, "owner");
+  assert.deepEqual(audit.before.arrayValue.values, [{ stringValue: "b" }]);
+  assert.deepEqual(audit.after.arrayValue.values, [{ stringValue: "a" }]);
+  const change = f.db.get(
+    "gradeChanges/" + job.id + "_attempts_" + f.id + "_a",
+  ).fields;
+  assert.equal(change.before.integerValue, "1");
+  assert.equal(change.after.integerValue, "0");
+  for (const [v, value] of [
+    [1, "b"],
+    [2, "a"],
+  ])
+    assert.equal(
+      f.db.get("keyVersions/" + f.id + "_" + v).fields.answers.mapValue.fields[
+        f.questionId
+      ].arrayValue.values[0].stringValue,
+      value,
+    );
+  assert.equal((await f.confirm(job)).status, 409);
+  assert.equal((await f.post(f.draft)).status, 409);
+});
+
+test("the teacher must own the test and give a valid change, reason, preview and explicit confirmation", async (t) => {
+  const f = await prepare(t);
+  assert.equal((await f.get("other")).status, 404);
+  assert.equal((await f.post(f.draft, "other")).status, 404);
+  for (const update of [
+    { action: undefined },
+    { reason: "  " },
+    { reason: "x".repeat(501) },
+    { correct: [] },
+    { correct: ["a", "b"] },
+    { correct: ["z"] },
+    { correct: ["b"] },
+    { correct: ["a", "a"] },
+    { questionId: "missing" },
+    { revision: "wrong" },
+  ]) {
+    assert.equal((await f.post({ ...f.draft, ...update })).ok, false);
+  }
+  const preview = await ok(await f.post(f.draft));
+  assert.equal((await f.confirm(preview)).status, 409);
+  const ready = await f.complete(preview);
+  assert.equal(
+    (
+      await f.post(
+        { action: "confirm", jobId: ready.id, revision: ready.revision },
+        "other",
+      )
+    ).status,
+    404,
+  );
+  const second = await f.preview({ reason: "Ikkinchi tekshiruv" });
+  assert.equal((await f.confirm(ready)).status, 409);
+  assert.equal((await f.read()).job.id, second.id);
+  assert.equal((await f.view()).score, 1);
+});
+
+test("entry, active and ungraded sheets, cancelled tests and invalid keys block changes", async (t) => {
+  const f = await prepare(t, "manual", false);
+  await f.answer();
+  assert.equal((await f.post(f.draft)).status, 409);
+  f.at("10:55");
+  await ok(await f.start(f.id, "b"));
+  f.at("11:00");
+  assert.equal((await f.post(f.draft)).status, 409);
+  f.at("12:00");
+  assert.equal((await f.post(f.draft)).status, 409);
+  await tick();
+  const b = f.data("b");
+  const original = b.score;
+  delete b.score;
+  assert.equal((await f.post(f.draft)).status, 409);
+  b.score = original;
+  const ready = await f.preview();
+  await ok(await f.cancel(f.id));
+  assert.equal((await f.confirm(ready)).status, 409);
+  assert.equal((await f.post(f.draft)).status, 409);
+  assert.equal((await f.read()).version, 1);
+});
+
+test("manual release never leaks hidden scores or a correction notice for unpublished results", async (t) => {
+  const f = await prepare(t, "manual");
+  await ok(await f.release(f.id));
+  await ok(await f.retake(f.id, "b"));
+  await f.answer("b", "a");
+  const previous = (await f.review(f.id)).manual.revision;
+  const job = await f.preview();
+  assert.equal(job.report.released, 1);
+  await f.run(job);
+  const hidden = await f.view("b");
+  assert.equal(hidden.score, null);
+  assert.equal(hidden.correction, undefined);
+  assert.equal(hidden.keyVersion, undefined);
+  assert.equal((await f.view()).correction.after, 0);
+  assert.equal((await f.release(f.id, previous)).status, 409);
+  const updated = await f.review(f.id);
+  assert.deepEqual(
+    updated.students.map((s) => s.score),
+    [0, 1, null],
+  );
+  assert.equal(updated.manual.pending, 1);
+  await ok(await f.release(f.id, updated.manual.revision));
+  assert.equal((await f.view("b")).score, 1);
+  assert.equal((await f.view("b")).correction, undefined);
+});
+
+test("retakes, archived grades, future grading and multiple successive versions stay consistent", async (t) => {
+  const f = await prepare(t);
+  await f.run(await f.preview());
+  await ok(await f.retake(f.id, "a"));
+  assert.deepEqual((await f.results(f.id))[0].previous, ["0/1"]);
+  f.at("11:05");
+  const newResult = await f.answer("a", "a");
+  assert.equal(newResult.keyVersion, 2);
+  assert.equal(newResult.score, 1);
+  assert.equal(newResult.correction, undefined);
+  const job = await f.preview({
+    revision: (await f.read()).revision,
+    correct: ["b"],
+  });
+  assert.deepEqual(job.report, {
+    total: 2,
+    increased: 1,
+    decreased: 1,
+    unchanged: 0,
+    released: 1,
+    history: 1,
+  });
+  await f.run(job);
+  const row = (await f.results(f.id))[0];
+  assert.equal(row.score, 0);
+  assert.deepEqual(row.previous, ["1/1"]);
+  assert.equal((await f.view()).keyVersion, 3);
+  assert.equal((await f.view()).correction.before, 1);
+  await f.run(await f.preview({ revision: (await f.read()).revision }));
+  assert.equal((await f.view()).keyVersion, 4);
+  assert.equal((await f.view()).correction.after, 1);
+  assert.deepEqual((await f.results(f.id))[0].previous, ["0/1"]);
+  assert.equal((await f.read()).history.length, 3);
+});
+test("501 attempts, second page storage failure, safe restart via cron with no duplicate grade changes", async (t) => {
+  const f = await prepare(t);
+  for (let i = 0; i < 500; i++)
+    f.db.put(sheet(f.id, "u" + i), {
+      ...f.data(),
+      studentId: { stringValue: "u" + i },
+    });
+  const job = await f.preview();
+  assert.equal(job.report.total, 501);
+  const running = await ok(await f.confirm(job));
+  await ok(await f.advance(running));
+  const send = globalThis.fetch;
+  const failure = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":commit")) return Response.json({}, { status: 503 });
+    return send(url, init);
+  });
+  await assert.rejects(f.advance(running), /saqlanmadi/);
+  failure.mock.restore();
+  assert.equal((await f.view()).score, 1);
+  assert.equal((await f.read()).job.processed, 100);
+  assert.equal((await f.read()).version, 1);
+  for (let i = 0; i < 6; i++) {
+    f.at("11:0" + (i + 2));
+    await tick();
+    if (i < 5) assert.equal((await f.view()).score, 1);
+  }
+  assert.equal((await f.view()).score, 0);
+  assert.equal((await f.read()).job.phase, "done");
+  assert.equal((await f.read()).job.processed, 501);
+  for (let i = 0; i < 500; i++)
+    assert.equal(
+      f.data("u" + i).stagedGrade.mapValue.fields.gradeSet.stringValue,
+      job.id,
+    );
+  assert.equal((await f.advance(running)).status, 409);
+});
+
+for (const change of ["start", "cancel", "reopen", "archive", "release"]) {
+  test(
+    "a concurrent " + change + " at activation leaves all old scores intact",
+    async (t) => {
+      const f = await prepare(t, change === "release" ? "manual" : "instant");
+      await ok(await f.retake(f.id, "b"));
+      const job = await f.preview();
+      const running = await ok(await f.confirm(job));
+      await ok(await f.advance(running));
+      const send = globalThis.fetch;
+      let changed = false;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (
+          !changed &&
+          url.endsWith(":commit") &&
+          JSON.parse(init.body).writes.some((w) =>
+            w.update?.name.endsWith("/testKeys/" + f.id),
+          )
+        ) {
+          changed = true;
+          if (change === "start") await ok(await f.start(f.id, "b"));
+          if (change === "cancel") await ok(await f.cancel(f.id));
+          if (change === "reopen") await ok(await f.edit(f.id, "12:00"));
+          if (change === "archive") await ok(await f.retake(f.id, "a"));
+          if (change === "release") await ok(await f.release(f.id));
+        }
+        return send(url, init);
+      });
+      assert.equal((await f.advance(running)).status, 409);
+      assert.ok(changed);
+      assert.equal((await f.advance(running)).status, 409);
+      const key = await f.read();
+      assert.equal(key.job.phase, "stale");
+      assert.equal(key.version, 1);
+      assert.equal(key.history[0].status, "stale");
+      const row = (await f.results(f.id))[0];
+      if (change === "archive") assert.deepEqual(row.previous, ["1/1"]);
+      else assert.equal(row.score, 1);
+    },
+  );
+}
+
+test("the same number of attempts with updated revisions cannot pass an old preview", async (t) => {
+  const f = await prepare(t);
+  const job = await f.preview();
+  f.db.put(sheet(f.id), {
+    ...f.data(),
+    deviceId: { stringValue: "different" },
+  });
+  const running = await ok(await f.confirm(job));
+  await ok(await f.advance(running));
+  assert.equal((await f.advance(running)).status, 409);
+  assert.equal((await f.view()).score, 1);
+  const next = await f.preview();
+  await f.run(next);
+  assert.equal((await f.view()).score, 0);
+});
+
+test("two workers on the same page can only advance once", async (t) => {
+  const f = await prepare(t);
+  const job = await f.preview();
+  await ok(await f.confirm(job));
+  const responses = await Promise.all([f.advance(job), f.advance(job)]);
+  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
+  assert.equal((await f.view()).score, 1);
+  await ok(await f.advance(job));
+  assert.equal((await f.view()).score, 0);
+  assert.equal((await f.read()).history.length, 1);
+});
+
+test("a legacy test without version markers keeps its original answers as version one", async (t) => {
+  const f = await prepare(t, "afterClose");
+  for (const path of ["tests/" + f.id, "testKeys/" + f.id, sheet(f.id)])
+    delete f.db.get(path).fields.keyVersion;
+  await f.run(await f.preview());
+  assert.equal((await f.view()).score, 0);
+  assert.equal((await f.view()).keyVersion, 2);
+  assert.equal(
+    f.db.get("keyVersions/" + f.id + "_1").fields.keyVersion.integerValue,
+    "1",
+  );
+});
+
+test("empty closed tests can be corrected, new retakes use the active version", async (t) => {
+  const f = await prepare(t, "afterAll", false);
+  f.at("11:01");
+  const job = await f.preview();
+  assert.equal(job.report.total, 0);
+  await f.run(job);
+  await ok(await f.retake(f.id, "a"));
+  assert.equal((await f.answer("a", "a")).score, 1);
+  assert.equal((await f.view()).keyVersion, 2);
+});

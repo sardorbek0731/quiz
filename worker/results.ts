@@ -5,6 +5,7 @@ import { gradeExpired } from "./grading";
 import type { Env } from "./auth";
 import { answersClosed } from "./timing";
 import { resultReleased } from "./resultRelease";
+import { attemptChange, currentGrade, versionOf } from "./grades";
 import {
   hasGrade,
   manualReview,
@@ -85,6 +86,7 @@ export async function handleResults(
     // Eski urinish tarixga ko'chiriladi
     if (attempt) {
       writes.push(
+        attemptChange(root, testId),
         {
           update: {
             name: `${root}/attemptHistory/${crypto.randomUUID()}`,
@@ -123,7 +125,7 @@ export async function handleResults(
     status: string;
   }[];
 
-  const fieldsOf = ({ fields }: Doc) => fields;
+  const fieldsOf = ({ fields }: Doc) => currentGrade(test, fields);
   const readFields = async (
     collection: "attemptHistory" | "permissions" | "attemptFlags",
   ) => (await testDocuments(env, testId, collection)).map(fieldsOf);
@@ -149,6 +151,12 @@ export async function handleResults(
     }
   }
   const current = attempts.map(fieldsOf);
+  if (
+    [...current, ...history].some(
+      (a) => a.score && versionOf(a) !== versionOf(test),
+    )
+  )
+    return fail("Baholar yangilandi. Natijalarni qayta oching.", 409);
   const students = [];
   const approved = members.filter((m) => m.status === "approved");
 

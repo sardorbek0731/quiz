@@ -303,12 +303,21 @@ export async function handleTest(
       {
         update: {
           name: `${root}/testKeys/${id}`,
-          fields: { answers: { mapValue: { fields: answers } } },
+          fields: {
+            answers: { mapValue: { fields: answers } },
+            keyVersion: { integerValue: "1" },
+          },
         },
       },
       {
-        update: { name: test.name, fields: { status: text("published") } },
-        updateMask: { fieldPaths: ["status"] },
+        update: {
+          name: test.name,
+          fields: {
+            status: text("published"),
+            keyVersion: { integerValue: "1" },
+          },
+        },
+        updateMask: { fieldPaths: ["status", "keyVersion"] },
         currentDocument: unchanged,
       },
     ],

@@ -91,8 +91,8 @@ test("305 offline students are graded over two ticks and idle checks skip answer
   });
   await tick();
   assert.deepEqual(
-    reads.map((q) => q.where.fieldFilter.field.fieldPath),
-    ["nextGradeAt", "dueAt"],
+    reads.map((q) => q.where.fieldFilter.field.fieldPath).sort(),
+    ["dueAt", "nextGradeAt", "resumeAt"],
   );
   assert.ok(
     reads.every(

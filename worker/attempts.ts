@@ -2,6 +2,7 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { resultWait, saveGrade } from "./resultRelease";
+import { attemptChange, currentGrade, versionOf } from "./grades";
 import {
   answersClosed,
   attemptDeadline,
@@ -138,17 +139,7 @@ export async function startAttempt(
           },
           currentDocument: { exists: false },
         },
-        // E'lon qilish tekshiruvi davomida yangi urinish qo'shilganini ham aniqlaymiz.
-        ...(test.results?.stringValue === "manual"
-          ? [
-              {
-                update: {
-                  name: `${root}/manualStarts/${testId}`,
-                  fields: { lastAttempt: text(crypto.randomUUID()) },
-                },
-              },
-            ]
-          : []),
+        attemptChange(root, testId),
       ],
     });
     // Ikki marta bosilgan bo'lsa ham bitta urinish qoladi
@@ -306,19 +297,28 @@ export async function finishAttempt(
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-  async function read(path: string) {
-    const response = await firestore(env, "batchGet", {
-      documents: [`${root}/${path}`],
+  async function readResult() {
+    const pair = await firestore(env, "batchGet", {
+      documents: [
+        `${root}/attempts/${testId}_${uid}`,
+        `${root}/tests/${testId}`,
+      ],
     });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const [row] = (await response.json()) as {
+    if (!pair.ok) throw new Error("Natija o'qilmadi");
+    const rows = (await pair.json()) as {
       found?: { name: string; fields: Fields; updateTime: string };
     }[];
-    return row.found;
+    const attempt = rows.find(
+      (r) => r.found?.name === `${root}/attempts/${testId}_${uid}`,
+    )?.found;
+    const testDoc = rows.find(
+      (r) => r.found?.name === `${root}/tests/${testId}`,
+    )?.found;
+    return { attempt, testDoc };
   }
-
-  const attempt = await read(`attempts/${testId}_${uid}`);
-  let testDoc = await read(`tests/${testId}`);
+  const initial = await readResult();
+  const attempt = initial.attempt;
+  let testDoc = initial.testDoc;
   if (!attempt || testDoc?.fields.status.stringValue !== "published")
     return fail("Urinish topilmadi", 404);
   const test = testDoc.fields;
@@ -358,7 +358,8 @@ export async function finishAttempt(
     if (saved) submitted = saved;
     else {
       // Boshqa so'rov aynan shu urinishni baholab ulgurgan bo'lishi mumkin.
-      const current = await read(`attempts/${testId}_${uid}`);
+      const latest = await readResult();
+      const current = latest.attempt;
       if (
         current?.fields.status.stringValue !== "submitted" ||
         current.fields.startedAt?.timestampValue !==
@@ -366,18 +367,21 @@ export async function finishAttempt(
       )
         return fail("Yakunlanmadi, qayta urinib ko'ring", 503);
       submitted = current.fields;
-      testDoc = await read(`tests/${testId}`);
+      testDoc = latest.testDoc;
       if (testDoc?.fields.status.stringValue !== "published")
         return fail("Test topilmadi", 404);
     }
   }
 
+  submitted = currentGrade(testDoc.fields, submitted);
   if (
+    versionOf(submitted) !== versionOf(testDoc.fields) ||
     submitted.status.stringValue !== "submitted" ||
     !submitted.score?.integerValue
   )
     return fail("Natija tayyor emas", 503);
   const waitingFor = await resultWait(env, testId, testDoc, submitted);
+  const correction = submitted.correction?.mapValue?.fields;
   return Response.json({
     finished: true,
     testId,
@@ -386,6 +390,16 @@ export async function finishAttempt(
       submitted.total?.integerValue ?? list(attempt.fields.order).length,
     ),
     score: waitingFor ? null : Number(submitted.score.integerValue),
+    ...(!waitingFor && { keyVersion: versionOf(submitted) }),
+    ...(!waitingFor &&
+      correction && {
+        correction: {
+          before: Number(correction.before.integerValue),
+          after: Number(correction.after.integerValue),
+          reason: correction.reason.stringValue,
+          version: versionOf(correction),
+        },
+      }),
     waitingFor,
   });
 }

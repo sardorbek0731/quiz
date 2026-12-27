@@ -123,6 +123,7 @@ export function TestResults({
   const [answersFor, setAnswersFor] = useState<string | null>(null);
   const url = `/api/teacher/results?testId=${testId}`;
   const reload = () => {
+    setAnswersFor(null);
     setError("");
     setData(null);
     setVersion((v) => v + 1);

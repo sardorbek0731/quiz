@@ -20,6 +20,13 @@ export interface Result {
   title: string;
   total: number;
   score: number | null;
+  keyVersion?: number;
+  correction?: {
+    before: number;
+    after: number;
+    version: number;
+    reason: string;
+  };
   waitingFor?: "close" | "attempts" | "manual" | "retry";
 }
 

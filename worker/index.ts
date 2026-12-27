@@ -17,6 +17,7 @@ import { addTime } from "./extraTime";
 import { controlTest } from "./testControl";
 import { studentAnswers } from "./studentAnswers";
 import { runGrading } from "./grading";
+import { resumeRegrading } from "./regrading";
 
 type Limits = {
   JOIN_LIMIT: {
@@ -215,7 +216,11 @@ export default {
     _controller: { cron: string; scheduledTime: number },
     env: Env & ServiceEnv,
   ) {
-    await runGrading(env);
+    const jobs = await Promise.allSettled([
+      runGrading(env),
+      resumeRegrading(env),
+    ]);
+    for (const job of jobs) if (job.status === "rejected") throw job.reason;
   },
   async fetch(
     request: Request,

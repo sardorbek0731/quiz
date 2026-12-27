@@ -1,21 +1,18 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-
-type Value = {
-  stringValue?: string;
-  arrayValue?: { values?: Value[] };
-  mapValue?: { fields?: Record<string, Value> };
-};
-type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
+import { list, versionOf, type GradeDoc } from "./grades";
+import {
+  advance,
+  blocked,
+  confirm,
+  describeJob,
+  loadState,
+  newPreview,
+} from "./regrading";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
-const list = (value?: Value) => value?.arrayValue?.values ?? [];
-const strings = (value?: Value) => list(value).map((v) => v.stringValue!);
-const array = (items: string[]) => ({
-  arrayValue: { values: items.map((stringValue) => ({ stringValue })) },
-});
 
 export async function handleKey(
   request: Request,
@@ -24,34 +21,71 @@ export async function handleKey(
 ) {
   const testId = new URL(request.url).searchParams.get("testId") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
-
-  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-
-  const found = await firestore(env, "batchGet", {
-    documents: ["tests", "testContent", "testKeys"].map(
-      (c) => `${root}/${c}/${testId}`,
-    ),
-  });
-  if (!found.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await found.json()) as { found?: Doc }[];
-  const docs = new Map(
-    rows.flatMap((r) => (r.found ? [[r.found.name, r.found] as const] : [])),
-  );
-  const test = docs.get(`${root}/tests/${testId}`);
-  const content = docs.get(`${root}/testContent/${testId}`);
-  const key = docs.get(`${root}/testKeys/${testId}`);
-  if (test?.fields.teacherId.stringValue !== teacherId || !content || !key) {
+  const state = await loadState(env, testId);
+  if (!state || state.test.fields.teacherId.stringValue !== teacherId)
     return fail("Test topilmadi", 404);
-  }
-
+  const { test, content, key, job } = state;
+  const answers = key.fields.answers?.mapValue?.fields;
+  if (!answers || versionOf(test.fields) !== versionOf(key.fields))
+    return fail("Javoblar kalitini tekshirib bo‘lmadi.", 409);
   const questions = list(content.fields.questions).map(
-    (v) => v.mapValue!.fields!,
+    (q) => q.mapValue!.fields!,
   );
-  const answers = key.fields.answers.mapValue!.fields!;
-
+  const reason = blocked(test.fields);
   if (request.method === "GET") {
-    return Response.json(
-      questions.map((q) => ({
+    const history = await firestore(env, "runQuery", {
+      structuredQuery: {
+        from: [{ collectionId: "auditLog" }],
+        where: {
+          compositeFilter: {
+            op: "AND",
+            filters: [
+              {
+                fieldFilter: {
+                  field: { fieldPath: "testId" },
+                  op: "EQUAL",
+                  value: { stringValue: testId },
+                },
+              },
+              {
+                fieldFilter: {
+                  field: { fieldPath: "action" },
+                  op: "EQUAL",
+                  value: { stringValue: "changeKey" },
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+    if (!history.ok) throw new Error("Kalit tarixi olinmadi");
+    const rows = (await history.json()) as { document?: GradeDoc }[];
+    const changes = rows
+      .flatMap(({ document }) => {
+        const fields = document?.fields;
+        if (fields?.action?.stringValue !== "changeKey") return [];
+        return [
+          {
+            questionId: fields.questionId.stringValue,
+            before: list(fields.before).map((v) => v.stringValue),
+            after: list(fields.after).map((v) => v.stringValue),
+            reason: fields.reason?.stringValue,
+            at: fields.at.timestampValue!,
+            version: fields.keyVersion ? versionOf(fields) : null,
+            status: fields.status?.stringValue ?? "legacy",
+            count: fields.report?.mapValue?.fields?.total?.integerValue,
+          },
+        ];
+      })
+      .sort((a, b) => b.at.localeCompare(a.at));
+    return Response.json({
+      version: versionOf(key.fields),
+      revision: key.updateTime,
+      blocked: reason,
+      history: changes,
+      job: job && describeJob(job),
+      questions: questions.map((q) => ({
         id: q.id.stringValue,
         text: q.text.stringValue,
         type: q.type.stringValue,
@@ -59,117 +93,84 @@ export async function handleKey(
           id: o.mapValue!.fields!.id.stringValue,
           text: o.mapValue!.fields!.text.stringValue,
         })),
-        correct: strings(answers[q.id.stringValue!]),
+        correct: list(answers[q.id.stringValue!]).map((v) => v.stringValue),
       })),
-    );
+    });
   }
-
-  const body = (await request.json().catch(() => null)) as {
-    questionId?: unknown;
-    correct?: unknown;
-  } | null;
-  const question = questions.find(
-    (q) => q.id.stringValue === String(body?.questionId),
-  );
-  const correct = Array.isArray(body?.correct)
-    ? [...new Set(body.correct.map(String))]
-    : [];
-  const allowed = list(question?.options).map(
-    (o) => o.mapValue!.fields!.id.stringValue,
-  );
+  if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
+  const body = (await request.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  if (body?.action === "cancel") {
+    if (
+      !job ||
+      job.id !== body.jobId ||
+      !state.saved ||
+      !["previewing", "ready"].includes(job.phase)
+    )
+      return fail("Hisobot eskirgan. Kalitni yangilang.", 409);
+    const result = await firestore(env, "commit", {
+      writes: [
+        {
+          delete: state.saved.name,
+          currentDocument: { updateTime: state.saved.updateTime },
+        },
+      ],
+    });
+    return result.ok
+      ? Response.json({ cancelled: true })
+      : fail("Hisobot o‘zgardi. Kalitni yangilang.", 409);
+  }
+  if (body?.action === "advance" || body?.action === "confirm") {
+    if (!job || job.id !== body.jobId || job.teacherId !== teacherId)
+      return fail("Hisobot eskirgan. Kalitni yangilang.", 409);
+    const error =
+      body.action === "advance"
+        ? await advance(env, state, job)
+        : await confirm(env, state, job, body.revision);
+    return error ? fail(error, 409) : Response.json(describeJob(job));
+  }
+  if (body?.action !== "preview")
+    return fail("Avval o‘zgarish ta’sirini tekshiring.");
+  if (reason) return fail(reason, 409);
+  if (job?.phase === "running")
+    return fail("Qayta hisoblash tugashini kuting.", 409);
+  if (body.revision !== key.updateTime)
+    return fail("Kalit o‘zgardi. Uni qayta oching.", 409);
+  const question = questions.find((q) => q.id.stringValue === body.questionId);
+  const correct = body.correct;
   if (
     !question ||
+    !Array.isArray(correct) ||
     !correct.length ||
-    !correct.every((id) => allowed.includes(id))
-  ) {
-    return fail("To'g'ri javobni belgilang");
-  }
-  if (question.type.stringValue === "single" && correct.length !== 1) {
-    return fail("Bitta to'g'ri javob belgilang");
-  }
-
-  const questionId = question.id.stringValue!;
-  const before = strings(answers[questionId]);
-  answers[questionId] = array(correct);
-
-  async function query(collectionId: string) {
-    const response = await firestore(env, "runQuery", {
-      structuredQuery: {
-        from: [{ collectionId }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: "testId" },
-            op: "EQUAL",
-            value: { stringValue: testId },
-          },
-        },
-      },
-    });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const result = (await response.json()) as { document?: Doc }[];
-    return result.flatMap(({ document }) => (document ? [document] : []));
-  }
-
-  const attempts = [
-    ...(await query("attempts")),
-    ...(await query("attemptHistory")),
-  ];
-  const submitted = attempts.filter(
-    (a) => a.fields.status.stringValue === "submitted",
+    correct.length !== new Set(correct).size ||
+    !correct.every(
+      (id) =>
+        typeof id === "string" &&
+        list(question.options).some(
+          (o) => o.mapValue?.fields?.id?.stringValue === id,
+        ),
+    ) ||
+    (question.type.stringValue === "single" && correct.length !== 1)
+  )
+    return fail("To‘g‘ri javobni belgilang.");
+  const explanation = typeof body.reason === "string" ? body.reason.trim() : "";
+  if (!explanation || explanation.length > 500)
+    return fail("Tuzatish sababini kiriting (500 belgigacha).");
+  const preview = newPreview(
+    state,
+    testId,
+    teacherId,
+    question.id.stringValue!,
+    correct,
+    explanation,
   );
-
-  const writes: unknown[] = [
-    {
-      update: {
-        name: key.name,
-        fields: { answers: { mapValue: { fields: answers } } },
-      },
-      updateMask: { fieldPaths: ["answers"] },
-      currentDocument: { updateTime: key.updateTime },
-    },
-    {
-      update: {
-        name: `${root}/auditLog/${crypto.randomUUID()}`,
-        fields: {
-          action: { stringValue: "changeKey" },
-          teacherId: { stringValue: teacherId },
-          testId: { stringValue: testId },
-          questionId: { stringValue: questionId },
-          before: array(before),
-          after: array(correct),
-          at: { timestampValue: new Date().toISOString() },
-        },
-      },
-    },
-    ...submitted.map((attempt) => {
-      const given = attempt.fields.answers?.mapValue?.fields ?? {};
-      const score = list(attempt.fields.order).filter((item) => {
-        const id = item.mapValue!.fields!.id.stringValue!;
-        const right = strings(answers[id]);
-        const chosen = strings(given[id]);
-        return (
-          right.length === chosen.length &&
-          right.every((r) => chosen.includes(r))
-        );
-      }).length;
-      return {
-        update: {
-          name: attempt.name,
-          fields: { score: { integerValue: String(score) } },
-        },
-        updateMask: { fieldPaths: ["score"] },
-        currentDocument: { exists: true },
-      };
-    }),
-  ];
-
-  // Bitta so'rovga ko'pi bilan 500 ta yozuv sig'adi
-  for (let i = 0; i < writes.length; i += 500) {
-    const saved = await firestore(env, "commit", {
-      writes: writes.slice(i, i + 500),
-    });
-    if (!saved.ok) return fail("Saqlanmadi, qayta urinib ko'ring", 500);
-  }
-
-  return Response.json({ regraded: submitted.length });
+  if (
+    preview.before.length === correct.length &&
+    preview.before.every((id) => correct.includes(id))
+  )
+    return fail("Kalit o‘zgarmagan.");
+  const error = await advance(env, state, preview);
+  return error ? fail(error, 409) : Response.json(describeJob(preview));
 }

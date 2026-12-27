@@ -111,7 +111,7 @@ Masalan, 27 ta natija e’lon qilingach, bir o‘quvchi qayta topshirdi. Qolgan 
 **Saqlash va moslik**
 
 - Tasdiq testning va uning joriy urinishlarining ko‘rib chiqilgan versiyalariga bog‘lanadi. Son o‘zgarmagan taqdirda ham baho, urinish yoki jadval o‘zgarsa, o‘qituvchi ro‘yxatni yangilab, qayta tekshiradi.
-- Qo‘lda e’lon qilinadigan testda yangi urinish yaratish bilan birga `manualStarts/{testId}` yangilanadi. E’lon tranzaksiyasi shu hujjatni va urinishlarni o‘qib, test versiyasini tekshiradi. Muvaffaqiyatli tasdiqda `resultsRound` bittaga oshadi. Avvalgi tasdiqni qayta yuborish yangi natijalarni ochmaydi.
+- 1.5.4 dan boshlab yangi urinish yaratilganda yoki tarixga ko‘chirilganda barcha rejimlarda `attemptChanges/{testId}` yangilanadi. Bu vazifani oldin qo‘lda e’lon qilinadigan testlarda `manualStarts/{testId}` bajargan. E’lon tranzaksiyasi shu hujjatni va urinishlarni o‘qib, test versiyasini tekshiradi. Muvaffaqiyatli tasdiqda `resultsRound` bittaga oshadi. Avvalgi tasdiqni qayta yuborish yangi natijalarni ochmaydi.
 - Eski `resultsPublished: true` belgisi bilan e’lon qilingan natijalar ochiq qoladi. Keyingi baholar alohida tasdiq kutadi. Mavjud hujjatlarni oldindan o‘zgartirish talab qilinmaydi.
 
 ### 1.5.3. Muddati tugagan urinishlarni avtomatik baholash
@@ -127,6 +127,23 @@ Masalan, 27 ta natija e’lon qilingach, bir o‘quvchi qayta topshirdi. Qolgan 
 - Yangi urinish yoki qo‘shimcha vaqt bilan birga `nextGradeAt` yoziladi. Fon vazifasi muddati yetgan urinishlarni 100 tadan, bir chaqiruvda 300 tagacha oladi. Test, javoblar va kalit tranzaksiyada qayta tekshiriladi. Ballni saqlash bilan birga navbat belgisi o‘chiriladi. Bir nechta so‘rov bir vaqtda kelsa ham bitta urinish faqat bir marta yakunlanadi.
 - Kalit yetishmasa, urinish bir daqiqadan so‘ng qayta tekshiriladi. Saqlash uzilsa, ish navbatda qoladi. Katta navbat yoki uzilishda baho kechroq chiqishi mumkin.
 - Qat’iy yopilish oldinga surilsa, `gradingScans` orqali tegishli testning faol urinishlari qayta ko‘riladi. Har chaqiruvda ko‘pi bilan uchta shunday vazifaning har biridan 100 tagacha urinish tekshiriladi. Eski faol urinishlar ham 100 tadan bir marta ko‘rib chiqiladi. Davom etish nuqtasi va tugash belgisi `gradingState/legacy` da saqlanadi.
+
+### 1.5.4. Javoblar kalitini tuzatish va qayta baholash
+
+**Kelishildi (C varianti).** Test egasi kirish yopilib, barcha boshlangan urinishlar baholangach bitta savolning kalitini tuzatishi mumkin. Bekor qilingan testda tuzatish taqiqlanadi. Testning o‘z kaliti o‘zgaradi. Savollar banki va shu savoldan foydalangan boshqa testlar o‘z holicha qoladi.
+
+1. O‘qituvchi amaldagi kalitni ochadi, javobni o‘zgartiradi va sababini yozadi. Izohni bali o‘zgargan o‘quvchilar ham ko‘rishi mumkin. Izohga to‘g‘ri javobni kiritmaslik kerak.
+2. Server har bir urinishni saqlangan javoblardan qayta hisoblab, ta’sirini ko‘rsatadi. Jami, oshadigan, kamayadigan va o‘zgarmaydigan ballar soni joriy hamda tarixdagi urinishlarni qamraydi. Tarixdagilar va o‘quvchilarga ochiq joriy natijalar soni alohida ko‘rsatiladi.
+3. Hisobotni bekor qilish ballarga ta’sir qilmaydi. O‘qituvchi aynan ko‘rib chiqilgan o‘zgarishni tasdiqlaydi. Kalit yoki urinishlar o‘zgarsa, avvalgi hisobot hisoblarni almashtira olmaydi.
+4. Hisoblash davomida avvalgi kalit va baholar amal qiladi. Barcha joriy va arxiv urinishlari tekshirilgach, kalit, baholar versiyasi va jurnal holati birga yangilanadi. Uzilishda keyingi so‘rov yoki fon vazifasi oxirgi saqlangan joydan davom etadi.
+5. E’lon tartibi saqlanadi. Avval ochilgan ball o‘zgarsa, o‘quvchi natijani ochganda yoki yangilaganda so‘nggi o‘zgarish, avvalgi va yangi ball, farq va o‘qituvchi izohini ko‘radi. Yashirin ball va tuzatish tafsilotlari o‘quvchiga uzatilmaydi.
+
+**Saqlash va tiklanish**
+
+- Versiya belgisi bo‘lmagan test va urinishlar V1 deb olinadi. Birinchi tuzatishda V1 ham arxivlanadi. `keyVersions` har bir kalit nusxasini, `auditLog` muallif, vaqt, sabab, oldingi va yangi javob, hisobot hamda ish holatini, `gradeChanges` har bir urinishdagi oldingi va yangi ballni saqlaydi. To‘xtagan hisoblashlar faollashgan versiya hisoblanmaydi.
+- `regradeJobs/{testId}` ko‘rib chiqish va hisoblashning joriy holatini saqlaydi. Urinishlar 100 tadan o‘qiladi. Hisobotda va hisoblashda hujjat nomlari hamda versiyalari ketma-ket solishtiriladi. Har bir qismdagi baholar, o‘zgarishlar tarixi va davom etish nuqtasi bitta amal bilan saqlanadi.
+- `currentGrade` bahoni testdagi `gradeSet` ga qarab tanlaydi. `stagedGrade` faqat shu hisoblash faollashganda ko‘rinadi. Keyingi hisoblashda joriy ball asosiy maydonlarga o‘tkaziladi. Shu sababli faqat `attempts.score` maydonini o‘qish yetarli emas.
+- O‘qituvchi oynasi ochiq bo‘lsa, hisoblash ketma-ket davom etadi. Bir daqiqa davomida siljish bo‘lmasa, fon vazifasi bir chaqiruvda ikkita tasdiqlangan ishning har biridan bitta qismni davom ettiradi. Tasdiqlanmagan hisobot avtomatik ishga tushmaydi.
 
 ## Mahalliy tekshiruv
 

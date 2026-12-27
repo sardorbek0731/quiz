@@ -2,20 +2,15 @@ import type { ServiceEnv } from "./google";
 import type { Env } from "./auth";
 import { firestore } from "./groups";
 import { answersClosed, attemptDeadline } from "./timing";
+import {
+  calculateScore,
+  versionOf,
+  type GradeDoc as Doc,
+  type GradeFields as Fields,
+} from "./grades";
 
-type Value = {
-  stringValue?: string;
-  integerValue?: string;
-  booleanValue?: boolean;
-  timestampValue?: string;
-  arrayValue?: { values?: Value[] };
-  mapValue?: { fields?: Record<string, Value> };
-};
-type Fields = Record<string, Value>;
-export type GradingDoc = { name: string; updateTime: string; fields: Fields };
-type Doc = GradingDoc;
+export type GradingDoc = Doc;
 type Waiting = "close" | "attempts" | "manual" | "retry" | undefined;
-const list = (v?: Value) => v?.arrayValue?.values ?? [];
 // Eski qo'lda e'lon qilingan testning mavjud ballari 0-bosqichga tegishli.
 // Yangi baholar 1-bosqichdan boshlanadi va yana tasdiq talab qiladi.
 const round = (fields: Fields) =>
@@ -114,26 +109,13 @@ export function gradeAttempt(
       : manualAt >= deadline)
   )
     return;
-  const questions = list(attempt.fields.order);
-  const answers = attempt.fields.answers?.mapValue?.fields ?? {};
-  if (!questions.length) return;
-  let score = 0;
-  for (const item of questions) {
-    const id = item.mapValue?.fields?.id?.stringValue;
-    if (!id) return;
-    const correct = list(keys[id]).map((v) => v.stringValue);
-    if (!correct.length || correct.some((c) => !c)) return;
-    const given = list(answers[id]).map((v) => v.stringValue);
-    if (
-      correct.length === given.length &&
-      correct.every((c) => given.includes(c))
-    )
-      score++;
-  }
+  const grade = calculateScore(attempt.fields, keys);
+  if (!grade) return;
   const fields = {
     status: { stringValue: "submitted" },
-    score: { integerValue: String(score) },
-    total: { integerValue: String(questions.length) },
+    score: { integerValue: String(grade.score) },
+    total: { integerValue: String(grade.total) },
+    keyVersion: { integerValue: String(versionOf(test)) },
     deadline: { timestampValue: new Date(deadline).toISOString() },
     submittedAt: {
       timestampValue: new Date(manualAt ?? deadline).toISOString(),
