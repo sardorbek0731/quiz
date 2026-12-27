@@ -13,7 +13,8 @@ import {
   type GradeFields as Fields,
 } from "./grades";
 import { hasGrade } from "./manualResults";
-import { isReleased, releasedBeforeReopening } from "./resultRelease";
+import { isReleased, allAttemptsFinished } from "./resultRelease";
+import { snapshotTime } from "./releaseRounds";
 import { answersClosed } from "./timing";
 import { historyStore, type HistoryStore } from "./historyStore";
 import { reviewAttempt } from "./reviewAttempt";
@@ -55,13 +56,7 @@ async function visibleNow(
   if (!current || !hasGrade(currentGrade(test, current.fields))) return false;
   if (isReleased(test, current.fields, now, false)) return true;
   if (!isReleased(test, current.fields, now, true)) return false;
-  return releasedBeforeReopening(
-    env,
-    store.testId,
-    test,
-    undefined,
-    store.readTime,
-  );
+  return allAttemptsFinished(env, store.testId, store.readTime);
 }
 
 // Eski testlarda raqam yo‘q. Avval saqlangan bog‘lanish, keyin vaqtga tayanamiz.
@@ -195,7 +190,7 @@ export async function attemptHistory(
     (!store.belongs(current.fields) || !readAttemptId(current.fields))
   )
     return missing();
-  const now = Date.now();
+  const now = snapshotTime(store.readTime);
   const released = await visibleNow(env, store, test, current, now);
   const revision = [
     testId,

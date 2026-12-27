@@ -280,6 +280,32 @@ Test turi e’lon qilishda saqlanadi va keyin o‘zgarmaydi. Ikkala tur uchun ha
 - Tahlilni tasdiqlashda kesishgan yopiq nazoratlar uchun `attemptChanges` va `permissionChanges` ham tekshiriladi. Faol urinish va ruxsat so‘rovlari 30 tagacha test bo‘yicha guruhlanadi.
 - Server bir o‘qituvchining testlaridan kerakli maydonlarni o‘qiydi. Bank uchun ID va matn bo‘yicha qidiruv ro‘yxatini bir marta tuzadi. O‘qishlar soni o‘qituvchi testlari, eski nusxalar va kesishgan nazoratlardagi ruxsatlar soni bilan o‘sadi.
 
+### 1.5.5.7.1. Jadval o‘zgarganda e’lon qilingan natijani saqlash
+
+**Kelishildi (C varianti).** E’lon sharti bajarilgan paytda o‘quvchi natija oynasini ochmagan bo‘lsa ham, uning bahosi test qayta ochilgach ko‘rinib turadi. Qayta ochilgandan keyin baholangan urinish o‘z davrining e’lon shartlarini kutadi. Kalit tuzatilsa, ko‘rinish saqlanadi va yangilangan ball ko‘rsatiladi. Guruhga a’zolik, testni bekor qilish va javoblar tahlili uchun oldingi qoidalar amal qiladi.
+
+**Yopilish chegarasi**
+
+Masalan, kirish 11:00 da yopiladi. O‘qituvchi muddatni 12:00 gacha uzaytirdi. Natija jadval Firestore’da saqlangan vaqtga bog‘liq.
+
+| Jadval saqlangan vaqt | Avval baholangan urinish |
+|---|---|
+| 10:59:59.999 | Eski muddat tugamadi. Shu davrdagi e’lon qilinmagan ball yangi muddatni kutadi. |
+| 11:00:00.000 yoki keyin | Eski muddat tugadi. `afterClose` rejimida tayyor ball saqlanadi. `afterAll` rejimida o‘sha vaqtda faol urinish qolmagan bo‘lishi ham kerak. |
+
+- `instant` rejimida har bir baho hisoblanishi bilan ochiladi. `manual` rejimida muddatni o‘zgartirish o‘qituvchi tasdig‘i o‘rnini bosmaydi.
+- O‘quvchi natijasi, tarix va o‘qituvchi ro‘yxatida eski jadvalning yopilish vaqti shu jadval o‘qilgan payt bilan solishtiriladi. So‘rovning o‘zida yangi baho saqlansa, bahoning saqlanish vaqti ishlatiladi. Tarixni o‘qish bazani o‘zgartirmaydi.
+- Jadvalni uzaytirish tranzaksiyasi test, savollardan foydalanish holati, `attemptChanges` va kerakli urinishlarni tekshiradi. Ma’lumot o‘zgarsa, eskirgan qaror saqlanmaydi. O‘qituvchi yangilangan holatni ko‘rib qayta urinishi mumkin.
+- So‘rov muddatdan oldin boshlansa, `scheduleBoundary` eski muddat va zarur bo‘lsa keyingi davr raqamini jadval bilan birga saqlaydi. Test hujjatining `updateTime` qiymati muddatga yetgan bo‘lsa, o‘qishlar darhol yangi davrni va avvalgi qat’iy yopilish chegarasini hisobga oladi. Eski qat’iy urinishga qaytadan vaqt berilmaydi.
+- Muddat so‘rov davomida tugasa, server shu qarorni alohida maydonlarga ko‘chiradi. Uzilish bo‘lsa, keyingi o‘qishlar saqlangan chegara bilan ishlayveradi. E’lon qilingan testni o‘zgartiruvchi har bir amal `testWrites` orqali avvalgi chegarani saqlaydi yoki kuchga kirmagan bo‘lsa olib tashlaydi. Keyingi tahrir eski vaqtni o‘zgartira olmaydi.
+
+**E’lon davrlari**
+
+- Testdagi `resultsRound` baholash paytida urinishga yoziladi. Urinishning raqami testning amaldagi raqamidan kichik bo‘lsa, ball avvalgi davrda ochilgan. Eski hujjatlarda raqamsiz baho 0-davrga kiradi, avvalgi `resultsPublished` tasdig‘i ham hisobga olinadi.
+- Har bir saqlangan yangi davr uchun `resultReleases/{testId}_{resultsRound}` yozuvi bir marta yaratiladi. U test, o‘qituvchi, rejim, davr, sabab, yopilish vaqti va kalit versiyasini saqlaydi. Qo‘lda tasdiqlanganda yangi baholar soni, kechiktirib yozilganda jadvalning avvalgi saqlanish vaqti ham qayd etiladi. Eski davrlar uchun taxminiy yozuvlar yaratilmaydi.
+- Davrni saqlash sababi qo‘lda tasdiqlash, `afterAll` bo‘yicha guruh natijasini ochish, yopilgandan keyin yangi urinish boshlanishi yoki jadvalni qayta ochish bo‘lishi mumkin. Jurnal davr chegarasini qayd etadi. O‘quvchi aynan qachon ballini ko‘rganini bildirmaydi. `afterClose` rejimida jadval saqlanguncha baho paydo bo‘lishi mumkinligi uchun faol urinish bo‘lsa ham davr ajratiladi.
+- Guruhdagi barcha urinishlar qayta yozilmaydi. Jadvalni uzaytirishda faol urinishni va zarur bo‘lsa shu davrdagi bahoni qidirish uchun har bir so‘rovda ko‘pi bilan bittadan hujjatning holati olinadi.
+
 ## Mahalliy tekshiruv
 
 Node.js 24 bilan loyiha papkasida `npm test` buyrug‘ini ishga tushiring. Sinovlar server funksiyalarini chaqiradi va Firestore javoblarini xotirada taqlid qiladi. Haqiqiy bazaga ulanilmaydi. Lint va build uchun `npm run lint` hamda `npm run build` buyruqlari ishlatiladi.

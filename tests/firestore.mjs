@@ -35,7 +35,9 @@ export function mockFirestore(t) {
   function put(path, fields) {
     docs.set(path, {
       name: root + path,
-      updateTime: String(++revision),
+      updateTime: new Date(Date.now())
+        .toISOString()
+        .replace("Z", String(++revision).padStart(6, "0") + "Z"),
       fields: structuredClone(fields),
     });
   }
@@ -92,7 +94,12 @@ export function mockFirestore(t) {
         assert.ok(reads);
         reads.push(...rows);
       }
-      return Response.json(rows);
+      return Response.json(
+        rows.map((row) => ({
+          ...row,
+          readTime: body.readTime ?? new Date(Date.now()).toISOString(),
+        })),
+      );
     }
     if (url.endsWith(":runQuery")) {
       const query = body.structuredQuery;
@@ -117,6 +124,8 @@ export function mockFirestore(t) {
         assert.equal(filter.op, "EQUAL");
         if ("booleanValue" in filter.value)
           return value?.booleanValue === filter.value.booleanValue;
+        if ("integerValue" in filter.value)
+          return value?.integerValue === filter.value.integerValue;
         return value?.stringValue === filter.value.stringValue;
       };
       for (const [path, document] of docs) {
@@ -223,7 +232,7 @@ export function mockFirestore(t) {
         const merged = { ...get(path)?.fields, ...fields };
         for (const key of w.updateMask.fieldPaths) {
           if (!(key in fields)) {
-            assert.equal(key, "nextGradeAt");
+            assert.ok(["nextGradeAt", "scheduleBoundary"].includes(key));
             delete merged[key];
           }
         }
@@ -244,7 +253,12 @@ export function mockFirestore(t) {
         put(path, fields);
       }
     }
-    return Response.json({});
+    return Response.json({
+      writeResults: body.writes.map((w) =>
+        w.update ? { updateTime: get(pathOf(w.update.name)).updateTime } : {},
+      ),
+      commitTime: new Date(Date.now()).toISOString(),
+    });
   });
   return { put, get };
 }

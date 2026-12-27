@@ -11,7 +11,14 @@ import {
   exposureMessage,
 } from "./questionUsage";
 import type { GradeDoc } from "./grades";
-import { nextResultsRound, releasedBeforeReopening } from "./resultRelease";
+import { preserveRound } from "./resultRelease";
+import {
+  effectiveTest,
+  testWrites,
+  snapshotTime,
+  firstWriteTime,
+  nextResultsRound,
+} from "./releaseRounds";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -25,115 +32,174 @@ export async function controlTest(
   if (!/^[0-9a-f-]{36}$/.test(id)) return fail("Test topilmadi", 404);
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-  const found = await firestore(env, "batchGet", {
-    documents: [`${root}/tests/${id}`, usageGate(root, teacherId)],
-  });
-  if (!found.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await found.json()) as { found?: GradeDoc }[];
-  const test = rows.find((r) => r.found?.name === root + "/tests/" + id)?.found;
-  const gate = rows.find(
-    (r) => r.found?.name === usageGate(root, teacherId),
-  )?.found;
-  if (test?.fields.teacherId.stringValue !== teacherId)
-    return fail("Test topilmadi", 404);
-  if (test.fields.status.stringValue !== "published")
-    return fail("Test faol emas");
-
   const body = (await request.json().catch(() => null)) as {
     action?: unknown;
     closesAt?: unknown;
   } | null;
   const action = body?.action;
-  const fields: typeof test.fields = {};
-  if (action !== "cancel" && analysisLocked(test.fields))
-    return fail(lockedMessage, 409);
-
-  if (action === "close") {
-    if (Date.parse(test.fields.closesAt.timestampValue!) <= Date.now()) {
-      return fail("Test allaqachon yopilgan");
-    }
-    fields.closesAt = { timestampValue: new Date(Date.now()).toISOString() };
-  } else if (action === "extend") {
-    if (typeof body?.closesAt !== "string" || !validTime(body.closesAt))
-      return fail("Yopilish vaqti noto'g'ri");
-    const closesAt = new Date(body.closesAt);
-    const opensAt = Date.parse(test.fields.opensAt.timestampValue!);
-    if (!(closesAt.getTime() > Math.max(Date.now(), opensAt))) {
-      return fail("Yangi vaqt hozirgi va ochilish vaqtidan keyin bo'lsin");
-    }
-    if (
-      timingMode(test.fields) === "fixed" &&
-      closesAt.getTime() - opensAt <
-        Number(test.fields.duration.integerValue) * 60_000
-    ) {
-      return fail("Qat'iy rejimda jadval test davomiyligidan qisqa bo'lmasin.");
-    }
-    const previousClose = test.fields.closesAt.timestampValue!;
-    if (Date.parse(previousClose) <= Date.now()) {
-      if (await newlyExposed(env, test)) return fail(exposureMessage, 409);
-      fields.closedThrough = { timestampValue: previousClose };
-      if (await releasedBeforeReopening(env, id, test.fields)) {
-        fields.resultsRound = nextResultsRound(test.fields);
-      }
-    }
-    fields.closesAt = { timestampValue: closesAt.toISOString() };
-  } else if (action === "cancel") {
-    fields.status = { stringValue: "cancelled" };
-  } else {
-    return fail("So'rov noto'g'ri");
-  }
-
-  // Qisqartirilgan jadvalda avval yozilgan shaxsiy muddat kech bo'lishi mumkin.
-  const newClose = fields.closesAt?.timestampValue;
-  const earlier =
-    newClose &&
-    timingMode(test.fields) === "fixed" &&
-    Date.parse(newClose) < Date.parse(test.fields.closesAt.timestampValue!);
-  const saved = await firestore(env, "commit", {
-    writes: [
-      ...(action === "extend"
-        ? [
-            {
-              ...usageChange(root, teacherId),
-              currentDocument: gate
-                ? { updateTime: gate.updateTime }
-                : { exists: false },
-            },
-          ]
+  const extending = action === "extend";
+  const found = await firestore(env, "batchGet", {
+    documents: [
+      root + "/tests/" + id,
+      ...(extending
+        ? [usageGate(root, teacherId), root + "/attemptChanges/" + id]
         : []),
-      {
-        update: { name: test.name, fields },
-        updateMask: { fieldPaths: Object.keys(fields) },
-        currentDocument: { updateTime: test.updateTime },
-      },
-      ...(earlier
-        ? [
-            {
-              update: {
-                name: `${root}/gradingScans/${crypto.randomUUID()}`,
-                fields: {
-                  testId: { stringValue: id },
-                  dueAt: { timestampValue: newClose },
-                },
+    ],
+    ...(extending && { newTransaction: { readWrite: {} } }),
+  });
+  if (!found.ok) throw new Error("Firestore o'qilmadi");
+  const rows = (await found.json()) as {
+    found?: GradeDoc;
+    transaction?: string;
+    readTime?: string;
+  }[];
+  const transaction = rows[0]?.transaction;
+  if (extending && !transaction)
+    return fail("Jadvalni tekshirib bo‘lmadi.", 503);
+  let committed = false;
+  try {
+    const testRow = rows.find((r) => r.found?.name === root + "/tests/" + id);
+    const test = effectiveTest(testRow?.found);
+    if (test?.fields.teacherId.stringValue !== teacherId)
+      return fail("Test topilmadi", 404);
+    if (test.fields.status.stringValue !== "published")
+      return fail("Test faol emas");
+    const fields: typeof test.fields = {};
+    let release = false;
+    if (action !== "cancel" && analysisLocked(test.fields))
+      return fail(lockedMessage, 409);
+
+    if (action === "close") {
+      if (Date.parse(test.fields.closesAt.timestampValue!) <= Date.now()) {
+        return fail("Test allaqachon yopilgan");
+      }
+      fields.closesAt = { timestampValue: new Date(Date.now()).toISOString() };
+    } else if (action === "extend") {
+      if (typeof body?.closesAt !== "string" || !validTime(body.closesAt))
+        return fail("Yopilish vaqti noto'g'ri");
+      const closesAt = new Date(body.closesAt);
+      const opensAt = Date.parse(test.fields.opensAt.timestampValue!);
+      if (!(closesAt.getTime() > Math.max(Date.now(), opensAt))) {
+        return fail("Yangi vaqt hozirgi va ochilish vaqtidan keyin bo'lsin");
+      }
+      if (
+        timingMode(test.fields) === "fixed" &&
+        closesAt.getTime() - opensAt <
+          Number(test.fields.duration.integerValue) * 60_000
+      ) {
+        return fail(
+          "Qat'iy rejimda jadval test davomiyligidan qisqa bo'lmasin.",
+        );
+      }
+      const previousClose = test.fields.closesAt.timestampValue!;
+      const reopening =
+        Date.parse(previousClose) <= snapshotTime(testRow?.readTime);
+      if (reopening && (await newlyExposed(env, test, transaction)))
+        return fail(exposureMessage, 409);
+      if (closesAt.getTime() > Date.parse(previousClose)) {
+        const eligible = await preserveRound(
+          env,
+          id,
+          test.fields,
+          transaction!,
+        );
+        if (reopening) {
+          fields.closedThrough = { timestampValue: previousClose };
+          release = eligible;
+        } else {
+          fields.scheduleBoundary = {
+            mapValue: {
+              fields: {
+                closesAt: { timestampValue: previousClose },
+                ...(eligible && { nextRound: nextResultsRound(test.fields) }),
               },
             },
-          ]
-        : []),
-      {
-        update: {
-          name: `${root}/auditLog/${crypto.randomUUID()}`,
-          fields: {
-            action: { stringValue: `test:${action}` },
-            teacherId: { stringValue: teacherId },
-            testId: { stringValue: id },
-            at: { timestampValue: new Date().toISOString() },
+          };
+        }
+      }
+      fields.closesAt = { timestampValue: closesAt.toISOString() };
+    } else if (action === "cancel") {
+      fields.status = { stringValue: "cancelled" };
+    } else {
+      return fail("So'rov noto'g'ri");
+    }
+
+    // Qisqartirilgan jadvalda avval yozilgan shaxsiy muddat kech bo'lishi mumkin.
+    const newClose = fields.closesAt?.timestampValue;
+    const earlier =
+      newClose &&
+      timingMode(test.fields) === "fixed" &&
+      Date.parse(newClose) < Date.parse(test.fields.closesAt.timestampValue!);
+    const saved = await firestore(env, "commit", {
+      transaction,
+      writes: [
+        ...testWrites(test, fields, release ? { cause: "reopen" } : undefined),
+        ...(extending ? [usageChange(root, teacherId)] : []),
+        ...(earlier
+          ? [
+              {
+                update: {
+                  name: `${root}/gradingScans/${crypto.randomUUID()}`,
+                  fields: {
+                    testId: { stringValue: id },
+                    dueAt: { timestampValue: newClose },
+                  },
+                },
+              },
+            ]
+          : []),
+        {
+          update: {
+            name: `${root}/auditLog/${crypto.randomUUID()}`,
+            fields: {
+              action: { stringValue: `test:${action}` },
+              teacherId: { stringValue: teacherId },
+              testId: { stringValue: id },
+              at: { timestampValue: new Date().toISOString() },
+            },
           },
         },
-      },
-    ],
-  });
-  if (saved.status === 409 || saved.status === 400)
-    return fail("Test holati o‘zgardi. Sahifani yangilang.", 409);
-  if (!saved.ok) return fail("Saqlanmadi, sahifani yangilang", 500);
-  return Response.json({ ok: true });
+      ],
+    });
+    committed = saved.ok;
+    if (saved.status === 409 || saved.status === 400)
+      return fail("Test holati o‘zgardi. Sahifani yangilang.", 409);
+    if (!saved.ok) return fail("Saqlanmadi, sahifani yangilang", 500);
+    if (fields.scheduleBoundary) await settleBoundary(env, test, fields, saved);
+    return Response.json({ ok: true });
+  } finally {
+    if (transaction && !committed)
+      await firestore(env, "rollback", { transaction });
+  }
+}
+
+// Chegara birinchi yozuvdayoq saqlangan. Muddat so‘rov davomida tugagan
+// bo‘lsa, uni darhol jurnalga ko‘chiramiz. To‘qnashuvda keyingi yozuvchi
+// shu ishni bajaradi, uzilishda esa o‘qishlar saqlangan chegaraga tayanadi.
+async function settleBoundary(
+  env: Env & ServiceEnv,
+  test: GradeDoc,
+  fields: GradeDoc["fields"],
+  saved: Response,
+) {
+  try {
+    const updateTime = await firstWriteTime(saved);
+    if (
+      !updateTime ||
+      Date.parse(updateTime) < Date.parse(test.fields.closesAt.timestampValue!)
+    )
+      return;
+    const updated = {
+      ...test,
+      updateTime,
+      fields: { ...test.fields, ...fields },
+    };
+    const settled = await firestore(env, "commit", {
+      writes: testWrites(updated, {}),
+    });
+    if (settled.ok || settled.status === 409) return;
+  } catch {
+    // Asosiy jadval muvaffaqiyatli saqlangan.
+  }
+  console.warn("Testning yopilish chegarasi keyingi yozuvda mustahkamlanadi.");
 }

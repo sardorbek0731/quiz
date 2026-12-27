@@ -3,7 +3,7 @@ import { attemptIdOf, historyAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { hasGrade } from "./manualResults";
-import { resultReleased } from "./resultRelease";
+import { effectiveTest, resultReleased, testWrites } from "./releaseRounds";
 import {
   attemptChange,
   calculateScore,
@@ -94,7 +94,7 @@ export async function loadState(
   const job: Job | undefined = saved
     ? JSON.parse(saved.fields.data.stringValue!)
     : undefined;
-  return { root, test, key, content, changes, saved, job };
+  return { root, test: effectiveTest(test), key, content, changes, saved, job };
 }
 
 export function blocked(test: Fields) {
@@ -412,11 +412,7 @@ function activate(state: State, job: Job, keys: Fields) {
     currentDocument: { exists: false },
   });
   return [
-    {
-      update: { name: test.name, fields: next },
-      updateMask: { fieldPaths: Object.keys(next) },
-      currentDocument: { updateTime: test.updateTime },
-    },
+    ...testWrites(test, next),
     {
       update: { name: key.name, fields },
       currentDocument: { updateTime: job.keyRevision },

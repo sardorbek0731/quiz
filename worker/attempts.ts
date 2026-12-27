@@ -10,9 +10,8 @@ import {
   lockedMessage,
 } from "./analysisPolicy";
 import {
-  nextResultsRound,
   isReleased,
-  releasedBeforeReopening,
+  preserveRound,
   resultWait,
   saveGrade,
 } from "./resultRelease";
@@ -26,6 +25,7 @@ import {
   type GradeDoc as Doc,
   type GradeFields as Fields,
 } from "./grades";
+import { effectiveTest, snapshotTime, testWrites } from "./releaseRounds";
 import { attemptIdOf, matchesAttempt, staleAttempt } from "./attemptId";
 import {
   answersClosed,
@@ -133,16 +133,9 @@ async function createAttempt(
       const releaseGroup =
         closed &&
         mode === "afterAll" &&
-        (await releasedBeforeReopening(env, testId, test.fields, transaction));
+        (await preserveRound(env, testId, test.fields, transaction));
       if (releaseGroup)
-        writes.push({
-          update: {
-            name: test.name,
-            fields: { resultsRound: nextResultsRound(test.fields) },
-          },
-          updateMask: { fieldPaths: ["resultsRound"] },
-          currentDocument: { updateTime: test.updateTime },
-        });
+        writes.push(...testWrites(test, {}, { cause: "entry" }));
       if (previous) {
         const old = previous.fields;
         const id = attemptIdOf(old);
@@ -250,7 +243,7 @@ export async function startAttempt(
     return row.found;
   }
 
-  const testDoc = await read(`tests/${testId}`);
+  const testDoc = effectiveTest(await read(`tests/${testId}`));
   if (testDoc?.fields.status.stringValue !== "published")
     return fail("Test topilmadi", 404);
   const test = testDoc.fields;
@@ -485,7 +478,9 @@ export async function saveAnswer(
     found?: { name: string; fields: Fields; updateTime: string };
   }[];
   const doc = rows.find((row) => row.found?.name === name)?.found;
-  const test = rows.find((row) => row.found?.name === testName)?.found?.fields;
+  const test = effectiveTest(
+    rows.find((row) => row.found?.name === testName)?.found,
+  )?.fields;
   if (test?.status.stringValue !== "published")
     return fail("Test topilmadi", 404);
   if (!doc || !matchesAttempt(request, doc.fields)) return staleAttempt();
@@ -559,19 +554,25 @@ export async function finishAttempt(
     });
     if (!pair.ok) throw new Error("Natija o'qilmadi");
     const rows = (await pair.json()) as {
+      readTime?: string;
       found?: { name: string; fields: Fields; updateTime: string };
     }[];
     const attempt = rows.find(
       (r) => r.found?.name === `${root}/attempts/${testId}_${uid}`,
     )?.found;
-    const testDoc = rows.find(
+    const testRow = rows.find(
       (r) => r.found?.name === `${root}/tests/${testId}`,
-    )?.found;
-    return { attempt, testDoc };
+    );
+    return {
+      attempt,
+      testDoc: effectiveTest(testRow?.found),
+      readAt: snapshotTime(testRow?.readTime),
+    };
   }
   const initial = await readResult();
   const attempt = initial.attempt;
   let testDoc = initial.testDoc;
+  let readAt = initial.readAt;
   if (testDoc?.fields.status.stringValue !== "published")
     return fail("Urinish topilmadi", 404);
   if (!attempt || attemptIdOf(attempt.fields) !== expectedId)
@@ -610,8 +611,10 @@ export async function finishAttempt(
       attempt,
       expired ? undefined : now,
     );
-    if (saved) submitted = { ...attempt.fields, ...saved };
-    else {
+    if (saved) {
+      submitted = { ...attempt.fields, ...saved.fields };
+      if (saved.updateTime) readAt = snapshotTime(saved.updateTime);
+    } else {
       // Boshqa so'rov aynan shu urinishni baholab ulgurgan bo'lishi mumkin.
       const latest = await readResult();
       const current = latest.attempt;
@@ -621,6 +624,7 @@ export async function finishAttempt(
         return fail("Yakunlanmadi, qayta urinib ko'ring", 503);
       submitted = current.fields;
       testDoc = latest.testDoc;
+      readAt = latest.readAt;
       if (testDoc?.fields.status.stringValue !== "published")
         return fail("Test topilmadi", 404);
     }
@@ -633,7 +637,7 @@ export async function finishAttempt(
     !submitted.score?.integerValue
   )
     return fail("Natija tayyor emas", 503);
-  const waitingFor = await resultWait(env, testId, testDoc, submitted);
+  const waitingFor = await resultWait(env, testId, testDoc, submitted, readAt);
   return Response.json({
     finished: true,
     testId,

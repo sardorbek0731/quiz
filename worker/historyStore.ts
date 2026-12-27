@@ -1,3 +1,4 @@
+import { effectiveTest } from "./releaseRounds";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc, GradeFields as Fields } from "./grades";
@@ -71,7 +72,7 @@ export async function historyStore(
   }
 
   const testPath = "tests/" + testId;
-  const testDoc = await readOne(testPath);
+  const testDoc = effectiveTest(await readOne(testPath));
   const belongs = (f: Fields) =>
     f.testId?.stringValue === testId &&
     f.studentId?.stringValue === studentId &&

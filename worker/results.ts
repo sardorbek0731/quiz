@@ -1,3 +1,4 @@
+import { effectiveTest, snapshotTime } from "./releaseRounds";
 import { attemptIdOf } from "./attemptId";
 import {
   changePermission,
@@ -57,11 +58,14 @@ export async function handleResults(
       ...(fieldPaths && { mask: { fieldPaths } }),
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const [row] = (await response.json()) as { found?: Doc }[];
-    return row.found;
+    const [row] = (await response.json()) as {
+      found?: Doc;
+      readTime?: string;
+    }[];
+    return row.found && { ...row.found, readAt: snapshotTime(row.readTime) };
   }
 
-  const testDoc = await read(`tests/${testId}`);
+  const testDoc = effectiveTest(await read(`tests/${testId}`));
   if (
     testDoc?.fields.teacherId.stringValue !== teacherId ||
     testDoc.fields.status.stringValue === "draft"
@@ -230,7 +234,7 @@ export async function handleResults(
 
     const released =
       state === "submitted"
-        ? isReleased(test, attempt, now, allGraded)
+        ? isReleased(test, attempt, testDoc.readAt, allGraded)
         : undefined;
     const scores = attempt
       ? finalScores(test, attempt, released === true, archived)

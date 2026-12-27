@@ -1,3 +1,4 @@
+import { effectiveTest } from "./releaseRounds";
 import { attemptIdOf, matchesAttempt, staleAttempt } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
@@ -48,7 +49,9 @@ export async function addTime(
     };
   }[];
   const attempt = rows.find((row) => row.found?.name === attemptName)?.found;
-  const test = rows.find((row) => row.found?.name === testName)?.found?.fields;
+  const test = effectiveTest(
+    rows.find((row) => row.found?.name === testName)?.found,
+  )?.fields;
   if (
     test?.teacherId.stringValue !== teacherId ||
     test.status.stringValue !== "published"

@@ -1,3 +1,4 @@
+import { effectiveTest, testWrites } from "./releaseRounds";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
@@ -118,7 +119,9 @@ export async function openAnalysis(
   if (!transaction) return fail("Tahlilni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
-    const test = rows.find((row) => row.found?.name === paths[0])?.found;
+    const test = effectiveTest(
+      rows.find((row) => row.found?.name === paths[0])?.found,
+    );
     if (!test || test.fields.teacherId?.stringValue !== teacherId)
       return fail("Test topilmadi.", 404);
     if (
@@ -152,11 +155,7 @@ export async function openAnalysis(
       transaction,
       writes: [
         usageChange(root, teacherId),
-        {
-          update: { name: test.name, fields },
-          updateMask: { fieldPaths: Object.keys(fields) },
-          currentDocument: { updateTime: test.updateTime },
-        },
+        ...testWrites(test, fields),
         {
           update: {
             name: root + "/auditLog/analysis_" + testId,

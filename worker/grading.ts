@@ -1,3 +1,4 @@
+import { effectiveTest } from "./releaseRounds";
 import type { Env } from "./auth";
 import { readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
@@ -107,7 +108,7 @@ async function gradeBatch(
         continue;
       }
       const id = doc.fields.testId?.stringValue;
-      const test = docs.get(`${base}/tests/${id}`)?.fields;
+      const test = effectiveTest(docs.get(`${base}/tests/${id}`))?.fields;
       if (test?.status?.stringValue === "cancelled") {
         if (doc.fields.nextGradeAt) writes.push(reschedule(doc));
         continue;

@@ -1,3 +1,4 @@
+import { effectiveTest } from "./releaseRounds";
 import { usablePermission } from "./permissions";
 import { attemptIdOf } from "./attemptId";
 import { scorePolicyOf } from "./grades";
@@ -14,7 +15,7 @@ type Value = {
   timestampValue?: string;
   arrayValue?: { values?: Value[] };
 };
-type Doc = { name: string; fields: Record<string, Value> };
+type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
 
 export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -62,7 +63,7 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
 
       return rows.flatMap(({ document }) => {
         if (document?.fields.status.stringValue !== "published") return [];
-        const f = document.fields;
+        const f = effectiveTest(document).fields;
         return [
           {
             id: document.name.split("/").pop()!,

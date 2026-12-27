@@ -1,7 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
-import { nextResultsRound, resultReleased } from "./resultRelease";
+import { resultReleased, testWrites } from "./releaseRounds";
 import { answersClosed } from "./timing";
 import {
   currentGrade,
@@ -215,16 +215,7 @@ export async function publishManualResults(
     if (review.revision !== body.revision) return conflict(stale);
     const saved = await firestore(env, "commit", {
       transaction,
-      writes: [
-        {
-          update: {
-            name: test.name,
-            fields: { resultsRound: nextResultsRound(test.fields) },
-          },
-          updateMask: { fieldPaths: ["resultsRound"] },
-          currentDocument: { updateTime: test.updateTime },
-        },
-      ],
+      writes: testWrites(test, {}, { cause: "manual", count: review.pending }),
     });
     committed = saved.ok;
     if (!committed) {

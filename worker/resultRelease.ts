@@ -4,6 +4,13 @@ import type { Env } from "./auth";
 import { firestore } from "./groups";
 import { answersClosed, attemptDeadline } from "./timing";
 import {
+  round,
+  resultReleased,
+  effectiveTest,
+  firstWriteTime,
+  testWrites,
+} from "./releaseRounds";
+import {
   calculateScore,
   versionOf,
   type GradeDoc as Doc,
@@ -12,19 +19,6 @@ import {
 
 export type GradingDoc = Doc;
 type Waiting = "close" | "attempts" | "manual" | "retry" | undefined;
-// Eski qo'lda e'lon qilingan testning mavjud ballari 0-bosqichga tegishli.
-// Yangi baholar 1-bosqichdan boshlanadi va yana tasdiq talab qiladi.
-const round = (fields: Fields) =>
-  Number(
-    fields.resultsRound?.integerValue ??
-      (fields.results?.stringValue === "manual" &&
-      fields.resultsPublished?.booleanValue
-        ? 1
-        : 0),
-  );
-export const resultReleased = (test: Fields, attempt: Fields) =>
-  round(attempt) < round(test);
-
 // Joriy natija ochiqligini guruh ro‘yxati, arxiv va o‘quvchi uchun bir xil aniqlaymiz.
 export function isReleased(
   test: Fields,
@@ -43,45 +37,69 @@ export function isReleased(
   );
 }
 
-export const nextResultsRound = (fields: Fields) => ({
-  integerValue: String(round(fields) + 1),
-});
-
-function activeAttempts(testId: string, limit: number) {
-  const equals = (fieldPath: string, stringValue: string) => ({
-    fieldFilter: { field: { fieldPath }, op: "EQUAL", value: { stringValue } },
+function attemptsQuery(testId: string, limit: number, pendingRound?: number) {
+  const equals = (fieldPath: string, value: Fields[string]) => ({
+    fieldFilter: { field: { fieldPath }, op: "EQUAL", value },
   });
+  const filters = [
+    equals("testId", { stringValue: testId }),
+    equals("status", {
+      stringValue: pendingRound === undefined ? "active" : "submitted",
+    }),
+  ];
+  // Birinchi davrga raqamsiz eski baholar ham kiradi.
+  if (pendingRound)
+    filters.push(
+      equals("resultsRound", { integerValue: String(pendingRound) }),
+    );
   return {
     from: [{ collectionId: "attempts" }],
-    where: {
-      compositeFilter: {
-        op: "AND",
-        filters: [equals("testId", testId), equals("status", "active")],
-      },
-    },
+    where: { compositeFilter: { op: "AND", filters } },
     limit,
   };
 }
 
-// O'quvchilar sahifani hali ochmagan bo'lsa ham, tayyor ballar qayta yashirilmaydi.
-export async function releasedBeforeReopening(
+async function hasAttempt(
   env: Env & ServiceEnv,
   testId: string,
-  test: Fields,
-  transaction?: string,
-  readTime?: string,
+  snapshot: { transaction?: string; readTime?: string },
+  pendingRound?: number,
 ) {
-  const mode = test.results?.stringValue ?? "afterClose";
-  if (mode === "afterClose") return true;
-  if (mode !== "afterAll") return false;
   const response = await firestore(env, "runQuery", {
-    transaction,
-    readTime,
-    structuredQuery: activeAttempts(testId, 1),
+    ...snapshot,
+    structuredQuery: {
+      ...attemptsQuery(testId, 1, pendingRound),
+      select: { fields: [{ fieldPath: "status" }] },
+    },
   });
   if (!response.ok) throw new Error("Urinishlarni tekshirib bo'lmadi");
   const rows = (await response.json()) as { document?: Doc }[];
-  return !rows.some((row) => row.document);
+  return rows.some((row) => row.document);
+}
+
+export async function allAttemptsFinished(
+  env: Env & ServiceEnv,
+  testId: string,
+  readTime?: string,
+) {
+  return !(await hasAttempt(env, testId, { readTime }));
+}
+
+// Faqat ko‘rilgan natijalarni emas, ochilish sharti bajarilgan butun davrni
+// saqlaymiz. Yangi urinish yoki baho bo‘lmasa, yana raqam bermaymiz.
+export async function preserveRound(
+  env: Env & ServiceEnv,
+  testId: string,
+  test: Fields,
+  transaction: string,
+) {
+  const mode = test.results?.stringValue ?? "afterClose";
+  if (mode !== "afterClose" && mode !== "afterAll") return false;
+  // afterClose da faol urinishlardan biri jadval saqlanguncha baholanishi
+  // mumkin. Keyin baholanganlar yangi davr raqamini oladi.
+  if (await hasAttempt(env, testId, { transaction }))
+    return mode === "afterClose";
+  return hasAttempt(env, testId, { transaction }, round(test));
 }
 
 // Yakka va guruh bo'yicha baholashda bir xil javob kaliti va jadval tekshiriladi.
@@ -177,7 +195,11 @@ export async function saveGrade(
       writes: [write],
     });
     committed = saved.ok;
-    if (committed) return write.update.fields;
+    if (committed)
+      return {
+        fields: write.update.fields,
+        updateTime: await firstWriteTime(saved),
+      };
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });
   }
@@ -189,10 +211,10 @@ export async function resultWait(
   testId: string,
   test: Doc,
   attempt: Fields,
+  now: number,
 ): Promise<Waiting> {
   const fields = test.fields;
   const mode = fields.results?.stringValue ?? "afterClose";
-  const now = Date.now();
   if (isReleased(fields, attempt, now, false)) return;
   if (mode !== "afterClose" && mode !== "afterAll") return "manual";
   if (!(now >= Date.parse(fields.closesAt.timestampValue!))) return "close";
@@ -210,7 +232,7 @@ export async function resultWait(
         });
         if (!latest.ok) return "retry";
         const [row] = (await latest.json()) as { found?: Doc }[];
-        const current = row.found?.fields;
+        const current = effectiveTest(row.found)?.fields;
         return current?.status.stringValue === "published" &&
           round(current) > round(attempt)
           ? undefined
@@ -234,7 +256,7 @@ async function releaseNextBatch(
 ) {
   const response = await firestore(env, "runQuery", {
     newTransaction: { readWrite: {} },
-    structuredQuery: activeAttempts(testId, batchSize + 1),
+    structuredQuery: attemptsQuery(testId, batchSize + 1),
   });
   if (!response.ok) return "retry";
   const rows = (await response.json()) as {
@@ -265,14 +287,7 @@ async function releaseNextBatch(
     }
     const complete = !waiting && pending.length <= batchSize;
     if (complete) {
-      writes.push({
-        update: {
-          name: test.name,
-          fields: { resultsRound: nextResultsRound(test.fields) },
-        },
-        updateMask: { fieldPaths: ["resultsRound"] },
-        currentDocument: { updateTime: test.updateTime },
-      });
+      writes.push(...testWrites(test, {}, { cause: "afterAll" }));
     }
     const saved = await firestore(env, "commit", { transaction, writes });
     committed = saved.ok;

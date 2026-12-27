@@ -1,0 +1,114 @@
+import type { GradeDoc as Doc, GradeFields as Fields } from "./grades";
+
+export const round = (fields: Fields) =>
+  Number(
+    fields.resultsRound?.integerValue ??
+      (fields.results?.stringValue === "manual" &&
+      fields.resultsPublished?.booleanValue
+        ? 1
+        : 0),
+  );
+
+export const resultReleased = (test: Fields, attempt: Fields) =>
+  round(attempt) < round(test);
+
+export const nextResultsRound = (fields: Fields) => ({
+  integerValue: String(round(fields) + 1),
+});
+
+// Eski jadvalni yangi vaqt bilan solishtirish vaqtincha ballni ochishi mumkin.
+export function snapshotTime(readTime?: string) {
+  return readTime ? Date.parse(readTime) : Date.now();
+}
+
+// Jadval yoki bahoning o‘zi tranzaksiyadagi birinchi yozuv bo‘lishi kerak.
+export async function firstWriteTime(saved: Response) {
+  const result = (await saved.json().catch(() => null)) as {
+    writeResults?: { updateTime?: string }[];
+  } | null;
+  return result?.writeResults?.[0]?.updateTime;
+}
+
+// Muddatni uzaytirish avvalgi yopilish paytidan o‘tib ketishi mumkin.
+// Yozishdan avval buning aniq vaqtini bilmaymiz. Firestore qaytargan
+// updateTime aynan shu jadval qachon kuchga kirganini bildiradi.
+function boundaryFields(test: Doc): Fields {
+  const boundary = test.fields.scheduleBoundary?.mapValue?.fields;
+  if (!boundary) return {};
+  const at = Date.parse(test.updateTime);
+  const cutoff = Date.parse(boundary.closesAt.timestampValue!);
+  if (!Number.isFinite(at) || !Number.isFinite(cutoff))
+    throw new Error("Jadval saqlangan vaqtni tekshirib bo‘lmadi.");
+  if (at < cutoff) return {};
+  return {
+    closedThrough: boundary.closesAt,
+    ...(boundary.nextRound && { resultsRound: boundary.nextRound }),
+  };
+}
+
+// O‘qishning o‘zi bazani o‘zgartirmaydi. Qayta o‘qishda bir xil raqam olinadi.
+export function effectiveTest<T extends Doc | undefined>(test: T): T {
+  return test?.fields.scheduleBoundary
+    ? { ...test, fields: { ...test.fields, ...boundaryFields(test) } }
+    : test;
+}
+
+// E’lon qilingan testga keyingi har qanday yozuv avval eski chegarani
+// mustahkamlaydi. Keyingi updateTime eski jadvalga ta’sir qilmaydi.
+type Release =
+  | { cause: "manual"; count: number }
+  | { cause: "afterAll" | "entry" | "reopen"; count?: never };
+export function testWrites(test: Doc, changes: Fields, release?: Release) {
+  const previous = boundaryFields(test);
+  const fields: Fields = { ...previous, ...changes };
+  if (release) fields.resultsRound = nextResultsRound(test.fields);
+  const fieldPaths = Object.keys(fields);
+  if (test.fields.scheduleBoundary && !changes.scheduleBoundary)
+    fieldPaths.push("scheduleBoundary");
+  const update = {
+    update: { name: test.name, fields },
+    updateMask: { fieldPaths },
+    currentDocument: { updateTime: test.updateTime },
+  };
+  // Kech saqlangan uzaytirishda qaror jadvalning o‘zida turadi. Chegarani
+  // almashtirish bilan birga uni alohida, o‘zgarmas jurnalga ko‘chiramiz.
+  return [
+    update,
+    ...(previous.resultsRound
+      ? [releaseRecord(test, { cause: "reopen" }, previous, test.updateTime)]
+      : []),
+    ...(release ? [releaseRecord(test, release, fields)] : []),
+  ];
+}
+
+function releaseRecord(
+  test: Doc,
+  { cause, count }: Release,
+  roundFields: Fields,
+  scheduleChangedAt?: string,
+) {
+  const fields = test.fields;
+  const number = roundFields.resultsRound;
+  const root = test.name.slice(0, test.name.lastIndexOf("/tests/"));
+  const id = test.name.split("/").pop()!;
+  return {
+    update: {
+      name: root + "/resultReleases/" + id + "_" + number.integerValue,
+      fields: {
+        testId: { stringValue: id },
+        teacherId: fields.teacherId,
+        mode: fields.results ?? { stringValue: "afterClose" },
+        cause: { stringValue: cause },
+        resultsRound: number,
+        closesAt:
+          cause === "reopen" ? roundFields.closedThrough : fields.closesAt,
+        ...(scheduleChangedAt && {
+          scheduleChangedAt: { timestampValue: scheduleChangedAt },
+        }),
+        keyVersion: fields.keyVersion ?? { integerValue: "1" },
+        ...(count !== undefined && { count: { integerValue: String(count) } }),
+      },
+    },
+    currentDocument: { exists: false },
+  };
+}
