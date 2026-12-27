@@ -32,27 +32,43 @@ async function digest(value: unknown) {
   ).join("");
 }
 
-const normalize = (text?: string) =>
-  text?.normalize("NFKC").trim().replace(/\s+/gu, " ");
+// To‘liq kenglikdagi ASCII ni tenglashtiramiz. NFKC daraja va indekslarni
+// ham oddiy raqamlarga aylantiradi, masalan 2² va 22 teng bo‘lib qoladi.
+export function questionText(text = "") {
+  return text
+    .replace(/[\u00ad\u200b\u2060\ufeff]/gu, "")
+    .replace(/[\uff01-\uff5e]/gu, (c) =>
+      String.fromCharCode(c.charCodeAt(0) - 0xfee0),
+    )
+    .normalize("NFC")
+    .trim()
+    .replace(/\s+/gu, " ");
+}
+const printVersion = "v2:";
 // Mavzu, kalit yoki variantlar tartibini o‘zgartirish savolni yangilamaydi.
 export async function questionPrint(fields: Fields) {
-  const text = normalize(fields.text?.stringValue);
+  const text = questionText(fields.text?.stringValue);
   const choices = list(fields.options).map((o) =>
-    normalize(o.mapValue?.fields?.text?.stringValue),
+    questionText(o.mapValue?.fields?.text?.stringValue),
   );
   if (!text || choices.length < 2 || choices.some((c) => !c)) return;
-  return digest([text, choices.sort()]);
+  return printVersion + (await digest([text, choices.sort()]));
 }
 
 type Question = { id: string; version?: string | null; print?: string };
 export function questionsOf(fields: Fields): Question[] {
   const versions = fields.questionVersions?.mapValue?.fields;
   const prints = fields.questionPrints?.mapValue?.fields;
-  return list(fields.questionIds).map((q) => ({
-    id: q.stringValue!,
-    version: versions?.[q.stringValue!]?.stringValue,
-    print: prints?.[q.stringValue!]?.stringValue,
-  }));
+  return list(fields.questionIds).map((q) => {
+    const id = q.stringValue!;
+    const print = prints?.[id]?.stringValue;
+    // Eski imzolarni nashr paytidagi nusxadan qayta hisoblaymiz.
+    return {
+      id,
+      version: versions?.[id]?.stringValue,
+      print: print?.startsWith(printVersion) ? print : undefined,
+    };
+  });
 }
 export async function savedQuestions(questions: Question[], content?: Fields) {
   const values = list(content?.questions);

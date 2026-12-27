@@ -2,7 +2,12 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { isId } from "./draft";
-import { bankHistory, questionPrint, usageTests } from "./questionUsage";
+import {
+  bankHistory,
+  questionPrint,
+  questionText,
+  usageTests,
+} from "./questionUsage";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -13,12 +18,7 @@ export function optionError(options: string[]) {
   if (options.length < 2 || options.length > 6) return invalid;
   const seen = new Map<string, number>();
   for (const [i, option] of options.entries()) {
-    // Katta-kichik harflar va daraja belgilari (x², x2) ma’noni o‘zgartiradi.
-    const label = option
-      .normalize("NFC")
-      .replace(/\u200b/gu, "")
-      .trim()
-      .replace(/\s+/gu, " ");
+    const label = questionText(option);
     if (!label || option.length > 300) return invalid;
     const first = seen.get(label);
     if (first !== undefined)
@@ -135,7 +135,7 @@ export async function createQuestion(
 
   if (!topic || topic.length > 60)
     return fail("Mavzuni kiriting (60 belgigacha)");
-  if (!question || question.length > 1000)
+  if (!questionText(question) || question.length > 1000)
     return fail("Savol matnini kiriting");
   const invalid = optionError(options);
   if (invalid) return fail(invalid);

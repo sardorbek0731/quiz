@@ -249,6 +249,72 @@ test("corrected keys, option permutations and copied questions still match, but 
   await f.make({ ...changed, opensAt: iso("14:00"), closesAt: iso("15:00") });
 });
 
+test("invisible formatting in a copied question or option cannot disclose a future answer", async (t) => {
+  const f = await fixture(t);
+  const previous = await f.preview();
+  const body = await f.editQuestion("Q\u200b", ["B", "A"], null);
+  const option = await f.editQuestion("Ｑ", ["A", "\u2060B\u200b"], null);
+  const peer = await f.make({ ...future, ...body });
+  const other = await f.make({ ...future, ...option });
+  for (const legacy of [false, true]) {
+    if (legacy) {
+      // Old fingerprints differ even though the saved questions look identical.
+      for (const [id, value] of [
+        [f.id, "a"],
+        [peer, "b"],
+        [other, "c"],
+      ]) {
+        const prints = f.fields(id).questionPrints.mapValue.fields;
+        prints[Object.keys(prints)[0]] = str(value.repeat(64));
+      }
+      await f.editQuestion("Changed in bank", ["A", "B"], body.questionIds[0]);
+    }
+    const review = await f.preview();
+    assert.equal(review.revision, null);
+    assert.deepEqual(
+      review.conflicts.map((c) => c.testId).sort(),
+      [peer, other].sort(),
+    );
+    assert.equal((await f.open(f.id, previous)).status, 409);
+    assert.equal(f.fields().analysisOpenedAt, undefined);
+  }
+  f.at("13:00");
+  await ok(await f.open());
+  const next = await f.save({
+    ...option,
+    opensAt: iso("14:00"),
+    closesAt: iso("15:00"),
+  });
+  assert.equal((await f.publish(next)).status, 409);
+});
+
+test("superscripts remain significant even with colliding legacy fingerprints", async (t) => {
+  const f = await fixture(t);
+  const squared = await f.editQuestion("2² = ?", ["4", "22"], null, [0]);
+  const plain = await f.editQuestion("22 = ?", ["4", "22"], null);
+  f.at("10:20");
+  const first = await f.make(squared);
+  const second = await f.make({ ...future, ...plain });
+  await ok(await f.start(first));
+  await ok(await f.finish(first));
+  f.at("11:00");
+  assert.deepEqual((await f.preview(first)).conflicts, []);
+  for (const id of [first, second]) {
+    const prints = f.fields(id).questionPrints.mapValue.fields;
+    prints[Object.keys(prints)[0]] = str("a".repeat(64));
+  }
+  await ok(await f.open(first));
+  const save = (text, options) =>
+    createQuestion(
+      req("", { topic: "T", text, options, type: "single", correct: [0] }),
+      env,
+      teacher,
+    );
+  assert.equal((await save("\u200b", ["A", "B"])).status, 400);
+  assert.equal((await save("Q", ["Ａ", "A\u200b"])).status, 400);
+  await ok(await save("Q", ["2²", "22"]));
+});
+
 test("overlaps report the original question positions and only the owner's group details", async (t) => {
   const f = await fixture(t);
   f.at("10:25");
