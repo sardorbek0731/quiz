@@ -17,7 +17,7 @@ export async function studentCommit(
   env: Env & ServiceEnv,
   test: GradeDoc,
   uid: string,
-  writes: unknown[],
+  writes: unknown[] | Response,
 ) {
   const member = memberPath(test, uid);
   const read = await firestore(env, "batchGet", {
@@ -43,6 +43,8 @@ export async function studentCommit(
       return fail("Test topilmadi", 404);
     if (get(test.name)?.updateTime !== test.updateTime)
       return fail("Test o‘zgardi. Qayta urinib ko‘ring.", 503);
+    // Takroriy so'rovda ham a'zolik tekshiriladi, lekin javob qayta yozilmaydi.
+    if (writes instanceof Response) return writes;
     const res = await firestore(env, "commit", { transaction, writes });
     committed = res.ok;
     return res;

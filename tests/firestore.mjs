@@ -263,10 +263,27 @@ export function mockFirestore(t) {
       if (w.updateMask && fields.answers) {
         const changes = fields.answers.mapValue.fields;
         const [id] = Object.keys(changes);
-        assert.deepEqual(w.updateMask.fieldPaths, ["answers.`" + id + "`"]);
+        const revisions = fields.answerRevisions?.mapValue.fields;
+        assert.deepEqual(w.updateMask.fieldPaths, [
+          "answers.`" + id + "`",
+          ...(revisions ? ["answerRevisions.`" + id + "`"] : []),
+        ]);
         const old = get(path).fields;
         const answers = { ...old.answers.mapValue.fields, ...changes };
-        put(path, { ...old, answers: { mapValue: { fields: answers } } });
+        put(path, {
+          ...old,
+          answers: { mapValue: { fields: answers } },
+          ...(revisions && {
+            answerRevisions: {
+              mapValue: {
+                fields: {
+                  ...old.answerRevisions?.mapValue.fields,
+                  ...revisions,
+                },
+              },
+            },
+          }),
+        });
       } else if (w.updateMask) {
         const merged = { ...get(path)?.fields, ...fields };
         for (const key of w.updateMask.fieldPaths) {

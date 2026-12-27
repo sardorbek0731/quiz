@@ -1,12 +1,28 @@
 import type { Attempt } from "./TakeTest";
 
 type Answers = Attempt["answers"];
+type Snapshot = Pick<Attempt, "answers" | "answerRevisions">;
+type Change = {
+  choice: string[];
+  baseRevision: string | null;
+  changeId: string;
+  sent: string[];
+};
 
-// Faqat shu oynadagi urinishning server tasdiqlamagan tanlovlari saqlanadi.
+const same = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((value) => b.includes(value));
+const validChangeId = (value: unknown) =>
+  typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+    value,
+  );
+
+// Bir savolga tegishli so'rovlar tasdiqlanguncha oxirgi tanlov shu oynada qoladi.
 export function pendingAnswers(attempt: Attempt) {
   const key = `quiz:pending:${attempt.testId}:${attempt.attemptId}`;
-  const saved = { ...attempt.answers };
-  const pending: Answers = {};
+  const pending: Record<string, Change> = {};
+  let saved: Answers = {};
+  let revisions: Record<string, string> = {};
   try {
     const stored = JSON.parse(sessionStorage.getItem(key) ?? "{}");
     for (const { id, options, type } of attempt.questions) {
@@ -19,44 +35,132 @@ export function pendingAnswers(attempt: Attempt) {
         !choice.every((value) => options.some((o) => o.id === value))
       )
         continue;
-      const server = JSON.stringify(saved[id] ?? []);
-      // Boshqa oynada saqlangan yangi javobni eskisi bilan almashtirmaymiz.
-      if (
-        server === JSON.stringify(entry.base) &&
-        server !== JSON.stringify(choice)
+      if (Array.isArray(entry.base)) {
+        // Oldingi versiya faqat avvalgi tanlovni eslab qolgan.
+        const unchanged =
+          !attempt.answerRevisions?.[id] ||
+          attempt.answerRevisions[id] === "legacy";
+        const base = attempt.answers[id];
+        if (same(choice, base ?? [])) continue;
+        pending[id] = {
+          choice,
+          changeId: crypto.randomUUID(),
+          sent: [],
+          baseRevision:
+            unchanged && same(entry.base, base ?? [])
+              ? base
+                ? "legacy"
+                : null
+              : "unknown",
+        };
+      } else if (
+        (entry.baseRevision === null ||
+          typeof entry.baseRevision === "string") &&
+        validChangeId(entry.changeId) &&
+        Array.isArray(entry.sent) &&
+        entry.sent.every(validChangeId)
       )
-        pending[id] = choice;
+        pending[id] = entry;
     }
   } catch {
-    // Brauzer xotirasi yopiq bo‘lsa ham serverga yuborish davom etadi.
+    // Xotira yopiq bo'lsa ham ochiq oynadagi javoblar yuboriladi.
   }
 
   function persist() {
     try {
-      const changes = Object.entries(pending).map(([id, choice]) => [
-        id,
-        { base: saved[id] ?? [], choice },
-      ]);
-      if (changes.length)
-        sessionStorage.setItem(
-          key,
-          JSON.stringify(Object.fromEntries(changes)),
-        );
+      if (Object.keys(pending).length)
+        sessionStorage.setItem(key, JSON.stringify(pending));
       else sessionStorage.removeItem(key);
     } catch {
-      // Bunday holatda javob faqat ochiq oynada qoladi.
+      // Brauzer xotirasi to'lgan yoki o'chirilgan.
     }
   }
+
+  function reconcile(snapshot: Snapshot) {
+    saved = { ...snapshot.answers };
+    revisions = Object.fromEntries(
+      Object.keys(saved).map((id) => [
+        id,
+        snapshot.answerRevisions?.[id] ?? "legacy",
+      ]),
+    );
+    for (const [id, change] of Object.entries(pending)) {
+      const current = revisions[id] ?? null;
+      if (current === change.baseRevision) continue;
+      if (same(change.choice, saved[id] ?? [])) delete pending[id];
+      else if (current && change.sent.includes(current)) {
+        // Aynan shu oynaning oldingi yozuvi serverga yetgan, tasdiq yo'qolgan.
+        change.baseRevision = current;
+        change.sent = [];
+      }
+    }
+  }
+  reconcile(attempt);
+
+  const conflicted = (id: string) =>
+    pending[id].baseRevision !== (revisions[id] ?? null);
+  function choose(id: string, choice: string[]) {
+    pending[id] = {
+      choice,
+      baseRevision: revisions[id] ?? null,
+      changeId: crypto.randomUUID(),
+      sent: pending[id]?.sent ?? [],
+    };
+    persist();
+  }
+  function prepare(id: string) {
+    const change = pending[id];
+    if (!change || conflicted(id)) return;
+    if (!change.sent.includes(change.changeId)) {
+      change.sent.push(change.changeId);
+      persist();
+    }
+    return {
+      questionId: id,
+      optionIds: change.choice,
+      baseRevision: change.baseRevision,
+      changeId: change.changeId,
+    };
+  }
   return {
-    restored: { ...pending },
-    choose(id: string, choice: string[]) {
-      pending[id] = choice;
+    view() {
+      const answers = { ...saved };
+      const waiting: string[] = [];
+      const conflicts: Answers = {};
+      for (const [id, change] of Object.entries(pending)) {
+        answers[id] = change.choice;
+        if (conflicted(id)) conflicts[id] = saved[id] ?? [];
+        else waiting.push(id);
+      }
+      return { answers, waiting, conflicts, answerRevisions: { ...revisions } };
+    },
+    choose,
+    prepare,
+    confirm({
+      questionId: id,
+      optionIds,
+      changeId,
+    }: NonNullable<ReturnType<typeof prepare>>) {
+      saved[id] = optionIds;
+      revisions[id] = changeId;
+      if (pending[id]?.changeId === changeId) delete pending[id];
+      else if (pending[id]) {
+        pending[id].baseRevision = changeId;
+        pending[id].sent = [];
+      }
       persist();
     },
-    confirm(id: string, choice: string[]) {
-      saved[id] = choice;
-      // Oldingi so‘rov kelguncha o‘quvchi tanlovini o‘zgartirgan bo‘lishi mumkin.
-      if (pending[id] === choice) delete pending[id];
+    sync(snapshot: Snapshot) {
+      reconcile(snapshot);
+      persist();
+    },
+    keepLocal(id: string) {
+      const choice = pending[id].choice;
+      delete pending[id];
+      choose(id, choice);
+    },
+    useServer(id: string) {
+      delete pending[id];
       persist();
     },
     clear() {

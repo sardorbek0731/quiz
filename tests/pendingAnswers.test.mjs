@@ -40,45 +40,113 @@ test("reload restores unsent choices and deselections for this test and attempt 
   draft.choose("s", ["b"]);
   draft.choose("m", []);
   const resumed = pendingAnswers(attempt);
-  assert.deepEqual(resumed.restored, { s: ["b"], m: [] });
+  assert.deepEqual(resumed.view().answers, { s: ["b"], m: [] });
   for (const edit of [{ testId: "other" }, { attemptId: "second" }])
-    assert.deepEqual(pendingAnswers({ ...attempt, ...edit }).restored, {});
-  resumed.confirm("s", resumed.restored.s);
-  assert.deepEqual(pendingAnswers(attempt).restored, { m: [] });
+    assert.deepEqual(
+      pendingAnswers({ ...attempt, ...edit }).view().waiting,
+      [],
+    );
+  resumed.confirm(resumed.prepare("s"));
+  assert.deepEqual(pendingAnswers(attempt).view().waiting, ["m"]);
   resumed.clear();
   assert.equal(items.size, 0);
 });
 
-test("a delayed confirmation keeps the latest choice and rebases it on the saved answer", (t) => {
+for (const lost of [false, true]) {
+  test(
+    "the latest choice survives reload after a " +
+      (lost ? "lost" : "delayed") +
+      " confirmation",
+    (t) => {
+      tab(t);
+      const draft = pendingAnswers(attempt);
+      draft.choose("s", ["a"]);
+      const first = draft.prepare("s");
+      draft.choose("s", ["b"]);
+      if (!lost) draft.confirm(first);
+      const saved = {
+        ...attempt,
+        answers: { s: ["a"] },
+        answerRevisions: { s: first.changeId },
+      };
+      const restored = pendingAnswers(saved);
+      assert.deepEqual(restored.view().waiting, ["s"]);
+      const last = restored.prepare("s");
+      assert.deepEqual(last.optionIds, ["b"]);
+      assert.equal(last.baseRevision, first.changeId);
+      restored.confirm(last);
+      assert.deepEqual(restored.view().waiting, []);
+      assert.equal(restored.view().answerRevisions.s, last.changeId);
+      assert.deepEqual(pendingAnswers(saved).view().waiting, []);
+    },
+  );
+}
+
+test("a change from another tab stops retries and preserves both choices until resolution", (t) => {
   tab(t);
   const draft = pendingAnswers(attempt);
-  const first = ["a"],
-    last = ["b"];
-  draft.choose("s", first);
-  draft.choose("s", last);
-  draft.confirm("s", first);
-  const saved = { ...attempt, answers: { s: first } };
-  assert.deepEqual(pendingAnswers(saved).restored, { s: last });
-  draft.confirm("s", last);
-  assert.deepEqual(pendingAnswers(saved).restored, {});
+  draft.choose("s", ["a"]);
+  draft.prepare("s");
+  const other = {
+    ...attempt,
+    answers: { s: ["b"] },
+    answerRevisions: { s: crypto.randomUUID() },
+  };
+  draft.sync(other);
+  for (const buffer of [draft, pendingAnswers(other)]) {
+    const view = buffer.view();
+    assert.deepEqual(view.waiting, []);
+    assert.deepEqual(view.answers.s, ["a"]);
+    assert.deepEqual(view.conflicts, { s: ["b"] });
+    assert.equal(buffer.prepare("s"), undefined);
+  }
+  draft.keepLocal("s");
+  const action = draft.prepare("s");
+  assert.equal(action.baseRevision, other.answerRevisions.s);
+  assert.deepEqual(action.optionIds, ["a"]);
+  draft.sync({
+    ...other,
+    answers: { s: [] },
+    answerRevisions: { s: crypto.randomUUID() },
+  });
+  assert.deepEqual(draft.view().conflicts, { s: [] });
+  draft.useServer("s");
+  assert.deepEqual(draft.view().answers.s, []);
+  assert.deepEqual(draft.view().conflicts, {});
+  assert.deepEqual(draft.view().waiting, []);
 });
 
-test("an acknowledged answer, a different server choice or invalid tab data is never replayed", (t) => {
-  const items = tab(t);
+test("sync adopts remote changes to other questions and never replays an already saved selection", (t) => {
+  tab(t);
   const draft = pendingAnswers(attempt);
-  draft.choose("m", ["a", "b"]);
-  for (const m of [["b"], ["a", "b"]])
-    assert.deepEqual(
-      pendingAnswers({ ...attempt, answers: { m } }).restored,
-      {},
-    );
+  draft.choose("s", ["a"]);
+  const sent = draft.prepare("s");
+  draft.sync({
+    ...attempt,
+    answers: { s: ["a"], m: ["b"] },
+    answerRevisions: { s: sent.changeId, m: crypto.randomUUID() },
+  });
+  assert.deepEqual(draft.view().answers, { s: ["a"], m: ["b"] });
+  assert.deepEqual(draft.view().waiting, []);
+  assert.deepEqual(draft.view().conflicts, {});
+});
+
+test("legacy tab data is restored only if still current, and invalid choices are ignored", (t) => {
+  const items = tab(t);
+  const key = "quiz:pending:quiz:first";
+  items.set(key, JSON.stringify({ s: { base: [], choice: ["b"] } }));
+  assert.deepEqual(pendingAnswers(attempt).view().waiting, ["s"]);
+  assert.deepEqual(
+    pendingAnswers({ ...attempt, answers: { s: ["a"] } }).view().conflicts,
+    { s: ["a"] },
+  );
   for (const invalid of [
     "{",
     JSON.stringify({ s: { base: [], choice: ["a", "b"] } }),
     JSON.stringify({ s: { base: [], choice: ["other"] } }),
   ]) {
-    items.set([...items.keys()][0], invalid);
-    assert.deepEqual(pendingAnswers(attempt).restored, {});
+    items.set(key, invalid);
+    assert.deepEqual(pendingAnswers(attempt).view().waiting, []);
   }
 });
 
@@ -93,6 +161,6 @@ test("the in-memory queue still works if tab storage is disabled", (t) => {
   const draft = pendingAnswers(attempt);
   const choice = ["b"];
   draft.choose("s", choice);
-  draft.confirm("s", choice);
+  draft.confirm(draft.prepare("s"));
   draft.clear();
 });

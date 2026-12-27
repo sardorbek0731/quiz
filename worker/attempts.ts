@@ -41,6 +41,46 @@ const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 const text = (value: string) => ({ stringValue: value });
 
+function answerRevisions(attempt: Fields): Record<string, string> {
+  const revisions = attempt.answerRevisions?.mapValue?.fields;
+  return Object.fromEntries(
+    Object.keys(attempt.answers?.mapValue?.fields ?? {}).map((id) => [
+      id,
+      revisions?.[id]?.stringValue ?? "legacy",
+    ]),
+  );
+}
+
+const changedAnswer = () =>
+  Response.json(
+    {
+      code: "ANSWER_CHANGED",
+      error: "Javoblar o'zgargan. Yangilangan javoblarni tekshiring.",
+    },
+    { status: 409 },
+  );
+
+async function checkSubmittedAnswers(request: Request, attempt: Fields) {
+  // Bo'sh PATCH ba'zi muhitlarda ham oqim sifatida keladi.
+  const body = await request.text();
+  if (!body) return attempt.answerRevisions ? staleAttempt() : undefined;
+  let seen: Record<string, unknown> | undefined;
+  try {
+    seen = JSON.parse(body)?.answerRevisions;
+  } catch {
+    return fail("Javoblar versiyasi noto'g'ri");
+  }
+  const actual = answerRevisions(attempt);
+  if (
+    !seen ||
+    typeof seen !== "object" ||
+    Array.isArray(seen) ||
+    Object.keys(seen).length !== Object.keys(actual).length ||
+    Object.entries(actual).some(([id, version]) => seen[id] !== version)
+  )
+    return changedAnswer();
+}
+
 // Tasdiq test, o‘quvchi, oxirgi urinish va aynan ko‘rilgan ruxsatga tegishli.
 function entry(
   test: Doc,
@@ -427,6 +467,7 @@ export async function startAttempt(
         false,
         creating ? existing?.fields : undefined,
       ))),
+    answerRevisions: answerRevisions(attempt),
     answers: Object.fromEntries(
       Object.entries(attempt.answers?.mapValue?.fields ?? {}).map(
         ([id, value]) => [id, list(value).map((v) => v.stringValue)],
@@ -467,6 +508,8 @@ export async function saveAnswer(
   const body = (await request.json().catch(() => null)) as {
     questionId?: unknown;
     optionIds?: unknown;
+    baseRevision?: unknown;
+    changeId?: unknown;
   } | null;
   const questionId = String(body?.questionId ?? "");
   const optionIds = Array.isArray(body?.optionIds)
@@ -517,6 +560,30 @@ export async function saveAnswer(
     return fail("Javob noto'g'ri");
   }
 
+  const change = body?.changeId;
+  if (
+    change !== undefined &&
+    (typeof change !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        change,
+      ))
+  )
+    return fail("Javob versiyasi noto'g'ri");
+  const current = answerRevisions(attempt)[questionId] ?? null;
+  const ack = () => Response.json({ ok: true, revision: change ?? "legacy" });
+  const conflict = () => (change ? changedAnswer() : staleAttempt());
+  // Tasdiq yo'qolgan bo'lsa, ayni tanlovni qayta yozmasdan tasdiqlaymiz.
+  if (current && (change ?? "legacy") === current) {
+    const stored = list(attempt.answers.mapValue?.fields?.[questionId]);
+    const same =
+      stored.length === optionIds.length &&
+      stored.every((value) => optionIds.includes(value.stringValue!));
+    return studentCommit(env, testDoc, uid, same ? ack() : conflict());
+  }
+  // Eski ochiq sahifa faqat hali javob berilmagan savolga yozishi mumkin.
+  if ((body?.baseRevision ?? null) !== current || (!change && current))
+    return studentCommit(env, testDoc, uid, conflict());
+
   const saved = await studentCommit(env, testDoc, uid, [
     {
       update: {
@@ -529,15 +596,26 @@ export async function saveAnswer(
               },
             },
           },
+          ...(change && {
+            answerRevisions: {
+              mapValue: { fields: { [questionId]: text(change) } },
+            },
+          }),
         },
       },
-      updateMask: { fieldPaths: [`answers.\`${questionId}\``] },
+      updateMask: {
+        fieldPaths: [
+          `answers.\`${questionId}\``,
+          ...(change ? [`answerRevisions.\`${questionId}\``] : []),
+        ],
+      },
       currentDocument: { updateTime: doc.updateTime },
     },
   ]);
   if (saved.status === 404) return fail("Test topilmadi", 404);
+  if (change && saved.status === 409) return changedAnswer();
   if (!saved.ok) return fail("Javob saqlanmadi", 503);
-  return Response.json({ ok: true });
+  return ack();
 }
 
 export async function finishAttempt(
@@ -626,6 +704,10 @@ export async function finishAttempt(
       }
       if (reason === "expired")
         return fail("Urinish muddati yangilandi. Davom eting.");
+      if (reason === "manual") {
+        const mismatch = await checkSubmittedAnswers(request, attempt.fields);
+        if (mismatch) return mismatch;
+      }
     }
 
     const saved = await saveGrade(
