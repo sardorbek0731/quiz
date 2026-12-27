@@ -44,7 +44,8 @@ export async function handleResults(
   request: Request,
   env: Env & ServiceEnv,
   teacherId: string,
-) {
+  allowGrading = true,
+): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const testId = params.get("testId") ?? "";
   const studentId = params.get("studentId");
@@ -52,8 +53,9 @@ export async function handleResults(
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
-  async function read(path: string, fieldPaths?: string[]) {
+  async function read(path: string, fieldPaths?: string[], readTime?: string) {
     const response = await firestore(env, "batchGet", {
+      readTime,
       documents: [`${root}/${path}`],
       ...(fieldPaths && { mask: { fieldPaths } }),
     });
@@ -96,10 +98,40 @@ export async function handleResults(
     return publishManualResults(request, env, testDoc, testId);
   }
 
+  const now = testDoc.readAt;
+  if (!testDoc.readTime || !Number.isFinite(now))
+    return fail("Natijalarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.", 503);
+  const scope = { readTime: testDoc.readTime };
+  const [attempts, keyReady] = await Promise.all([
+    testDocuments(env, testId, "attempts", scope),
+    groupKeyReady(env, testId, test, scope).catch(() => null),
+  ]);
+  let gradingDeferred = false;
+  if (allowGrading && test.status.stringValue === "published") {
+    const expired = attempts.filter(
+      ({ fields }) =>
+        fields.status?.stringValue === "active" &&
+        answersClosed(test, fields, now),
+    );
+    if (expired.length && !keyReady) gradingDeferred = true;
+    else if (expired.length) {
+      try {
+        await gradeExpired(env, testId, expired);
+      } catch {
+        gradingDeferred = true;
+        console.warn("Natijalar oynasida avtomatik baholash kechiktirildi.");
+      }
+      // Yangi baholarga eski jadvalni qo‘llamaymiz. Hisobot bir marta qayta o‘qiladi.
+      if (!gradingDeferred)
+        return handleResults(request, env, teacherId, false);
+    }
+  }
+
   const membersResponse = await handleMembers(
     new Request(`https://local/?groupId=${test.groupId.stringValue}`),
     env,
     teacherId,
+    scope.readTime,
   );
   if (!membersResponse.ok) return membersResponse;
   const members = (await membersResponse.json()) as {
@@ -111,45 +143,19 @@ export async function handleResults(
   const fieldsOf = ({ fields }: Doc) => currentGrade(test, fields);
   const readFields = async (
     collection: "attemptHistory" | "permissionHistory" | "attemptFlags",
-  ) => (await testDocuments(env, testId, collection)).map(fieldsOf);
-  const [loaded, history, slots, archivedPermissions, flags, job, keyReady] =
-    await Promise.all([
-      testDocuments(env, testId, "attempts"),
-      readFields("attemptHistory"),
-      testDocuments(env, testId, "permissions"),
-      readFields("permissionHistory"),
-      readFields("attemptFlags"),
-      analysisModeOf(test) !== "closed" && !analysisLocked(test)
-        ? read("regradeJobs/" + testId, ["status"])
-        : undefined,
-      groupKeyReady(env, testId, test, { readTime: testDoc.readTime }).catch(
-        () => null,
-      ),
-    ]);
+  ) => (await testDocuments(env, testId, collection, scope)).map(fieldsOf);
+  const [history, slots, archivedPermissions, flags, job] = await Promise.all([
+    readFields("attemptHistory"),
+    testDocuments(env, testId, "permissions", scope),
+    readFields("permissionHistory"),
+    readFields("attemptFlags"),
+    analysisModeOf(test) !== "closed" && !analysisLocked(test)
+      ? read("regradeJobs/" + testId, ["status"], scope.readTime)
+      : undefined,
+  ]);
   const permissions = slots.map(fieldsOf);
 
   const manual = test.results?.stringValue === "manual";
-  let attempts = loaded;
-  let gradingDeferred = false;
-  if (test.status.stringValue === "published") {
-    const expired = attempts.filter(
-      ({ fields }) =>
-        fields.status?.stringValue === "active" &&
-        answersClosed(test, fields, Date.now()),
-    );
-    if (expired.length && !keyReady) gradingDeferred = true;
-    else if (expired.length) {
-      // Uzilishda dastlabki ro‘yxatdagi tugallanmagan urinishlar e’lonni to‘sadi.
-      try {
-        await gradeExpired(env, testId, expired);
-      } catch {
-        gradingDeferred = true;
-        console.warn("Natijalar oynasida avtomatik baholash kechiktirildi.");
-      }
-      if (!gradingDeferred)
-        attempts = await testDocuments(env, testId, "attempts");
-    }
-  }
   const current = attempts.map(fieldsOf);
   if (
     test.results?.stringValue !== "afterAll" &&
@@ -174,6 +180,7 @@ export async function handleResults(
   const removed: typeof approved = [];
   if (removedIds.length) {
     const users = await firestore(env, "batchGet", {
+      ...scope,
       documents: removedIds.map((uid) => `${root}/users/${uid}`),
     });
     if (!users.ok) throw new Error("Firestore o'qilmadi");
@@ -197,7 +204,6 @@ export async function handleResults(
   const permissionsOf = byStudent(permissions);
   const permissionHistoryOf = byStudent(archivedPermissions);
   const flagsOf = byStudent(flags);
-  const now = Date.now();
   const allGraded =
     keyReady === true && current.every((grade) => validGrade(test, grade));
   for (const member of [...approved, ...removed]) {
@@ -211,7 +217,7 @@ export async function handleResults(
       score = Number(attempt.score.integerValue);
       total = Number(attempt.total.integerValue);
     } else if (attempt?.status?.stringValue === "active") {
-      state = answersClosed(test, attempt, Date.now()) ? "expired" : "active";
+      state = answersClosed(test, attempt, now) ? "expired" : "active";
     } else if (attempt) {
       state = "ungraded";
     }
@@ -253,7 +259,7 @@ export async function handleResults(
 
     const released =
       state === "submitted"
-        ? isReleased(test, attempt, testDoc.readAt, allGraded)
+        ? isReleased(test, attempt, now, allGraded)
         : undefined;
     const scores = attempt
       ? finalScores(test, attempt, released === true, archived)
@@ -280,7 +286,7 @@ export async function handleResults(
 
   const review = manual
     ? {
-        ...(await manualReview(testDoc, attempts)),
+        ...(await manualReview(testDoc, attempts, now)),
         groupSize: approved.length,
         absent: students.filter(
           (s) => !s.removed && s.state === "notStarted" && !s.historyCount,
@@ -302,6 +308,7 @@ export async function handleResults(
       slots,
       job?.fields.status?.stringValue === "running",
       keyReady,
+      scope,
     ),
     manual: review,
     students,

@@ -1,7 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc } from "./grades";
-import { firestore } from "./groups";
+import { firestore, type ReadScope } from "./groups";
 import {
   overlaps,
   readUsageDocs,
@@ -18,7 +18,7 @@ async function outstanding(
   env: Database,
   ids: string[],
   now: number,
-  transaction?: string,
+  scope: ReadScope,
 ) {
   const waiting = new Map<string, "attempts" | "permissions">();
   async function query(
@@ -46,7 +46,7 @@ async function outstanding(
         ? ["testId"]
         : ["testId", "studentId", "status", "expiresAt", "permissionId"];
     const response = await firestore(env, "runQuery", {
-      transaction,
+      ...scope,
       structuredQuery: {
         from: [{ collectionId }],
         select: { fields: fields.map((fieldPath) => ({ fieldPath })) },
@@ -61,12 +61,12 @@ async function outstanding(
     const rows = (await response.json()) as { document?: Doc }[];
     return rows.flatMap((r) => (r.document ? [r.document.fields] : []));
   }
-  if (transaction && ids.length)
+  if ("transaction" in scope && ids.length)
     await readUsageDocs(
       env,
       ids.flatMap((id) => ["attemptChanges/" + id, "permissionChanges/" + id]),
       ["revision"],
-      transaction,
+      scope,
     );
   for (let i = 0; i < ids.length; i += 30) {
     const batch = ids.slice(i, i + 30);
@@ -89,7 +89,7 @@ async function outstanding(
       env,
       [...legacy.keys()],
       ["status"],
-      transaction,
+      scope,
     );
     for (const [path, id] of legacy)
       if (!used.has(path)) waiting.set(id, "permissions");
@@ -100,7 +100,8 @@ async function outstanding(
 export async function questionConflicts(
   env: Database,
   test: Doc,
-  transaction?: string,
+  scope: ReadScope,
+  now: number,
 ) {
   const tests = await usageTests(
     env,
@@ -110,23 +111,22 @@ export async function questionConflicts(
       doc.fields.status?.stringValue === "published" &&
       testKindOf(doc.fields) === "control" &&
       !doc.fields.analysisOpenedAt,
-    transaction,
+    scope,
   );
   if (!tests.length) return [];
   const path = "testContent/" + test.name.split("/").pop();
-  const content = await readUsageDocs(env, [path], ["questions"], transaction);
+  const content = await readUsageDocs(env, [path], ["questions"], scope);
   const questions = await savedQuestions(
     questionsOf(test.fields),
     content.get(path),
   );
   const matches = overlaps(tests, questions);
-  const now = Date.now();
   const closed = matches.filter((m) => Date.parse(m.closesAt ?? "") <= now);
   const waiting = await outstanding(
     env,
     closed.map((t) => t.testId),
     now,
-    transaction,
+    scope,
   );
   return matches.flatMap((t) => {
     const state =

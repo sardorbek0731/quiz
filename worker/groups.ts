@@ -1,6 +1,8 @@
 import { getAccessToken, type ServiceEnv } from "./google";
 import type { Env } from "./auth";
 
+export type ReadScope = { readTime: string } | { transaction: string };
+
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const newCode = () =>

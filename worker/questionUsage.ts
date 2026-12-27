@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, type ReadScope } from "./groups";
 import {
   list,
   type GradeDoc as Doc,
@@ -95,7 +95,7 @@ export async function readUsageDocs(
   env: Database,
   paths: string[],
   fieldPaths: string[],
-  transaction?: string,
+  scope?: ReadScope,
   batch = 100,
 ) {
   const root = project(env);
@@ -104,7 +104,7 @@ export async function readUsageDocs(
     const response = await firestore(env, "batchGet", {
       documents: paths.slice(start, start + batch).map((p) => root + "/" + p),
       mask: { fieldPaths },
-      transaction,
+      ...scope,
     });
     if (!response.ok) throw new Error("Savol tarixini tekshirib bo‘lmadi.");
     const rows = (await response.json()) as { found?: Doc }[];
@@ -120,10 +120,10 @@ export async function usageTests(
   env: Database,
   teacherId: string,
   include: "history" | ((doc: Doc) => boolean),
-  transaction?: string,
+  scope?: ReadScope,
 ) {
   const response = await firestore(env, "runQuery", {
-    transaction,
+    ...scope,
     structuredQuery: {
       from: [{ collectionId: "tests" }],
       where: {
@@ -188,7 +188,7 @@ export async function usageTests(
       env,
       part.map((t) => "testContent/" + t.testId),
       ["questions"],
-      transaction,
+      scope,
     );
     for (const t of part) {
       const content = snapshots.get("testContent/" + t.testId);
@@ -206,12 +206,7 @@ export async function usageTests(
       tests.flatMap((t) => (t.groupId ? ["groups/" + t.groupId] : [])),
     ),
   ];
-  const groups = await readUsageDocs(
-    env,
-    paths,
-    ["teacherId", "name"],
-    transaction,
-  );
+  const groups = await readUsageDocs(env, paths, ["teacherId", "name"], scope);
   return tests.map(({ questions, groupId, ...test }) => {
     const group = groups.get("groups/" + groupId);
     return {
@@ -265,22 +260,18 @@ export async function priorExposure(
   test: Doc,
   transaction?: string,
 ) {
+  const scope = transaction ? { transaction } : undefined;
   const tests = await usageTests(
     env,
     test.fields.teacherId.stringValue!,
     (doc) => doc.name !== test.name && !!doc.fields.analysisOpenedAt,
-    transaction,
+    scope,
   );
   // Bekor qilingan testning avval ochilgan tahlili ham ko‘rilgan bo‘lishi mumkin.
   let questions = questionsOf(test.fields);
   if (tests.length && (!questions.length || questions.some((q) => !q.print))) {
     const path = "testContent/" + test.name.split("/").pop();
-    const content = await readUsageDocs(
-      env,
-      [path],
-      ["questions"],
-      transaction,
-    );
+    const content = await readUsageDocs(env, [path], ["questions"], scope);
     questions = await savedQuestions(questions, content.get(path));
   }
   const sources = overlaps(tests, questions).sort((a, b) =>

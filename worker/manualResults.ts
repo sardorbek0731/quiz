@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, type ReadScope } from "./groups";
 import { resultReleased, testWrites } from "./releaseRounds";
 import { answersClosed } from "./timing";
 import {
@@ -59,10 +59,10 @@ export async function testDocuments(
   env: Env & ServiceEnv,
   testId: string,
   collectionId: keyof typeof resultFields,
-  transaction?: string,
+  scope: ReadScope,
 ) {
   const response = await firestore(env, "runQuery", {
-    transaction,
+    ...scope,
     structuredQuery: {
       from: [{ collectionId }],
       select: {
@@ -107,9 +107,12 @@ export async function reviewRevision(
 }
 
 // Ko'rib chiqish va e'lon qilishda aynan bir xil shartlar ishlaydi.
-export async function manualReview(test: ResultDoc, attempts: ResultDoc[]) {
+export async function manualReview(
+  test: ResultDoc,
+  attempts: ResultDoc[],
+  now = Date.now(),
+) {
   const fields = test.fields;
-  const now = Date.now();
   let active = 0,
     ungraded = 0,
     graded = 0,
@@ -196,7 +199,7 @@ export async function publishManualResults(
     );
   let committed = false;
   try {
-    const docs = await testDocuments(env, testId, "attempts", transaction);
+    const docs = await testDocuments(env, testId, "attempts", { transaction });
     const review = await manualReview(test, docs);
     if (review.reason) return conflict(review.reason);
     if (review.revision !== body.revision) return conflict(stale);

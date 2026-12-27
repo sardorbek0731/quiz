@@ -152,6 +152,108 @@ for (const surface of ["history", "result", "teacher"]) {
   );
 }
 
+for (const mode of ["afterAll", "afterClose", "manual"])
+  test(
+    mode +
+      " teacher report never combines the old schedule with later submissions",
+    async (t) => {
+      const f = await fixture(t, mode);
+      f.at("10:45");
+      await ok(await f.start(f.id, "b"));
+      await ok(await f.answer(f.id, "b"));
+      f.at("11:00");
+      f.db.snapshot(iso("11:00"));
+      const path = "groups/" + f.fields().groupId.stringValue + "/members/b";
+      const send = globalThis.fetch;
+      let changed = false;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const res = await send(url, init);
+        if (
+          !changed &&
+          url.endsWith(":batchGet") &&
+          JSON.parse(init.body).documents[0].endsWith("/tests/" + f.id)
+        ) {
+          changed = true;
+          f.at("11:00", 100);
+          await ok(await f.edit(f.id, "12:00"));
+          f.at("11:00", 250);
+          await ok(await f.finish(f.id, "b"));
+          f.db.put(path, {
+            ...f.db.get(path).fields,
+            name: { stringValue: "updated" },
+          });
+        }
+        return res;
+      });
+      const initial = await f.review(f.id);
+      assert.ok(changed);
+      const b = initial.students.find((r) => r.uid === "b");
+      assert.equal(b.state, "active");
+      assert.equal(b.name, "b");
+      assert.equal(b.finalResult, null);
+      assert.equal(initial.canPublish, false);
+      const fresh = await f.row("b");
+      assert.equal(fresh.name, "updated");
+      assert.equal(fresh.state, "submitted");
+      await f.verify(false, "b");
+    },
+  );
+
+test("on-demand grading refreshes the entire teacher report at a new snapshot", async (t) => {
+  const f = await fixture(t, "afterAll", "fixed");
+  f.at("10:55");
+  await ok(await f.start(f.id, "b"));
+  f.at("11:00");
+  f.db.snapshot(iso("11:00"));
+  let changed = false;
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const res = await send(url, init);
+    if (
+      !changed &&
+      url.endsWith(":commit") &&
+      JSON.parse(init.body).writes.some((w) => w.update?.fields.score)
+    ) {
+      changed = true;
+      f.at("11:01");
+      await ok(await f.edit(f.id, "12:00"));
+      await f.submit("c");
+    }
+    return res;
+  });
+  const rows = await f.results(f.id);
+  assert.ok(changed);
+  assert.equal(rows.find((r) => r.uid === "b").score, 0);
+  const c = rows.find((r) => r.uid === "c");
+  assert.equal(c.state, "submitted");
+  assert.equal(c.released, false);
+  assert.equal(c.finalResult, null);
+  await f.verify(false, "c");
+});
+
+test("crossing the cutoff during a teacher read cannot enable publication or analysis", async (t) => {
+  const f = await setup(t, "manual", "best", "full");
+  const id = await f.make("fixed");
+  f.at("10:05");
+  await ok(await f.start(id));
+  await ok(await f.finish(id));
+  f.at("11:00", -10);
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const res = await send(url, init);
+    if (
+      url.endsWith(":batchGet") &&
+      JSON.parse(init.body).documents[0].endsWith("/tests/" + id)
+    )
+      f.at("11:00", 10);
+    return res;
+  });
+  const first = await f.review(id);
+  assert.equal(first.manual.revision, null);
+  assert.match(first.analysis.reason, /yopilishini/);
+  assert.ok((await f.review(id)).manual.revision);
+});
+
 test("failed schedule commit leaves the old time and journal intact", async (t) => {
   const f = await fixture(t);
   f.at("11:01");

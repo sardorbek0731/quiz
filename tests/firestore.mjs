@@ -30,6 +30,8 @@ const root = "projects/demo-quiz/databases/(default)/documents/";
 // Only the operations exercised by the teacher and student scenarios.
 export function mockFirestore(t) {
   const docs = new Map();
+  const snapshots = new Map();
+  const snapshot = (time) => snapshots.set(time, structuredClone(docs));
   const transactions = new Map();
   let revision = 0;
   function put(path, fields) {
@@ -55,7 +57,7 @@ export function mockFirestore(t) {
       const end = start + Number(params.get("pageSize"));
       assert.ok(end > start);
       const prefix = pathOf(new URL(url).pathname.slice("/v1/".length)) + "/";
-      const members = [...docs]
+      const members = [...(snapshots.get(params.get("readTime")) ?? docs)]
         .filter(([path]) => path.startsWith(prefix))
         .map(([, doc]) => doc);
       return Response.json({
@@ -64,6 +66,7 @@ export function mockFirestore(t) {
       });
     }
     const body = JSON.parse(init.body);
+    const source = snapshots.get(body.readTime) ?? docs;
     if (url.endsWith(":rollback")) {
       transactions.delete(body.transaction);
       return Response.json({});
@@ -72,7 +75,7 @@ export function mockFirestore(t) {
       assert.ok(body.documents.length > 0);
       const rows = body.documents
         .map((name) => {
-          const found = get(pathOf(name));
+          const found = source.get(pathOf(name));
           if (found && body.mask) {
             const fields = Object.fromEntries(
               body.mask.fieldPaths
@@ -139,7 +142,7 @@ export function mockFirestore(t) {
           return value?.integerValue === filter.value.integerValue;
         return value?.stringValue === filter.value.stringValue;
       };
-      for (const [path, document] of docs) {
+      for (const [path, document] of source) {
         if (
           path.split("/")[0] === query.from[0].collectionId &&
           filters.every(({ fieldFilter }) => matches(document, fieldFilter))
@@ -168,7 +171,7 @@ export function mockFirestore(t) {
         const key = (doc) =>
           fieldPath === "__name__"
             ? doc.name
-            : get(pathOf(doc.name)).fields[fieldPath].timestampValue;
+            : source.get(pathOf(doc.name)).fields[fieldPath].timestampValue;
         rows.sort((a, b) =>
           key(a.document) < key(b.document)
             ? -1
@@ -296,5 +299,5 @@ export function mockFirestore(t) {
       commitTime: new Date(Date.now()).toISOString(),
     });
   });
-  return { put, get };
+  return { put, get, snapshot };
 }

@@ -55,6 +55,7 @@ export async function handleMembers(
   request: Request,
   env: Env & ServiceEnv,
   teacherId: string,
+  readTime?: string,
 ) {
   const groupId = new URL(request.url).searchParams.get("groupId") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(groupId)) return fail("Guruh topilmadi", 404);
@@ -65,6 +66,7 @@ export async function handleMembers(
   async function read(path: string) {
     const response = await firestore(env, "batchGet", {
       documents: [`${root}/${path}`],
+      readTime,
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
     const [row] = (await response.json()) as {
@@ -87,6 +89,7 @@ export async function handleMembers(
     const url = new URL(
       `https://firestore.googleapis.com/v1/${root}/groups/${groupId}/members?pageSize=300`,
     );
+    if (readTime) url.searchParams.set("readTime", readTime);
     const headers = { Authorization: `Bearer ${await getAccessToken(env)}` };
     while (true) {
       const response = await fetch(url.href, { headers });

@@ -2,7 +2,7 @@ import { effectiveTest, testWrites } from "./releaseRounds";
 import { groupKeyReady } from "./gradeReadiness";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, type ReadScope } from "./groups";
 import { isId } from "./draft";
 import {
   currentGrade,
@@ -32,12 +32,12 @@ export async function analysisReview(
   slots: Doc[],
   running: boolean,
   keyReady: boolean | null,
-  transaction?: string,
+  scope: ReadScope,
 ) {
   const fields = test.fields;
   const mode = analysisModeOf(fields);
   const openedAt = fields.analysisOpenedAt?.timestampValue;
-  const now = Date.now();
+  const now = "readTime" in scope ? Date.parse(scope.readTime) : Date.now();
   const testId = test.name.split("/").pop()!;
   function blocked() {
     if (fields.status?.stringValue !== "published") return "Test faol emas.";
@@ -72,7 +72,7 @@ export async function analysisReview(
   let conflicts: Awaited<ReturnType<typeof questionConflicts>> = [];
   if (!reason) {
     try {
-      conflicts = await questionConflicts(env, test, transaction);
+      conflicts = await questionConflicts(env, test, scope, now);
     } catch {
       // Boshqa test tekshirilmasa ham o‘qituvchi ballarni ko‘ra oladi.
       reason =
@@ -146,13 +146,9 @@ export async function openAnalysis(
       transaction,
     }).catch(() => null);
     if (keyReady === null) return fail(keyUnavailable, 503);
-    const attempts = await testDocuments(env, testId, "attempts", transaction);
-    const permissions = await testDocuments(
-      env,
-      testId,
-      "permissions",
-      transaction,
-    );
+    const scope = { transaction };
+    const attempts = await testDocuments(env, testId, "attempts", scope);
+    const permissions = await testDocuments(env, testId, "permissions", scope);
     const review = await analysisReview(
       env,
       test,
@@ -160,7 +156,7 @@ export async function openAnalysis(
       permissions,
       job?.fields.status?.stringValue === "running",
       keyReady,
-      transaction,
+      scope,
     );
     if (review.reason) return fail(review.reason);
     if (body.revision !== review.revision) return fail(stale);
