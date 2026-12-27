@@ -1,5 +1,6 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
+import { memberPath, studentCommit } from "./members";
 import type { Env } from "./auth";
 import { usablePermission } from "./permissions";
 import { testKindOf, usageGate } from "./questionUsage";
@@ -395,18 +396,17 @@ export async function startAttempt(
     if (params.has("sync") && attempt.deviceId?.stringValue !== device) {
       return fail("Test boshqa qurilmada ochilgan", 409);
     }
-    const moved = await firestore(env, "commit", {
-      writes: [
-        {
-          update: {
-            name: `${root}/${path}`,
-            fields: { deviceId: text(device), attemptId: text(attemptId) },
-          },
-          updateMask: { fieldPaths: ["deviceId", "attemptId"] },
-          currentDocument: { updateTime: existing.updateTime },
+    const moved = await studentCommit(env, testDoc, uid, [
+      {
+        update: {
+          name: `${root}/${path}`,
+          fields: { deviceId: text(device), attemptId: text(attemptId) },
         },
-      ],
-    });
+        updateMask: { fieldPaths: ["deviceId", "attemptId"] },
+        currentDocument: { updateTime: existing.updateTime },
+      },
+    ]);
+    if (moved.status === 404) return fail("Test topilmadi", 404);
     if (!moved.ok)
       return moved.status === 409 || moved.status === 400
         ? staleAttempt()
@@ -484,11 +484,12 @@ export async function saveAnswer(
     found?: { name: string; fields: Fields; updateTime: string };
   }[];
   const doc = rows.find((row) => row.found?.name === name)?.found;
-  const test = effectiveTest(
+  const testDoc = effectiveTest(
     rows.find((row) => row.found?.name === testName)?.found,
-  )?.fields;
-  if (test?.status.stringValue !== "published")
+  );
+  if (testDoc?.fields.status.stringValue !== "published")
     return fail("Test topilmadi", 404);
+  const test = testDoc.fields;
   if (!doc || !matchesAttempt(request, doc.fields)) return staleAttempt();
   const attempt = doc.fields;
 
@@ -516,27 +517,26 @@ export async function saveAnswer(
     return fail("Javob noto'g'ri");
   }
 
-  const saved = await firestore(env, "commit", {
-    writes: [
-      {
-        update: {
-          name,
-          fields: {
-            answers: {
-              mapValue: {
-                fields: {
-                  [questionId]: { arrayValue: { values: optionIds.map(text) } },
-                },
+  const saved = await studentCommit(env, testDoc, uid, [
+    {
+      update: {
+        name,
+        fields: {
+          answers: {
+            mapValue: {
+              fields: {
+                [questionId]: { arrayValue: { values: optionIds.map(text) } },
               },
             },
           },
         },
-        updateMask: { fieldPaths: [`answers.\`${questionId}\``] },
-        currentDocument: { updateTime: doc.updateTime },
       },
-    ],
-  });
-  if (!saved.ok) return fail("Javob saqlanmadi", 500);
+      updateMask: { fieldPaths: [`answers.\`${questionId}\``] },
+      currentDocument: { updateTime: doc.updateTime },
+    },
+  ]);
+  if (saved.status === 404) return fail("Test topilmadi", 404);
+  if (!saved.ok) return fail("Javob saqlanmadi", 503);
   return Response.json({ ok: true });
 }
 
@@ -551,7 +551,7 @@ export async function finishAttempt(
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-  async function readResult() {
+  async function readResult(retry = false) {
     const pair = await firestore(env, "batchGet", {
       documents: [
         `${root}/attempts/${testId}_${uid}`,
@@ -569,13 +569,30 @@ export async function finishAttempt(
     const testRow = rows.find(
       (r) => r.found?.name === `${root}/tests/${testId}`,
     );
+    const testDoc = effectiveTest(testRow?.found);
+    if (
+      testDoc &&
+      (retry ||
+        (reason === "manual" &&
+          attempt?.fields.status.stringValue === "submitted"))
+    ) {
+      const member = await firestore(env, "batchGet", {
+        documents: [memberPath(testDoc, uid)],
+        mask: { fieldPaths: ["status"] },
+        readTime: testRow?.readTime,
+      });
+      if (!member.ok) throw new Error("A’zolik tekshirilmadi.");
+      const [row] = (await member.json()) as { found?: Doc }[];
+      if (row?.found?.fields.status?.stringValue !== "approved") return;
+    }
     return {
       attempt,
-      testDoc: effectiveTest(testRow?.found),
+      testDoc,
       readAt: snapshotTime(testRow?.readTime),
     };
   }
   const initial = await readResult();
+  if (!initial) return fail("Test topilmadi", 404);
   const attempt = initial.attempt;
   let testDoc = initial.testDoc;
   let readAt = initial.readAt;
@@ -615,6 +632,7 @@ export async function finishAttempt(
       env,
       testDoc,
       attempt,
+      memberPath(testDoc, uid),
       expired ? undefined : now,
     );
     if (saved) {
@@ -622,7 +640,8 @@ export async function finishAttempt(
       if (saved.updateTime) readAt = snapshotTime(saved.updateTime);
     } else {
       // Boshqa so'rov aynan shu urinishni baholab ulgurgan bo'lishi mumkin.
-      const latest = await readResult();
+      const latest = await readResult(true);
+      if (!latest) return fail("Test topilmadi", 404);
       const current = latest.attempt;
       if (!current || attemptIdOf(current.fields) !== expectedId)
         return staleAttempt();

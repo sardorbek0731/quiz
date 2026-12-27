@@ -126,15 +126,21 @@ export async function preserveRound(
 async function gradingData(
   env: Env & ServiceEnv,
   test: Doc,
-  transaction?: string,
+  context: { transaction: string } | { member: string },
 ) {
   const keyName = test.name.replace(
     "/documents/tests/",
     "/documents/testKeys/",
   );
   const response = await firestore(env, "batchGet", {
-    ...(transaction ? { transaction } : { newTransaction: { readWrite: {} } }),
-    documents: [keyName, test.name],
+    ...("transaction" in context
+      ? context
+      : { newTransaction: { readWrite: {} } }),
+    documents: [
+      keyName,
+      test.name,
+      ...("member" in context ? [context.member] : []),
+    ],
   });
   if (!response.ok) throw new Error("Test kaliti o'qilmadi");
   const rows = (await response.json()) as {
@@ -147,8 +153,13 @@ async function gradingData(
     rows.find((row) => row.found?.name === keyName)?.found?.fields,
   );
   return {
-    transaction: transaction ?? rows[0]?.transaction,
-    unchanged: current?.updateTime === test.updateTime,
+    transaction:
+      "transaction" in context ? context.transaction : rows[0]?.transaction,
+    unchanged:
+      current?.updateTime === test.updateTime &&
+      (!("member" in context) ||
+        rows.find((r) => r.found?.name === context.member)?.found?.fields.status
+          ?.stringValue === "approved"),
     keys,
   };
 }
@@ -204,9 +215,12 @@ export async function saveGrade(
   env: Env & ServiceEnv,
   test: Doc,
   attempt: Doc,
+  member: string,
   manualAt?: number,
 ) {
-  const { transaction, unchanged, keys } = await gradingData(env, test);
+  const { transaction, unchanged, keys } = await gradingData(env, test, {
+    member,
+  });
   if (!transaction) return;
   let committed = false;
   try {
@@ -353,7 +367,7 @@ async function releaseNextBatch(
     if (waiting && !expired.length) return "waiting";
     const writes: unknown[] = [];
     if (expired.length) {
-      const { unchanged, keys } = await gradingData(env, test, transaction);
+      const { unchanged, keys } = await gradingData(env, test, { transaction });
       if (!unchanged) return "conflict";
       if (!keys) return "retry";
       for (const doc of expired.slice(0, batchSize)) {

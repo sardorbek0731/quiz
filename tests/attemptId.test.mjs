@@ -360,6 +360,69 @@ test("a start raced by a permission update cannot consume the new opportunity", 
   await ok(await f.start(f.id));
 });
 
+test("removing membership blocks live student actions and cron keeps the last saved answer", async (t) => {
+  const f = await current(t);
+  await ok(await f.firstActions.put());
+  const member =
+    "groups/" +
+    f.db.get("tests/" + f.id).fields.groupId.stringValue +
+    "/members/a";
+  const memberDoc = f.db.get(member);
+  await ok(
+    await firestore(env, "commit", { writes: [{ delete: memberDoc.name }] }),
+  );
+  const original = f.doc();
+  const change = await saveAnswer(
+    f.send(f.first.attemptId, "PUT", "", {
+      questionId: f.first.questions[0].id,
+      optionIds: ["a"],
+    }),
+    env,
+    "a",
+  );
+  assert.equal(change.status, 404);
+  for (const action of ["finish", "resume", "sync", "leave", "result"])
+    assert.equal((await f.firstActions[action]()).status, 404, action);
+  assert.equal(f.doc().updateTime, original.updateTime);
+  f.at("11:01");
+  await tick();
+  assert.equal(f.doc().fields.score.integerValue, "1");
+  assert.equal((await f.firstActions.finish()).status, 404);
+  const row = (await f.results(f.id)).find((s) => s.uid === "a");
+  assert.ok(row.removed);
+  assert.equal(row.score, 1);
+});
+for (const action of ["put", "finish", "leave"])
+  test(
+    "membership change during " + action + " prevents the write",
+    async (t) => {
+      const f = await current(t);
+      const path =
+        "groups/" +
+        f.db.get("tests/" + f.id).fields.groupId.stringValue +
+        "/members/a";
+      const original = f.doc().updateTime;
+      const send = globalThis.fetch;
+      let changed = false;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (!changed && url.endsWith(":commit")) {
+          changed = true;
+          f.db.put(path, {
+            ...f.db.get(path).fields,
+            status: { stringValue: "pending" },
+          });
+        }
+        return send(url, init);
+      });
+      const response = await f.firstActions[action]();
+      assert.ok(changed);
+      assert.ok(!response.ok);
+      assert.equal(f.doc().updateTime, original);
+      assert.deepEqual(await f.collect("attemptFlags"), []);
+      assert.equal((await f.firstActions[action]()).status, 404);
+    },
+  );
+
 test("retake flags are separate even when both starts have exactly the same timestamp", async (t) => {
   const f = await current(t);
   await ok(await f.firstActions.leave());

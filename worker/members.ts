@@ -1,10 +1,55 @@
 import { getAccessToken, type ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
+import type { GradeDoc } from "./grades";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
+
+export function memberPath(test: GradeDoc, uid: string) {
+  const root = test.name.slice(0, test.name.lastIndexOf("/tests/"));
+  return `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
+}
+
+// A’zolik tekshiruv bilan yozuv orasida bekor qilinsa, tranzaksiya saqlanmaydi.
+export async function studentCommit(
+  env: Env & ServiceEnv,
+  test: GradeDoc,
+  uid: string,
+  writes: unknown[],
+) {
+  const member = memberPath(test, uid);
+  const read = await firestore(env, "batchGet", {
+    documents: [member, test.name],
+    mask: { fieldPaths: ["status"] },
+    newTransaction: { readWrite: {} },
+  });
+  if (!read.ok) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+  const rows = (await read.json()) as {
+    transaction?: string;
+    found?: GradeDoc;
+  }[];
+  const transaction = rows[0]?.transaction;
+  if (!transaction) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+  let committed = false;
+  try {
+    const get = (name: string) =>
+      rows.find((r) => r.found?.name === name)?.found;
+    if (
+      get(member)?.fields.status?.stringValue !== "approved" ||
+      get(test.name)?.fields.status?.stringValue !== "published"
+    )
+      return fail("Test topilmadi", 404);
+    if (get(test.name)?.updateTime !== test.updateTime)
+      return fail("Test o‘zgardi. Qayta urinib ko‘ring.", 503);
+    const res = await firestore(env, "commit", { transaction, writes });
+    committed = res.ok;
+    return res;
+  } finally {
+    if (!committed) await firestore(env, "rollback", { transaction });
+  }
+}
 
 export async function handleMembers(
   request: Request,
