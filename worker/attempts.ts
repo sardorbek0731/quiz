@@ -385,6 +385,7 @@ export async function startAttempt(
         mapValue: {
           fields: {
             id: q.id,
+            type: q.type,
             options: { arrayValue: { values: optionIds } },
           },
         },
@@ -511,10 +512,9 @@ export async function saveAnswer(
     baseRevision?: unknown;
     changeId?: unknown;
   } | null;
-  const questionId = String(body?.questionId ?? "");
-  const optionIds = Array.isArray(body?.optionIds)
-    ? [...new Set(body.optionIds.map(String))]
-    : null;
+  const questionId =
+    typeof body?.questionId === "string" ? body.questionId : "";
+  const optionIds = body?.optionIds;
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const name = `${root}/attempts/${testId}_${uid}`;
@@ -556,8 +556,33 @@ export async function saveAnswer(
   const allowed = list(item?.mapValue?.fields?.options).map(
     (v) => v.stringValue,
   );
-  if (!item || !optionIds || !optionIds.every((id) => allowed.includes(id))) {
+  if (
+    !item ||
+    !Array.isArray(optionIds) ||
+    optionIds.length > allowed.length ||
+    !optionIds.every((id) => typeof id === "string" && allowed.includes(id)) ||
+    new Set(optionIds).size !== optionIds.length
+  ) {
     return fail("Javob noto'g'ri");
+  }
+  if (optionIds.length > 1) {
+    let type = item.mapValue?.fields?.type?.stringValue;
+    if (!type) {
+      // Eski urinishlarda savol turi saqlanmagan. Bankdagi keyingi
+      // tahrirlar o‘rniga aynan nashr qilingan nusxadan foydalanamiz.
+      const content = await firestore(env, "batchGet", {
+        documents: [root + "/testContent/" + testId],
+        mask: { fieldPaths: ["questions"] },
+      });
+      if (!content.ok) return fail("Savol turini tekshirib bo‘lmadi.", 503);
+      const [row] = (await content.json()) as { found?: Doc }[];
+      type = list(row?.found?.fields.questions).find(
+        (q) => q.mapValue?.fields?.id.stringValue === questionId,
+      )?.mapValue?.fields?.type?.stringValue;
+    }
+    if (type === "single") return fail("Faqat bitta javobni tanlang.");
+    if (type !== "multiple")
+      return fail("Savol turini tekshirib bo‘lmadi.", 503);
   }
 
   const change = body?.changeId;

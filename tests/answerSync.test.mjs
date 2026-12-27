@@ -46,6 +46,88 @@ async function conflict(response) {
   assert.equal((await response.json()).code, "ANSWER_CHANGED");
 }
 
+for (const legacy of [false, true]) {
+  test(
+    "single choice rejects extra options without changing the saved revision, legacy=" +
+      legacy,
+    async (t) => {
+      const { id, put, doc, sync, finish, session, questionId } =
+        await fixture(t);
+      const entry = doc().fields.order.arrayValue.values[0].mapValue.fields;
+      if (legacy) delete entry.type;
+      const first = await ok(await put(["b"]));
+      const prior = structuredClone(doc());
+      for (const options of [["a", "b"], ["b", "b"], [["a"]], ["other"]]) {
+        assert.equal((await put(options, first.revision)).status, 400);
+        assert.deepEqual(doc(), prior);
+      }
+      const unversioned = req(
+        id,
+        { questionId, type: "multiple", optionIds: ["a", "b"] },
+        "PUT",
+        "",
+        session.attemptId,
+      );
+      assert.equal((await saveAnswer(unversioned, env, "a")).status, 400);
+      assert.equal((await sync()).answerRevisions[questionId], first.revision);
+      const cleared = await ok(await put([], first.revision));
+      assert.deepEqual((await sync()).answers[questionId], []);
+      await ok(await put(["b"], cleared.revision));
+      assert.equal(
+        (await ok(await finish((await sync()).answerRevisions))).score,
+        1,
+      );
+    },
+  );
+}
+
+test("only legacy multi-select saves need the immutable question snapshot", async (t) => {
+  const f = await setup(t, "instant");
+  const id = await f.make("fixed");
+  const content = f.db.get("testContent/" + id).fields;
+  content.questions.arrayValue.values[0].mapValue.fields.type.stringValue =
+    "multiple";
+  f.at("10:10");
+  const session = await ok(await f.start(id));
+  const questionId = session.questions[0].id;
+  const doc = () => f.db.get("attempts/" + id + "_a");
+  const save = (optionIds, baseRevision = null) =>
+    saveAnswer(
+      req(
+        id,
+        { questionId, optionIds, baseRevision, changeId: crypto.randomUUID() },
+        "PUT",
+        "",
+        session.attemptId,
+      ),
+      env,
+      "a",
+    );
+  const send = globalThis.fetch;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      url.endsWith(":batchGet") &&
+      JSON.parse(init.body).documents.some((name) =>
+        name.endsWith("/testContent/" + id),
+      )
+    ) {
+      if (++reads === 2) return Response.json({}, { status: 503 });
+    }
+    return send(url, init);
+  });
+  const first = await ok(await save(["a", "b"]));
+  assert.equal(reads, 0);
+  delete doc().fields.order.arrayValue.values[0].mapValue.fields.type;
+  const next = await ok(await save(["b", "a"], first.revision));
+  assert.equal(reads, 1);
+  const prior = structuredClone(doc());
+  assert.equal((await save(["a", "b"], next.revision)).status, 503);
+  assert.deepEqual(doc(), prior);
+  await ok(await save(["b"], next.revision));
+  assert.equal(reads, 2);
+});
+
 test("an old tab cannot retry over a newer answer or submit an unseen change", async (t) => {
   const { put, sync, finish, session, questionId, doc } = await fixture(t);
   const other = await sync();
