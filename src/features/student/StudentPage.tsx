@@ -17,9 +17,11 @@ const waitingMessages = {
 
 function RefreshResult({
   testId,
+  attemptId,
   onResult,
 }: {
   testId: string;
+  attemptId: string;
   onResult: (result: Result) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -30,7 +32,7 @@ function RefreshResult({
     try {
       const response = await api(
         `/api/student/attempt?testId=${testId}&result=1`,
-        { method: "POST" },
+        { method: "POST", headers: { "X-Attempt-Id": attemptId } },
       );
       const data = await response.json();
       if (response.ok && data.finished) onResult(data);
@@ -123,6 +125,7 @@ export function StudentPage() {
         )}
         <RefreshResult
           testId={result.testId}
+          attemptId={result.attemptId}
           onResult={(updated) =>
             setResult((current) => (current === result ? updated : current))
           }
@@ -141,6 +144,7 @@ export function StudentPage() {
   if (attempt) {
     return (
       <TakeTest
+        key={attempt.attemptId}
         attempt={attempt}
         onExit={() => setAttempt(null)}
         onFinish={setResult}

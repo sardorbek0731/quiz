@@ -4,6 +4,7 @@ import type { Attempt, Result } from "./TakeTest";
 
 interface Test {
   id: string;
+  attemptId?: string;
   title: string;
   groupName: string;
   duration: number;
@@ -74,6 +75,8 @@ export function StudentTests({
     setError("");
     try {
       const path = `/api/student/attempt?testId=${test.id}`;
+      const attemptId = test.attemptId;
+      let revision: string | undefined;
       if (test.state === "open") {
         const response = await api(path + "&preview=1", { method: "POST" });
         const preview = await response.json();
@@ -82,19 +85,29 @@ export function StudentTests({
           setVersion((v) => v + 1);
           return;
         }
-        if (
-          !preview.alreadyStarted &&
-          !confirm(startMessage(test.title, preview))
-        )
+        if (preview.alreadyStarted) {
+          setError(
+            "Test allaqachon boshlangan. Ro‘yxatdan joriy urinishni oching.",
+          );
+          setVersion((v) => v + 1);
           return;
+        }
+        if (!confirm(startMessage(test.title, preview))) return;
+        revision = preview.startRevision;
+      }
+      if (!attemptId && !revision) {
+        setError("Test holati o‘zgardi. Testlarni yangilang.");
+        setVersion((v) => v + 1);
+        return;
       }
       const query =
-        test.state === "done"
-          ? "&result=1"
-          : test.state === "resume"
-            ? "&resume=1"
-            : "";
-      const response = await api(path + query, { method: "POST" });
+        test.state === "done" ? "&result=1" : attemptId ? "&resume=1" : "";
+      const response = await api(path + query, {
+        method: "POST",
+        headers: attemptId
+          ? { "X-Attempt-Id": attemptId }
+          : { "X-Start-Revision": revision! },
+      });
       const data = await response.json();
       if (response.ok) return onStart(data);
       setError(data.error);

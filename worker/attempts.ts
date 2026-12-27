@@ -2,7 +2,15 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { resultWait, saveGrade } from "./resultRelease";
-import { attemptChange, currentGrade, versionOf } from "./grades";
+import {
+  attemptChange,
+  currentGrade,
+  versionOf,
+  list,
+  type GradeDoc as Doc,
+  type GradeFields as Fields,
+} from "./grades";
+import { attemptIdOf, matchesAttempt, staleAttempt } from "./attemptId";
 import {
   answersClosed,
   attemptDeadline,
@@ -11,20 +19,74 @@ import {
   timingMode,
 } from "./timing";
 
-type Value = {
-  stringValue?: string;
-  integerValue?: string;
-  booleanValue?: boolean;
-  timestampValue?: string;
-  arrayValue?: { values?: Value[] };
-  mapValue?: { fields?: Record<string, Value> };
-};
-type Fields = Record<string, Value>;
-
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
-const text = (value: string): Value => ({ stringValue: value });
-const list = (value?: Value) => value?.arrayValue?.values ?? [];
+const text = (value: string) => ({ stringValue: value });
+
+// Eski "Boshlash" so'rovi keyinchalik berilgan ruxsatdan foydalana olmasin.
+function isRetake(permission: Doc | undefined, now: number) {
+  return now < Date.parse(permission?.fields.expiresAt?.timestampValue ?? "");
+}
+function startRevision(test: Doc, permission: Doc | undefined, now: number) {
+  return [
+    test.updateTime,
+    permission?.updateTime ?? "first",
+    isRetake(permission, now) ? "retake" : "normal",
+  ].join("_");
+}
+
+async function createAttempt(
+  env: Env & ServiceEnv,
+  root: string,
+  testId: string,
+  uid: string,
+  test: Doc,
+  revision: string,
+  fields: Fields,
+) {
+  const memberName = `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
+  const permissionName = `${root}/permissions/${testId}_${uid}`;
+  const response = await firestore(env, "batchGet", {
+    documents: [test.name, memberName, permissionName],
+    newTransaction: { readWrite: {} },
+  });
+  if (!response.ok) return fail("Testni boshlashda xatolik yuz berdi.", 503);
+  const rows = (await response.json()) as {
+    transaction?: string;
+    found?: Doc;
+  }[];
+  const transaction = rows[0]?.transaction;
+  if (!transaction) return fail("Testni boshlashda xatolik yuz berdi.", 503);
+  let committed = false;
+  try {
+    const get = (name: string) =>
+      rows.find((r) => r.found?.name === name)?.found;
+    const current = get(test.name);
+    if (
+      !current ||
+      get(memberName)?.fields.status?.stringValue !== "approved" ||
+      startRevision(current, get(permissionName), Date.now()) !== revision
+    )
+      return staleAttempt();
+    const result = await firestore(env, "commit", {
+      transaction,
+      writes: [
+        {
+          update: { name: `${root}/attempts/${testId}_${uid}`, fields },
+          currentDocument: { exists: false },
+        },
+        attemptChange(root, testId),
+      ],
+    });
+    committed = result.ok;
+    if (!committed)
+      return result.status === 409 || result.status === 400
+        ? staleAttempt()
+        : fail("Test boshlanmadi, qayta urinib ko‘ring.", 503);
+  } finally {
+    if (!committed) await firestore(env, "rollback", { transaction });
+  }
+}
 
 function shuffled<T>(items: T[]) {
   const copy = [...items];
@@ -49,39 +111,55 @@ export async function startAttempt(
       documents: [`${root}/${path}`],
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const [row] = (await response.json()) as { found?: { fields: Fields } }[];
-    return row.found?.fields;
+    const [row] = (await response.json()) as { found?: Doc }[];
+    return row.found;
   }
 
-  const test = await read(`tests/${testId}`);
-  if (test?.status.stringValue !== "published")
+  const testDoc = await read(`tests/${testId}`);
+  if (testDoc?.fields.status.stringValue !== "published")
     return fail("Test topilmadi", 404);
+  const test = testDoc.fields;
   const member = await read(
     `groups/${test.groupId.stringValue}/members/${uid}`,
   );
-  if (member?.status.stringValue !== "approved")
+  if (member?.fields.status.stringValue !== "approved")
     return fail("Test topilmadi", 404);
 
   const params = new URL(request.url).searchParams;
   if (params.has("result")) return finishAttempt(request, env, uid, "result");
   const preview = params.has("preview");
   const path = `attempts/${testId}_${uid}`;
-  let attempt = await read(path);
-  if (preview && attempt) return Response.json({ alreadyStarted: true });
-  if (!attempt && params.has("sync")) return fail("Urinish topilmadi", 404);
-  if (!attempt && params.has("resume"))
-    return fail("Test holati o'zgardi. Ro'yxatni tekshiring.");
+  const existing = await read(path);
+  let attempt = existing?.fields;
+  if (preview && attempt)
+    return Response.json({
+      alreadyStarted: true,
+      attemptId: attemptIdOf(attempt),
+    });
+  if (attempt && !matchesAttempt(request, attempt)) return staleAttempt();
+  if (
+    !attempt &&
+    (params.has("sync") ||
+      params.has("resume") ||
+      request.headers.has("X-Attempt-Id"))
+  )
+    return staleAttempt();
 
-  const content = preview ? undefined : await read(`testContent/${testId}`);
+  const content = preview
+    ? undefined
+    : (await read(`testContent/${testId}`))?.fields;
   if (!preview && !content) throw new Error("Test savollari topilmadi");
   const questions = list(content?.questions).map((v) => v.mapValue!.fields!);
 
+  const device = request.headers.get("X-Device") ?? "";
   if (!attempt) {
     const permission = await read(`permissions/${testId}_${uid}`);
     const now = Date.now();
+    const revision = startRevision(testDoc, permission, now);
+    if (!preview && request.headers.get("X-Start-Revision") !== revision)
+      return staleAttempt();
     const closesAt = Date.parse(test.closesAt.timestampValue!);
-    const retake =
-      now < Date.parse(permission?.expiresAt?.timestampValue ?? "");
+    const retake = isRetake(permission, now);
     if (!retake && now < Date.parse(test.opensAt.timestampValue!))
       return fail("Test hali ochilmagan");
     if (!retake && now >= closesAt) return fail("Test yopilgan");
@@ -89,6 +167,7 @@ export async function startAttempt(
     const deadline = initialDeadline(test, mode, now);
     if (preview) {
       return Response.json({
+        startRevision: revision,
         availableMs: deadline - now,
         timingMode: mode,
         closesAt: test.closesAt.timestampValue,
@@ -121,41 +200,42 @@ export async function startAttempt(
       timingMode: text(mode),
       deadline: { timestampValue: new Date(deadline).toISOString() },
     };
-    await firestore(env, "commit", {
-      writes: [
-        {
-          update: {
-            name: `${root}/${path}`,
-            fields: {
-              testId: text(testId),
-              studentId: text(uid),
-              teacherId: test.teacherId,
-              ...timing,
-              nextGradeAt: nextGradeAt(test, timing),
-              status: text("active"),
-              order: { arrayValue: { values: order } },
-              answers: { mapValue: { fields: {} } },
-            },
-          },
-          currentDocument: { exists: false },
-        },
-        attemptChange(root, testId),
-      ],
-    });
-    // Ikki marta bosilgan bo'lsa ham bitta urinish qoladi
-    attempt = await read(path);
-    if (!attempt) return fail("Test boshlanmadi, qayta urinib ko'ring", 500);
+    attempt = {
+      attemptId: text(crypto.randomUUID()),
+      deviceId: text(device),
+      testId: text(testId),
+      studentId: text(uid),
+      teacherId: test.teacherId,
+      ...timing,
+      nextGradeAt: nextGradeAt(test, timing),
+      status: text("active"),
+      order: { arrayValue: { values: order } },
+      answers: { mapValue: { fields: {} } },
+    };
+    const error = await createAttempt(
+      env,
+      root,
+      testId,
+      uid,
+      testDoc,
+      revision,
+      attempt,
+    );
+    if (error) return error;
   }
 
+  const attemptId = attemptIdOf(attempt);
   const remaining = attemptDeadline(test, attempt) - Date.now();
   if (attempt.status.stringValue !== "active" || remaining <= 0) {
-    return finishAttempt(request, env, uid, "expired");
+    return finishAttempt(request, env, uid, "expired", attemptId);
   }
 
   // Oxirgi ochgan qurilma faol bo'ladi
-  const device = request.headers.get("X-Device") ?? "";
-  if (attempt.deviceId?.stringValue !== device) {
-    if (params.has("sync")) {
+  if (
+    existing &&
+    (attempt.deviceId?.stringValue !== device || !attempt.attemptId)
+  ) {
+    if (params.has("sync") && attempt.deviceId?.stringValue !== device) {
       return fail("Test boshqa qurilmada ochilgan", 409);
     }
     const moved = await firestore(env, "commit", {
@@ -163,19 +243,23 @@ export async function startAttempt(
         {
           update: {
             name: `${root}/${path}`,
-            fields: { deviceId: text(device) },
+            fields: { deviceId: text(device), attemptId: text(attemptId) },
           },
-          updateMask: { fieldPaths: ["deviceId"] },
-          currentDocument: { exists: true },
+          updateMask: { fieldPaths: ["deviceId", "attemptId"] },
+          currentDocument: { updateTime: existing.updateTime },
         },
       ],
     });
-    if (!moved.ok) return fail("Testni ochib bo'lmadi", 500);
+    if (!moved.ok)
+      return moved.status === 409 || moved.status === 400
+        ? staleAttempt()
+        : fail("Testni ochib bo'lmadi", 500);
   }
 
   const byId = new Map(questions.map((q) => [q.id.stringValue!, q]));
   return Response.json({
     testId,
+    attemptId,
     answers: Object.fromEntries(
       Object.entries(attempt.answers?.mapValue?.fields ?? {}).map(
         ([id, value]) => [id, list(value).map((v) => v.stringValue)],
@@ -236,7 +320,7 @@ export async function saveAnswer(
   const test = rows.find((row) => row.found?.name === testName)?.found?.fields;
   if (test?.status.stringValue !== "published")
     return fail("Test topilmadi", 404);
-  if (!doc) return fail("Urinish topilmadi", 404);
+  if (!doc || !matchesAttempt(request, doc.fields)) return staleAttempt();
   const attempt = doc.fields;
 
   if (
@@ -292,6 +376,7 @@ export async function finishAttempt(
   env: Env & ServiceEnv,
   uid: string,
   reason: "manual" | "expired" | "result" = "manual",
+  expectedId = request.headers.get("X-Attempt-Id"),
 ) {
   const testId = new URL(request.url).searchParams.get("testId") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
@@ -319,8 +404,10 @@ export async function finishAttempt(
   const initial = await readResult();
   const attempt = initial.attempt;
   let testDoc = initial.testDoc;
-  if (!attempt || testDoc?.fields.status.stringValue !== "published")
+  if (testDoc?.fields.status.stringValue !== "published")
     return fail("Urinish topilmadi", 404);
+  if (!attempt || attemptIdOf(attempt.fields) !== expectedId)
+    return staleAttempt();
   const test = testDoc.fields;
 
   let submitted = attempt.fields;
@@ -339,7 +426,7 @@ export async function finishAttempt(
           reason === "expired" &&
           new URL(request.url).searchParams.has("sync")
         )
-          return Response.json({ remaining: 0 });
+          return Response.json({ remaining: 0, attemptId: expectedId });
         return fail(
           "Oxirgi javoblar saqlanmoqda. Birozdan so'ng qayta tekshiring.",
           425,
@@ -360,11 +447,9 @@ export async function finishAttempt(
       // Boshqa so'rov aynan shu urinishni baholab ulgurgan bo'lishi mumkin.
       const latest = await readResult();
       const current = latest.attempt;
-      if (
-        current?.fields.status.stringValue !== "submitted" ||
-        current.fields.startedAt?.timestampValue !==
-          attempt.fields.startedAt?.timestampValue
-      )
+      if (!current || attemptIdOf(current.fields) !== expectedId)
+        return staleAttempt();
+      if (current.fields.status.stringValue !== "submitted")
         return fail("Yakunlanmadi, qayta urinib ko'ring", 503);
       submitted = current.fields;
       testDoc = latest.testDoc;
@@ -385,6 +470,7 @@ export async function finishAttempt(
   return Response.json({
     finished: true,
     testId,
+    attemptId: expectedId,
     title: test.title.stringValue,
     total: Number(
       submitted.total?.integerValue ?? list(attempt.fields.order).length,

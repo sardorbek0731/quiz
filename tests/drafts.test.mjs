@@ -275,17 +275,32 @@ test("legacy drafts need a first review, stale editors cannot overwrite it", asy
   await ok(await publish(id));
 });
 
-const begin = async (id, device) =>
-  ok(
+const begin = async (id, device) => {
+  const info = await ok(
     await startAttempt(
-      new Request("https://quiz.invalid/?testId=" + id, {
+      new Request("https://quiz.invalid/?testId=" + id + "&preview=1", {
         method: "POST",
-        headers: { "X-Device": device },
       }),
       env,
       student,
     ),
   );
+  return ok(
+    await startAttempt(
+      new Request("https://quiz.invalid/?testId=" + id, {
+        method: "POST",
+        headers: {
+          "X-Device": device,
+          ...(info.attemptId
+            ? { "X-Attempt-Id": info.attemptId }
+            : { "X-Start-Revision": info.startRevision }),
+        },
+      }),
+      env,
+      student,
+    ),
+  );
+};
 
 for (const shuffleQuestions of [true, false]) {
   for (const shuffleOptions of [true, false]) {
@@ -343,10 +358,10 @@ test("grading follows option IDs after both shuffles and a device change", async
   const req = (device, answer) =>
     new Request("https://quiz.invalid/?testId=" + id, {
       method: "POST",
-      headers: { "X-Device": device },
+      headers: { "X-Device": device, "X-Attempt-Id": attemptId },
       body: JSON.stringify(answer),
     });
-  const { questions } = await begin(id, "phone");
+  const { questions, attemptId } = await begin(id, "phone");
   const [first, second] = questions;
   assert.equal(first.options[0].text, "B");
   await ok(

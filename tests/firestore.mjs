@@ -205,7 +205,7 @@ export function mockFirestore(t) {
         const answers = { ...old.answers.mapValue.fields, ...changes };
         put(path, { ...old, answers: { mapValue: { fields: answers } } });
       } else if (w.updateMask) {
-        const merged = { ...get(path).fields, ...fields };
+        const merged = { ...get(path)?.fields, ...fields };
         for (const key of w.updateMask.fieldPaths) {
           if (!(key in fields)) {
             assert.equal(key, "nextGradeAt");
@@ -214,6 +214,16 @@ export function mockFirestore(t) {
         }
         for (const key of Object.keys(fields))
           assert.ok(w.updateMask.fieldPaths.includes(key));
+        for (const transform of w.updateTransforms ?? []) {
+          const { fieldPath, increment } = transform;
+          assert.equal(fieldPath, "leaves");
+          merged[fieldPath] = {
+            integerValue: String(
+              Number(merged[fieldPath]?.integerValue ?? 0) +
+                Number(increment.integerValue),
+            ),
+          };
+        }
         put(path, merged);
       } else {
         put(path, fields);

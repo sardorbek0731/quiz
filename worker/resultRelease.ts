@@ -1,3 +1,4 @@
+import { readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import type { Env } from "./auth";
 import { firestore } from "./groups";
@@ -109,9 +110,11 @@ export function gradeAttempt(
       : manualAt >= deadline)
   )
     return;
+  const attemptId = readAttemptId(attempt.fields);
   const grade = calculateScore(attempt.fields, keys);
-  if (!grade) return;
+  if (!attemptId || !grade) return;
   const fields = {
+    attemptId: { stringValue: attemptId },
     status: { stringValue: "submitted" },
     score: { integerValue: String(grade.score) },
     total: { integerValue: String(grade.total) },

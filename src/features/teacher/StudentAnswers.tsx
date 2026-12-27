@@ -12,21 +12,27 @@ interface Answer {
 export function StudentAnswers({
   testId,
   studentId,
+  attemptId,
 }: {
   testId: string;
   studentId: string;
+  attemptId: string;
 }) {
   const [answers, setAnswers] = useState<Answer[] | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    api(`/api/teacher/answers?testId=${testId}&studentId=${studentId}`)
+    api(`/api/teacher/answers?testId=${testId}&studentId=${studentId}`, {
+      headers: { "X-Attempt-Id": attemptId },
+    })
       .then(async (response) => {
+        if (response.status === 412)
+          return setError("Urinish o‘zgardi. Natijalarni yangilang.");
         if (!response.ok) throw new Error();
         setAnswers(await response.json());
       })
       .catch(() => setError("Javoblarni yuklab bo'lmadi"));
-  }, [testId, studentId]);
+  }, [testId, studentId, attemptId]);
 
   if (!answers) return <p>{error || "Yuklanmoqda..."}</p>;
 

@@ -145,6 +145,18 @@ Masalan, 27 ta natija e’lon qilingach, bir o‘quvchi qayta topshirdi. Qolgan 
 - `currentGrade` bahoni testdagi `gradeSet` ga qarab tanlaydi. `stagedGrade` faqat shu hisoblash faollashganda ko‘rinadi. Keyingi hisoblashda joriy ball asosiy maydonlarga o‘tkaziladi. Shu sababli faqat `attempts.score` maydonini o‘qish yetarli emas.
 - O‘qituvchi oynasi ochiq bo‘lsa, hisoblash ketma-ket davom etadi. Bir daqiqa davomida siljish bo‘lmasa, fon vazifasi bir chaqiruvda ikkita tasdiqlangan ishning har biridan bitta qismni davom ettiradi. Tasdiqlanmagan hisobot avtomatik ishga tushmaydi.
 
+### 1.5.5.1. Har bir urinishga alohida identifikator
+
+**Kelishildi (C varianti, birinchi qism).** Server yangi urinish yaratganda `attemptId` uchun UUID ajratadi. Test qayta ochilganda, boshqa qurilmada davom ettirilganda, vaqt qo‘shilganda, baholanganda, qayta hisoblanganda va tarixga ko‘chirilganda shu ID saqlanadi. Qayta ishlash boshlansa, yangi ID beriladi. Ikkala urinish aynan bir vaqtda boshlangan bo‘lsa ham ularni farqlash mumkin.
+
+- Testni boshlashdan oldingi ko‘rib chiqish urinish yaratmaydi. Brauzer test va unga tegishli ruxsat holatini ifodalovchi `startRevision` qiymatini oladi. Yangi urinish yaratishda `X-Start-Revision` yuboriladi. Server test, a’zolik va ruxsatni tranzaksiyada qayta tekshiradi. Bir vaqtning o‘zida kelgan ikki so‘rov bitta urinish yaratadi.
+- Testlar va natijalar ro‘yxatida joriy urinish ID si beriladi. Davom ettirish, taymerni tekshirish, javob saqlash, yakunlash, natijani yangilash va oynadan chiqish so‘rovlari `X-Attempt-Id` bilan yuboriladi. O‘qituvchi ham javoblarni ko‘rish, vaqt qo‘shish va qayta ishlashga ruxsat berishda shu ID ni yuboradi. Joriy urinish bo‘lmasa, ruxsat berishda `none` qiymati ishlatiladi. Server ushbu holatni ham tranzaksiyada tekshiradi.
+- Eski yoki yetishmayotgan identifikator bilan joriy urinishga murojaat qilinganda server `412 STALE_ATTEMPT` qaytaradi. O‘quvchi ro‘yxatni yangilab, kerakli urinishni ochadi. Qurilma almashgan bo‘lsa, avvalgi `409` qoidasi saqlanadi.
+- Oynadan chiqishlar, qo‘shimcha vaqt, avtomatik baholash va qayta hisoblash yozuvlari tegishli urinishga bog‘lanadi. Fon vazifasi navbatdagi urinish almashib qolgan bo‘lsa, yangi urinishni o‘sha eski so‘rovda yakunlamaydi.
+- Avvalgi joriy hujjatda ID bo‘lmasa, test, o‘quvchi va boshlanish vaqtidan barqaror `legacy-` identifikatori olinadi. Oldin arxivlangan urinishda ID bo‘lmasa, arxivdagi hujjat nomi ishlatiladi. Eski ma’lumotlarni oldindan ko‘chirish shart emas. Yangi server va brauzer kodini birga chiqarish kerak. Yangilanishdan oldin ochilgan sahifani qayta yuklash talab qilinishi mumkin.
+
+Bu qismda joriy urinish hamon `attempts/{testId}_{studentId}` manzilida saqlanadi. Ruxsat berilganda avvalgi urinishni tarixga ko‘chirish va 24 soatlik muddat qoidalari 1.5.5.2 da alohida ko‘riladi.
+
 ## Mahalliy tekshiruv
 
 Node.js 24 bilan loyiha papkasida `npm test` buyrug‘ini ishga tushiring. Sinovlar server funksiyalarini chaqiradi va Firestore javoblarini xotirada taqlid qiladi. Haqiqiy bazaga ulanilmaydi. Lint va build uchun `npm run lint` hamda `npm run build` buyruqlari ishlatiladi.

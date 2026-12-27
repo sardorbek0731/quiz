@@ -1,3 +1,4 @@
+import { attemptIdOf, matchesAttempt, staleAttempt } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
@@ -24,22 +25,29 @@ export async function recordLeave(
     };
   }[];
   const attempt = row.found?.fields;
-  if (attempt?.status.stringValue !== "active")
-    return fail("Faol urinish yo'q");
+  if (!attempt || !matchesAttempt(request, attempt)) return staleAttempt();
+  if (attempt.status.stringValue !== "active") return fail("Faol urinish yo'q");
 
   const startedAt = attempt.startedAt.timestampValue!;
+  const attemptId = attemptIdOf(attempt);
+  const flagId = attemptId.startsWith("legacy-")
+    ? Date.parse(startedAt)
+    : attemptId;
   const saved = await firestore(env, "commit", {
     writes: [
       {
         update: {
-          name: `${root}/attemptFlags/${testId}_${uid}_${Date.parse(startedAt)}`,
+          name: `${root}/attemptFlags/${testId}_${uid}_${flagId}`,
           fields: {
+            attemptId: { stringValue: attemptId },
             testId: { stringValue: testId },
             studentId: { stringValue: uid },
             startedAt: { stringValue: startedAt },
           },
         },
-        updateMask: { fieldPaths: ["testId", "studentId", "startedAt"] },
+        updateMask: {
+          fieldPaths: ["testId", "studentId", "startedAt", "attemptId"],
+        },
         updateTransforms: [
           { fieldPath: "leaves", increment: { integerValue: "1" } },
         ],

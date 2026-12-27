@@ -16,6 +16,8 @@ export type ResultDoc = GradeDoc;
 // Ro'yxat va e'lon uchun savollar tartibi yoki o'quvchi javoblarini yuklamaymiz.
 const resultFields = {
   attempts: [
+    "attemptId",
+    "testId",
     "studentId",
     "startedAt",
     "status",
@@ -29,6 +31,7 @@ const resultFields = {
     "resultsRound",
   ],
   attemptHistory: [
+    "attemptId",
     "studentId",
     "startedAt",
     "score",
@@ -37,7 +40,7 @@ const resultFields = {
     "stagedGrade",
   ],
   permissions: ["studentId", "expiresAt"],
-  attemptFlags: ["studentId", "startedAt", "leaves"],
+  attemptFlags: ["studentId", "startedAt", "attemptId", "leaves"],
 };
 
 export async function testDocuments(

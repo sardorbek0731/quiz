@@ -1,3 +1,4 @@
+import { matchesAttempt, staleAttempt } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
@@ -58,6 +59,7 @@ export async function studentAnswers(
   ) {
     return fail("Urinish topilmadi", 404);
   }
+  if (!matchesAttempt(request, attempt)) return staleAttempt();
   if (attempt.status.stringValue !== "submitted")
     return fail("Urinish hali yakunlanmagan");
 

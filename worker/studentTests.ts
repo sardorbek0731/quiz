@@ -1,3 +1,4 @@
+import { attemptIdOf } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
@@ -104,7 +105,12 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
       else if (now >= Date.parse(test.closesAt)) state = "missed";
       else state = now < Date.parse(test.opensAt) ? "upcoming" : "open";
 
-      return { ...test, state, retake: !attempt && retake };
+      return {
+        ...test,
+        state,
+        retake: !attempt && retake,
+        attemptId: attempt ? attemptIdOf(attempt) : undefined,
+      };
     }),
   );
 }

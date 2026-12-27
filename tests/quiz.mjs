@@ -18,10 +18,13 @@ const { handleResults } = await import("../worker/results.ts");
 export const minute = 60_000;
 export const iso = (time) => "2032-10-05T" + time + ":00.000Z";
 const str = (stringValue) => ({ stringValue });
-export const req = (id, body, method = "POST", query = "") =>
+export const req = (id, body, method = "POST", query = "", attemptId) =>
   new Request("https://quiz.invalid/?testId=" + id + "&id=" + id + query, {
     method,
-    headers: { "X-Device": "phone" },
+    headers: {
+      "X-Device": "phone",
+      ...(attemptId && { "X-Attempt-Id": attemptId }),
+    },
     body: JSON.stringify(body),
   });
 export async function ok(response) {
@@ -88,7 +91,41 @@ export async function setup(t, results) {
   };
   const review = async (id) =>
     ok(await handleResults(req(id, undefined, "GET"), env, teacher));
+  const activeId = (id, uid = "a") =>
+    db.get("attempts/" + id + "_" + uid)?.fields.attemptId?.stringValue;
+  async function start(id, uid = "a", query = "") {
+    if (query)
+      return startAttempt(
+        req(
+          id,
+          undefined,
+          "POST",
+          query,
+          query.includes("preview") ? undefined : activeId(id, uid),
+        ),
+        env,
+        uid,
+      );
+    const preview = await startAttempt(
+      req(id, undefined, "POST", "&preview=1"),
+      env,
+      uid,
+    );
+    if (!preview.ok) return preview;
+    const info = await preview.json();
+    const request = req(
+      id,
+      undefined,
+      "POST",
+      info.alreadyStarted ? "&resume=1" : "",
+      info.attemptId,
+    );
+    if (info.startRevision)
+      request.headers.set("X-Start-Revision", info.startRevision);
+    return startAttempt(request, env, uid);
+  }
   return {
+    activeId,
     db,
     at,
     save,
@@ -104,7 +141,13 @@ export async function setup(t, results) {
     },
     retake: (id, uid) =>
       handleResults(
-        req(id, undefined, "POST", "&studentId=" + uid),
+        req(
+          id,
+          undefined,
+          "POST",
+          "&studentId=" + uid,
+          activeId(id, uid) ?? "none",
+        ),
         env,
         teacher,
       ),
@@ -112,16 +155,25 @@ export async function setup(t, results) {
       controlTest(req(id, { action: "cancel" }, "PATCH"), env, teacher),
     results: async (id) => (await review(id)).students,
     list: async (uid = "a") => ok(await listStudentTests(env, uid)),
-    start: (id, uid = "a", query = "") =>
-      startAttempt(req(id, undefined, "POST", query), env, uid),
+    start,
     answer: (id, uid = "a") =>
       saveAnswer(
-        req(id, { questionId: q.id, optionIds: ["b"] }, "PUT"),
+        req(
+          id,
+          { questionId: q.id, optionIds: ["b"] },
+          "PUT",
+          "",
+          activeId(id, uid),
+        ),
         env,
         uid,
       ),
     finish: (id, uid = "a") =>
-      finishAttempt(req(id, undefined, "PATCH"), env, uid),
+      finishAttempt(
+        req(id, undefined, "PATCH", "", activeId(id, uid)),
+        env,
+        uid,
+      ),
     edit: (id, close) =>
       controlTest(
         req(
@@ -135,6 +187,10 @@ export async function setup(t, results) {
         teacher,
       ),
     extra: (id, minutes) =>
-      addTime(req(id, { minutes }, "POST", "&studentId=a"), env, teacher),
+      addTime(
+        req(id, { minutes }, "POST", "&studentId=a", activeId(id)),
+        env,
+        teacher,
+      ),
   };
 }

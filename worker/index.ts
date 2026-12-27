@@ -129,14 +129,6 @@ async function route(
     return listStudentTests(env, student.uid);
   }
 
-  if (pathname === "/api/student/attempt" && request.method === "POST") {
-    const student = await getUser(request, env, "student");
-    if (!student) {
-      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
-    }
-    return startAttempt(request, env, student.uid);
-  }
-
   if (pathname === "/api/student/attempt") {
     const student = await getUser(request, env, "student");
     if (!student) {

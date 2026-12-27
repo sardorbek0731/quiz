@@ -54,7 +54,13 @@ test("multiple answers compare by option IDs, ignoring order but not missing cho
   await ok(await f.start(f.id));
   await ok(
     await saveAnswer(
-      req(f.id, { questionId: f.questionId, optionIds: ["a", "b"] }, "PUT"),
+      req(
+        f.id,
+        { questionId: f.questionId, optionIds: ["a", "b"] },
+        "PUT",
+        "",
+        f.activeId(f.id),
+      ),
       env,
       "a",
     ),
@@ -129,7 +135,13 @@ async function prepare(t, mode = "instant", submit = true) {
     if (chosen)
       await ok(
         await saveAnswer(
-          req(id, { questionId, optionIds: [chosen] }, "PUT"),
+          req(
+            id,
+            { questionId, optionIds: [chosen] },
+            "PUT",
+            "",
+            f.activeId(id, uid),
+          ),
           env,
           uid,
         ),
@@ -163,7 +175,7 @@ async function prepare(t, mode = "instant", submit = true) {
   const details = async () =>
     ok(
       await studentAnswers(
-        req(id, undefined, "GET", "&studentId=a"),
+        req(id, undefined, "GET", "&studentId=a", f.activeId(id)),
         env,
         "owner",
       ),

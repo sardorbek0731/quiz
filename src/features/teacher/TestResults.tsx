@@ -21,6 +21,7 @@ interface Results {
   manual?: ManualReview;
   students: {
     uid: string;
+    attemptId?: string;
     name: string;
     state: "notStarted" | "active" | "expired" | "submitted" | "ungraded";
     released?: boolean;
@@ -145,18 +146,21 @@ export function TestResults({
     };
   }, [url, version]);
 
-  async function post(path: string, body?: unknown) {
+  async function post(path: string, body?: unknown, attemptId?: string) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
       const response = await api(path, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(attemptId && { "X-Attempt-Id": attemptId }),
+        },
         body: body ? JSON.stringify(body) : undefined,
       });
       if (!response.ok) {
-        if (path === url) setData(null);
+        if (path === url || response.status === 412) setData(null);
         setError(((await response.json()) as { error: string }).error);
         return;
       }
@@ -207,7 +211,11 @@ export function TestResults({
                         disabled={busy}
                         onClick={() =>
                           confirm("Qayta ishlashga ruxsat berilsinmi?") &&
-                          post(`${url}&studentId=${s.uid}`)
+                          post(
+                            `${url}&studentId=${s.uid}`,
+                            undefined,
+                            s.attemptId ?? "none",
+                          )
                         }
                       >
                         Qayta ishlashga ruxsat
@@ -219,6 +227,7 @@ export function TestResults({
                       post(
                         `/api/teacher/time?testId=${testId}&studentId=${s.uid}`,
                         { minutes },
+                        s.attemptId,
                       )
                     }
                   />
@@ -234,8 +243,13 @@ export function TestResults({
                 Javoblar
               </button>
             )}
-            {answersFor === s.uid && (
-              <StudentAnswers testId={testId} studentId={s.uid} />
+            {answersFor === s.uid && s.attemptId && (
+              <StudentAnswers
+                key={s.attemptId}
+                attemptId={s.attemptId}
+                testId={testId}
+                studentId={s.uid}
+              />
             )}
           </li>
         ))}

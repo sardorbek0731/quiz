@@ -12,7 +12,12 @@ test("automatic grading rechecks the deadline if the teacher just added time", a
   await ok(await f.start(id));
   f.at("11:01");
   await ok(await f.extra(id, 10));
-  const stale = await finishAttempt(req(id), env, "a", "expired");
+  const stale = await finishAttempt(
+    req(id, undefined, "POST", "", f.activeId(id)),
+    env,
+    "a",
+    "expired",
+  );
   assert.equal(stale.status, 400);
   assert.equal((await ok(await f.start(id))).remaining, 10 * minute);
 });

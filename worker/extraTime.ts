@@ -1,3 +1,4 @@
+import { attemptIdOf, matchesAttempt, staleAttempt } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
@@ -54,8 +55,10 @@ export async function addTime(
   ) {
     return fail("Faol test topilmadi", 404);
   }
-  if (attempt?.fields.teacherId.stringValue !== teacherId)
+  if (!attempt) return staleAttempt();
+  if (attempt.fields.teacherId.stringValue !== teacherId)
     return fail("Urinish topilmadi", 404);
+  if (!matchesAttempt(request, attempt.fields)) return staleAttempt();
   if (attempt.fields.status.stringValue !== "active")
     return fail("Urinish yakunlangan");
 
@@ -87,6 +90,7 @@ export async function addTime(
           name: `${root}/auditLog/${crypto.randomUUID()}`,
           fields: {
             action: { stringValue: "addTime" },
+            attemptId: { stringValue: attemptIdOf(attempt.fields) },
             minutes: { integerValue: String(minutes) },
             teacherId: { stringValue: teacherId },
             testId: { stringValue: testId },

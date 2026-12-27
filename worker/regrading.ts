@@ -1,4 +1,5 @@
 import type { Env } from "./auth";
+import { attemptIdOf, historyAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { hasGrade } from "./manualResults";
@@ -327,6 +328,11 @@ function stage(
   after: number,
   released: boolean,
 ) {
+  const attemptId = text(
+    job.collection === "attemptHistory"
+      ? historyAttemptId(doc)
+      : attemptIdOf(current),
+  );
   const before = Number(current.score.integerValue);
   const correction =
     before !== after && released
@@ -349,6 +355,7 @@ function stage(
   };
   const fields = {
     score: current.score,
+    attemptId,
     keyVersion: integer(job.version - 1),
     ...(current.correction && { correction: current.correction }),
     stagedGrade: { mapValue: { fields: next } },
@@ -374,6 +381,7 @@ function stage(
           testId: text(job.testId),
           studentId: current.studentId,
           attempt: text(doc.name),
+          attemptId,
           startedAt: current.startedAt,
           keyVersion: integer(job.version),
           before: current.score,

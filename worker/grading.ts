@@ -1,4 +1,5 @@
 import type { Env } from "./auth";
+import { readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { gradeAttempt, type GradingDoc as Doc } from "./resultRelease";
@@ -21,7 +22,9 @@ async function query(env: WorkerEnv, structuredQuery: unknown) {
 }
 
 const selection = {
-  fields: [{ fieldPath: "testId" }, { fieldPath: "nextGradeAt" }],
+  fields: ["testId", "nextGradeAt", "attemptId", "startedAt", "studentId"].map(
+    (fieldPath) => ({ fieldPath }),
+  ),
 };
 function due(
   env: WorkerEnv,
@@ -96,9 +99,9 @@ async function gradeBatch(
     const writes: unknown[] = [];
     const now = Date.now();
     let deferred = 0;
-    for (const { name } of candidates) {
+    for (const { name, fields } of candidates) {
       const doc = docs.get(name);
-      if (!doc) continue;
+      if (!doc || readAttemptId(fields) !== readAttemptId(doc.fields)) continue;
       if (doc.fields.status?.stringValue !== "active") {
         if (doc.fields.nextGradeAt) writes.push(reschedule(doc));
         continue;
@@ -158,9 +161,9 @@ export async function gradeExpired(
     i < Math.min(attempts.length, 3 * batchSize);
     i += batchSize
   ) {
-    const batch = attempts.slice(i, i + batchSize).map(({ name }) => ({
+    const batch = attempts.slice(i, i + batchSize).map(({ name, fields }) => ({
       name,
-      fields: { testId: { stringValue: testId } },
+      fields: { ...fields, testId: { stringValue: testId } },
     }));
     if (!(await gradeBatch(env, batch))) break;
   }

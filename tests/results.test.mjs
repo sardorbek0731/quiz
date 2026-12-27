@@ -91,7 +91,7 @@ test("a stale result button cannot take over a retake or cut short the network g
     startAttempt(
       new Request("https://quiz.invalid/?testId=" + id + "&result=1", {
         method: "POST",
-        headers: { "X-Device": "desktop" },
+        headers: { "X-Device": "desktop", "X-Attempt-Id": f.activeId(id) },
       }),
       env,
       "a",

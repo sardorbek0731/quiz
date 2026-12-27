@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
 
 export interface Attempt {
+  attemptId: string;
   testId: string;
   title: string;
   remaining: number;
@@ -15,6 +16,7 @@ export interface Attempt {
 }
 
 export interface Result {
+  attemptId: string;
   finished: true;
   testId: string;
   title: string;
@@ -46,6 +48,15 @@ export function TakeTest({
   const [finishError, setFinishError] = useState("");
   const [cancelled, setCancelled] = useState(false);
   const [moved, setMoved] = useState(false);
+  const [stale, setStale] = useState(false);
+  const stopped = stale || moved || cancelled;
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   const queue = useRef(Promise.resolve());
 
   const finish = useCallback(async () => {
@@ -53,16 +64,19 @@ export function TakeTest({
     try {
       const response = await api(
         `/api/student/attempt?testId=${attempt.testId}`,
-        { method: "PATCH" },
+        { method: "PATCH", headers: { "X-Attempt-Id": attempt.attemptId } },
       );
-      if (response.status === 409) setMoved(true);
+      if (response.status === 412) return setStale(true);
+      if (response.status === 409) return setMoved(true);
       if (response.status === 404) return setCancelled(true);
       if (!response.ok) throw new Error();
-      onFinish(await response.json());
+      const data = await response.json();
+      if (active.current && data.attemptId === attempt.attemptId)
+        onFinish(data);
     } catch {
       setFinishError("Yakunlab bo'lmadi, qayta urinib ko'ring");
     }
-  }, [attempt.testId, onFinish]);
+  }, [attempt.testId, attempt.attemptId, onFinish]);
 
   const end = useRef(0);
 
@@ -72,18 +86,23 @@ export function TakeTest({
       `/api/student/attempt?testId=${attempt.testId}&sync=1`,
       {
         method: "POST",
+        headers: { "X-Attempt-Id": attempt.attemptId },
       },
     );
+    if (response.status === 412) return setStale(true);
     if (response.status === 409) return setMoved(true);
     if (response.status === 404) return setCancelled(true);
     if (!response.ok) throw new Error();
     const data = await response.json();
+    if (!active.current) return;
+    if (data.attemptId !== attempt.attemptId) return setStale(true);
     if ("finished" in data) return onFinish(data);
     end.current = performance.now() + data.remaining;
     setFinishError("");
-  }, [attempt.testId, onFinish]);
+  }, [attempt.testId, attempt.attemptId, onFinish]);
 
   useEffect(() => {
+    if (stopped) return;
     end.current = performance.now() + attempt.remaining;
     let last = performance.now();
     let syncing = false;
@@ -105,19 +124,21 @@ export function TakeTest({
       }
     }, 500);
     return () => clearInterval(timer);
-  }, [attempt, sync]);
+  }, [attempt, sync, stopped]);
 
   useEffect(() => {
+    if (stopped) return;
     function onHide() {
       if (!document.hidden) return;
       api(`/api/student/leave?testId=${attempt.testId}`, {
         method: "POST",
+        headers: { "X-Attempt-Id": attempt.attemptId },
         keepalive: true,
       }).catch(() => {});
     }
     document.addEventListener("visibilitychange", onHide);
     return () => document.removeEventListener("visibilitychange", onHide);
-  }, [attempt.testId]);
+  }, [attempt.testId, attempt.attemptId, stopped]);
 
   // Javoblar navbat bilan yuboriladi, eski javob yangisini bosib ketmaydi
   const save = useCallback(
@@ -129,11 +150,15 @@ export function TakeTest({
             `/api/student/attempt?testId=${attempt.testId}`,
             {
               method: "PUT",
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                "X-Attempt-Id": attempt.attemptId,
+              },
               body: JSON.stringify({ questionId, optionIds }),
             },
           );
-          if (response.status === 409) setMoved(true);
+          if (response.status === 412) return setStale(true);
+          if (response.status === 409) return setMoved(true);
           if (response.status === 404) return setCancelled(true);
           if (response.status === 410) {
             end.current = 0;
@@ -151,12 +176,12 @@ export function TakeTest({
         }
       });
     },
-    [attempt.testId, sync],
+    [attempt.testId, attempt.attemptId, sync],
   );
 
   // Saqlanmagan javoblar har 5 soniyada va internet qaytganda qayta yuboriladi
   useEffect(() => {
-    if (!failed.length || saving > 0 || moved || cancelled) return;
+    if (!failed.length || saving > 0 || stopped) return;
     const retry = () => failed.forEach((id) => save(id, answers[id]));
     const timer = setTimeout(retry, 5000);
     window.addEventListener("online", retry, { once: true });
@@ -164,13 +189,22 @@ export function TakeTest({
       clearTimeout(timer);
       window.removeEventListener("online", retry);
     };
-  }, [failed, saving, moved, cancelled, answers, save]);
+  }, [failed, saving, stopped, answers, save]);
 
   function choose(questionId: string, optionIds: string[]) {
     setAnswers((current) => ({ ...current, [questionId]: optionIds }));
     save(questionId, optionIds);
   }
 
+  if (stale)
+    return (
+      <div>
+        <p role="alert">
+          Bu urinish o‘zgargan. Testni ro‘yxatdan qayta oching.
+        </p>
+        <button onClick={onExit}>Testlarga qaytish</button>
+      </div>
+    );
   if (cancelled) {
     return (
       <div>
