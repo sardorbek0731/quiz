@@ -342,7 +342,10 @@ export function TestResults({
               permission={s.permission}
               history={s.permissionHistory}
               canGrant={s.canGrant}
-              enabled={!data.cancelled && !s.removed}
+              enabled={
+                !data.cancelled &&
+                (!s.removed || s.permission?.status === "available")
+              }
               busy={busy}
               onSave={(body) =>
                 post(`${url}&studentId=${s.uid}`, body, s.attemptId ?? "none")

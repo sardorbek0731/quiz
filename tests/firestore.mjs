@@ -244,7 +244,9 @@ export function mockFirestore(t) {
       }
     }
     for (const w of body.writes) {
-      const old = get(pathOf(w.update?.name ?? w.delete));
+      const old = get(
+        pathOf(w.update?.name ?? w.delete ?? w.transform.document),
+      );
       const check = w.currentDocument;
       if (
         (check?.exists !== undefined && Boolean(old) !== check.exists) ||
@@ -256,6 +258,20 @@ export function mockFirestore(t) {
     for (const w of body.writes) {
       if (w.delete) {
         docs.delete(pathOf(w.delete));
+        continue;
+      }
+      if (w.transform) {
+        const path = pathOf(w.transform.document);
+        const old = get(path).fields;
+        const [transform] = w.transform.fieldTransforms;
+        assert.equal(transform.fieldPath, "groupIds");
+        const removed = transform.removeAllFromArray.values.map(
+          (v) => v.stringValue,
+        );
+        const values = old.groupIds.arrayValue.values.filter(
+          (v) => !removed.includes(v.stringValue),
+        );
+        put(path, { ...old, groupIds: { arrayValue: { values } } });
         continue;
       }
       const path = pathOf(w.update.name);

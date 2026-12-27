@@ -4,6 +4,8 @@ import { setup, ok, req, iso, minute } from "./quiz.mjs";
 import { env } from "./firestore.mjs";
 const { handleResults } = await import("../worker/results.ts");
 const { startAttempt } = await import("../worker/attempts.ts");
+const { handleMembers } = await import("../worker/members.ts");
+const { openAnalysis } = await import("../worker/analysisRelease.ts");
 const { default: worker } = await import("../worker/index.ts");
 
 async function fixture(t, mode = "manual") {
@@ -42,6 +44,153 @@ async function fixture(t, mode = "manual") {
     submit,
   };
 }
+
+const remove = (group, uid = "b") =>
+  handleMembers(
+    req("", { action: "remove", uid }, "POST", "&groupId=" + group),
+    env,
+    "owner",
+  );
+
+for (const kind of ["makeup", "retake"]) {
+  test(
+    "removal revokes a 48-hour " +
+      kind +
+      " without hiding scores or blocking analysis",
+    async (t) => {
+      const f = await setup(t, "instant", "best", "full");
+      const id = await f.make("fixed");
+      const group = f.db.get("tests/" + id).fields.groupId.stringValue;
+      const member = "groups/" + group + "/members/b";
+      const prior = f.db.get(member).fields;
+      f.at("10:10");
+      for (const uid of kind === "retake" ? ["a", "b"] : ["a"]) {
+        await ok(await f.start(id, uid));
+        await ok(await f.answer(id, uid));
+        await ok(await f.finish(id, uid));
+      }
+      f.at("11:02");
+      const grant = (await ok(await f.retake(id, "b", { hours: 48 })))
+        .permission;
+      assert.equal(grant.type, kind);
+      assert.equal((await f.review(id)).analysis.revision, null);
+      await ok(await remove(group));
+      assert.equal(f.db.get(member), undefined);
+      assert.deepEqual(
+        f.db.get("users/b").fields.groupIds.arrayValue.values,
+        [],
+      );
+      assert.equal((await f.start(id, "b")).status, 404);
+      const report = await f.review(id);
+      const row = report.students.find((s) => s.uid === "b");
+      assert.equal(row.removed, true);
+      assert.equal(row.permission.permissionId, grant.permissionId);
+      assert.equal(row.permission.status, "revoked");
+      assert.equal(row.permission.revokedBy, "system");
+      assert.equal(row.permission.revokedAt, iso("11:02"));
+      assert.equal(row.score, kind === "retake" ? 1 : null);
+      assert.ok(report.analysis.revision);
+      f.db.put(member, prior);
+      const preview = await f.start(id, "b", "&preview=1");
+      if (kind === "retake")
+        assert.equal((await ok(preview)).alreadyStarted, true);
+      else assert.equal(preview.ok, false);
+      await ok(await openAnalysis(req(id, report.analysis), env, "owner"));
+    },
+  );
+}
+
+test("removal leaves other groups, used grants and other students untouched", async (t) => {
+  const f = await fixture(t);
+  const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
+  const second = await f.make("full");
+  const other = await f.make("full");
+  f.at("11:01");
+  await ok(await f.grant());
+  await ok(await f.retake(second, "a"));
+  await ok(await f.retake(other, "a"));
+  await ok(await f.retake(second, "b"));
+  await ok(await f.start(f.id));
+  f.db.get("tests/" + other).fields.groupId = {
+    stringValue: crypto.randomUUID(),
+  };
+  await ok(await remove(group, "a"));
+  const slot = (id, uid) =>
+    f.db.get("permissions/" + id + "_" + uid).fields.status.stringValue;
+  assert.equal(slot(f.id, "a"), "used");
+  assert.equal(slot(second, "a"), "revoked");
+  assert.equal(slot(second, "b"), "available");
+  assert.equal(slot(other, "a"), "available");
+});
+
+test("a racing grant cannot survive a successful removal", async (t) => {
+  const f = await fixture(t);
+  f.at("11:00");
+  const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
+  const send = globalThis.fetch;
+  let raced = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      !raced &&
+      url.endsWith(":commit") &&
+      JSON.parse(init.body).writes.some((w) => w.delete)
+    ) {
+      raced = true;
+      await ok(await f.grant());
+    }
+    return send(url, init);
+  });
+  assert.equal((await remove(group, "a")).status, 409);
+  assert.equal(f.slot().status.stringValue, "available");
+  assert.ok(f.db.get("groups/" + group + "/members/a"));
+  await ok(await remove(group, "a"));
+  assert.equal(f.slot().status.stringValue, "revoked");
+});
+
+test("only the owner can revoke an orphan left by an earlier removal", async (t) => {
+  const f = await fixture(t);
+  f.at("11:00");
+  const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
+  await ok(await f.grant());
+  const slot = structuredClone(f.slot());
+  await ok(await remove(group, "a"));
+  f.db.put("permissions/" + f.id + "_a", slot);
+  assert.equal((await f.grant()).status, 404);
+  assert.equal((await f.revoke({ permissionId: "old" })).status, 412);
+  const request = req(
+    f.id,
+    {
+      action: "revoke",
+      permissionId: slot.permissionId.stringValue,
+      reason: "Old",
+    },
+    "POST",
+    "&studentId=a",
+    "none",
+  );
+  assert.equal((await handleResults(request, env, "other")).status, 404);
+  await ok(await f.revoke());
+  assert.equal(f.slot().status.stringValue, "revoked");
+});
+
+test("a permission read outage cannot leave a half-removed member", async (t) => {
+  const f = await fixture(t);
+  f.at("11:00");
+  const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
+  await ok(await f.grant());
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":runQuery")) return Response.json({}, { status: 503 });
+    return send(url, init);
+  });
+  assert.equal((await remove(group, "a")).status, 503);
+  assert.ok(f.db.get("groups/" + group + "/members/a"));
+  assert.equal(
+    f.db.get("users/a").fields.groupIds.arrayValue.values[0].stringValue,
+    group,
+  );
+  assert.equal(f.slot().status.stringValue, "available");
+});
 
 test("makeup is available after closing only, with no early entry even on a legacy grant or early close", async (t) => {
   const f = await fixture(t);
@@ -111,20 +260,20 @@ test("grant and revoke require an owner, a published test, approved membership, 
     "groups/" +
     f.db.get("tests/" + f.id).fields.groupId.stringValue +
     "/members/a";
-  const status = f.db.get(member).fields.status;
-  status.stringValue = "pending";
+  const status = () => f.db.get(member).fields.status;
+  status().stringValue = "pending";
   assert.equal((await f.grant()).status, 404);
-  status.stringValue = "approved";
+  status().stringValue = "approved";
   const p = (await ok(await f.grant({ reason: "  Dars  " }))).permission;
   assert.equal(p.reason, "Dars");
   assert.equal(p.grantedBy, "owner");
   assert.equal(Date.parse(p.expiresAt) - Date.now(), 24 * 60 * minute);
   assert.equal((await f.revoke({ reason: " " })).ok, false);
   const preview = await f.preview();
-  status.stringValue = "removed";
+  status().stringValue = "removed";
   assert.equal((await f.revoke()).status, 404);
   assert.equal((await f.startPreview(preview)).status, 404);
-  status.stringValue = "approved";
+  status().stringValue = "approved";
   await ok(await f.cancel(f.id));
   assert.equal((await f.startPreview(preview)).status, 404);
   assert.equal((await f.revoke()).ok, false);

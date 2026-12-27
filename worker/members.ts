@@ -2,6 +2,7 @@ import { getAccessToken, type ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 import type { GradeDoc } from "./grades";
+import { revokeGroupPermissions } from "./permissions";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const fail = (error: string, status = 400) =>
@@ -182,6 +183,53 @@ export async function handleMembers(
           },
         ];
 
+  if (action === "remove") {
+    const read = await firestore(env, "batchGet", {
+      documents: [member, root + "/groups/" + groupId],
+      newTransaction: { readWrite: {} },
+    });
+    if (!read.ok) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+    const rows = (await read.json()) as {
+      transaction?: string;
+      found?: GradeDoc;
+    }[];
+    const transaction = rows[0]?.transaction;
+    if (!transaction) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+    let committed = false;
+    try {
+      const get = (name: string) =>
+        rows.find((row) => row.found?.name === name)?.found;
+      if (
+        !get(member) ||
+        get(root + "/groups/" + groupId)?.fields.teacherId?.stringValue !==
+          teacherId
+      )
+        return fail("O‘quvchi topilmadi.", 404);
+      const revoke = await revokeGroupPermissions(
+        env,
+        root,
+        groupId,
+        teacherId,
+        uid,
+        transaction,
+      );
+      const saved = await firestore(env, "commit", {
+        transaction,
+        writes: [...writes, ...revoke],
+      });
+      committed = saved.ok;
+      if (!committed)
+        return fail(
+          "Guruhni yangilab qayta urinib ko‘ring.",
+          saved.status === 409 ? 409 : 503,
+        );
+      return Response.json({ ok: true });
+    } catch {
+      return fail("A’zolik va ruxsatlarni yangilab bo‘lmadi.", 503);
+    } finally {
+      if (!committed) await firestore(env, "rollback", { transaction });
+    }
+  }
   const saved = await firestore(env, "commit", { writes });
   if (!saved.ok) return fail("Bajarilmadi, sahifani yangilang", 500);
   return Response.json({ ok: true });

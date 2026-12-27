@@ -2,7 +2,7 @@ import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { attemptIdOf, staleAttempt } from "./attemptId";
-import { validTime } from "./draft";
+import { isId, validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import {
   currentGrade,
@@ -10,7 +10,12 @@ import {
   type GradeDoc as Doc,
   type GradeFields as Fields,
 } from "./grades";
-import { usageGate, newlyExposed, exposureMessage } from "./questionUsage";
+import {
+  usageGate,
+  newlyExposed,
+  exposureMessage,
+  readUsageDocs,
+} from "./questionUsage";
 
 const text = (stringValue: string) => ({ stringValue });
 const time = (ms: number) => ({ timestampValue: new Date(ms).toISOString() });
@@ -132,6 +137,95 @@ function deadline(body: Record<string, unknown>, now: number) {
     return now + hours * 3600000;
 }
 
+const permissionChange = (root: string, testId: string) => ({
+  update: {
+    name: root + "/permissionChanges/" + testId,
+    fields: { revision: text(crypto.randomUUID()) },
+  },
+});
+
+export async function revokeGroupPermissions(
+  env: Env & ServiceEnv,
+  root: string,
+  groupId: string,
+  teacherId: string,
+  uid: string,
+  transaction: string,
+) {
+  const response = await firestore(env, "runQuery", {
+    transaction,
+    structuredQuery: {
+      from: [{ collectionId: "permissions" }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: "studentId" },
+          op: "EQUAL",
+          value: text(uid),
+        },
+      },
+    },
+  });
+  if (!response.ok) throw new Error("Ruxsatlar tekshirilmadi.");
+  const now = Date.now();
+  const rows = (await response.json()) as { document?: Doc }[];
+  const slots = rows.flatMap(({ document }) => {
+    const id = document?.fields.testId?.stringValue;
+    if (
+      !document ||
+      !id ||
+      !isId(id) ||
+      document.name !== root + "/permissions/" + id + "_" + uid
+    )
+      return [];
+    const slot = permissionState(document.fields, id, uid, undefined, now);
+    return slot.status.stringValue === "available"
+      ? [{ id, document, slot }]
+      : [];
+  });
+  const tests = await readUsageDocs(
+    env,
+    slots.map(({ id }) => "tests/" + id),
+    ["groupId", "teacherId"],
+    { transaction },
+  );
+  const matching = slots.filter(({ id }) => {
+    const test = tests.get("tests/" + id);
+    return (
+      test?.groupId?.stringValue === groupId &&
+      test.teacherId?.stringValue === teacherId
+    );
+  });
+  // Eski ruxsatda foydalanilganini faqat urinish mavjudligidan bilamiz.
+  const legacy = matching.filter(
+    ({ document }) => !document.fields.permissionId,
+  );
+  const used = await readUsageDocs(
+    env,
+    legacy.map(({ id }) => "attempts/" + id + "_" + uid),
+    ["status"],
+    { transaction },
+  );
+  return matching.flatMap(({ id, document, slot }) => {
+    if (used.has("attempts/" + id + "_" + uid)) return [];
+    return [
+      {
+        update: {
+          name: document.name,
+          fields: {
+            ...slot,
+            status: text("revoked"),
+            revokedAt: time(now),
+            revokedBy: text("system"),
+            revokeReason: text("O‘quvchi guruhdan chiqarildi."),
+          },
+        },
+        currentDocument: { updateTime: document.updateTime },
+      },
+      permissionChange(root, id),
+    ];
+  });
+}
+
 export async function changePermission(
   request: Request,
   env: Env & ServiceEnv,
@@ -180,7 +274,9 @@ export async function changePermission(
       test.fields.teacherId.stringValue !== teacherId
     )
       return staleAttempt();
-    if (get(memberName)?.fields.status.stringValue !== "approved")
+    // Avvalgi versiyada guruhdan chiqarilgach qolib ketgan ruxsat.
+    const orphan = !get(memberName) && body.action === "revoke" && get(name);
+    if (!orphan && get(memberName)?.fields.status.stringValue !== "approved")
       return fail("O‘quvchi topilmadi.", 404);
     const attempt = get(attemptName)?.fields;
     const target = attempt ? attemptIdOf(attempt) : "none";
@@ -225,6 +321,16 @@ export async function changePermission(
         return fail("Ruxsat tugashi uchun kelajakdagi vaqtni tanlang.");
       if (await newlyExposed(env, test, transaction))
         return fail(exposureMessage, 409);
+      // A’zoni chiqarish ruxsatlarni o‘qib bo‘lgach yangi ruxsat paydo
+      // bo‘lsa, ikkala amal bir vaqtda tasdiqlanmasligi kerak.
+      writes.push({
+        update: {
+          name: memberName,
+          fields: { permissionRevision: text(crypto.randomUUID()) },
+        },
+        updateMask: { fieldPaths: ["permissionRevision"] },
+        currentDocument: { updateTime: get(memberName)!.updateTime },
+      });
       fields = {
         permissionId: text(crypto.randomUUID()),
         testId: text(testId),
@@ -254,12 +360,7 @@ export async function changePermission(
         : { exists: false },
     });
     // Tahlilni ochish tranzaksiyasi yangi ruxsat qo‘shilganini ham payqaydi.
-    writes.push({
-      update: {
-        name: root + "/permissionChanges/" + testId,
-        fields: { revision: text(crypto.randomUUID()) },
-      },
-    });
+    writes.push(permissionChange(root, testId));
     const saved = await firestore(env, "commit", { transaction, writes });
     committed = saved.ok;
     if (saved.status === 409 || saved.status === 400) return staleAttempt();
