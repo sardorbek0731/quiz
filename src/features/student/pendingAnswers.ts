@@ -76,15 +76,25 @@ export function pendingAnswers(attempt: Attempt) {
     }
   }
 
-  function reconcile(snapshot: Snapshot) {
-    saved = { ...snapshot.answers };
-    revisions = Object.fromEntries(
-      Object.keys(saved).map((id) => [
-        id,
-        snapshot.answerRevisions?.[id] ?? "legacy",
-      ]),
-    );
+  function reconcile(snapshot: Snapshot, questionId?: string) {
+    // Bir savoldagi ziddiyatni tekshirayotganda boshqa yozuvlar davom etadi.
+    if (!questionId) {
+      saved = {};
+      revisions = {};
+    }
+    for (const id of questionId
+      ? [questionId]
+      : Object.keys(snapshot.answers)) {
+      if (snapshot.answers[id]) {
+        saved[id] = snapshot.answers[id];
+        revisions[id] = snapshot.answerRevisions?.[id] ?? "legacy";
+      } else {
+        delete saved[id];
+        delete revisions[id];
+      }
+    }
     for (const [id, change] of Object.entries(pending)) {
+      if (questionId && id !== questionId) continue;
       const current = revisions[id] ?? null;
       if (current === change.baseRevision) continue;
       if (same(change.choice, saved[id] ?? [])) delete pending[id];
@@ -150,8 +160,8 @@ export function pendingAnswers(attempt: Attempt) {
       }
       persist();
     },
-    sync(snapshot: Snapshot) {
-      reconcile(snapshot);
+    sync(snapshot: Snapshot, questionId?: string) {
+      reconcile(snapshot, questionId);
       persist();
     },
     keepLocal(id: string) {
