@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { api } from "../../shared/api";
+import { PermissionControls, type Permission } from "./PermissionControls";
 import { AnswerKey } from "./AnswerKey";
 import { StudentAnswers } from "./StudentAnswers";
 
@@ -28,7 +29,9 @@ interface Results {
     score: number | null;
     total: number | null;
     previous: string[];
-    retake: boolean;
+    permission?: Permission;
+    permissionHistory: Permission[];
+    canGrant?: Permission["type"];
     leaves: number;
     removed: boolean;
   }[];
@@ -202,38 +205,29 @@ export function TestResults({
               (s.released ? " (e’lon qilingan)" : " (e’lon qilinmagan)")}
             {s.previous.length > 0 && ` (oldingi: ${s.previous.join(", ")})`}
             {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
-            {!data.cancelled && !s.removed && (
-              <>
-                {s.retake
-                  ? "Qayta ishlashga ruxsat berilgan"
-                  : (s.state === "submitted" || s.state === "notStarted") && (
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          confirm("Qayta ishlashga ruxsat berilsinmi?") &&
-                          post(
-                            `${url}&studentId=${s.uid}`,
-                            undefined,
-                            s.attemptId ?? "none",
-                          )
-                        }
-                      >
-                        Qayta ishlashga ruxsat
-                      </button>
-                    )}
-                {(s.state === "active" || s.state === "expired") && (
-                  <AddTime
-                    onAdd={(minutes) =>
-                      post(
-                        `/api/teacher/time?testId=${testId}&studentId=${s.uid}`,
-                        { minutes },
-                        s.attemptId,
-                      )
-                    }
-                  />
-                )}
-              </>
-            )}
+            <PermissionControls
+              permission={s.permission}
+              history={s.permissionHistory}
+              canGrant={s.canGrant}
+              enabled={!data.cancelled && !s.removed}
+              busy={busy}
+              onSave={(body) =>
+                post(`${url}&studentId=${s.uid}`, body, s.attemptId ?? "none")
+              }
+            />
+            {!data.cancelled &&
+              !s.removed &&
+              (s.state === "active" || s.state === "expired") && (
+                <AddTime
+                  onAdd={(minutes) =>
+                    post(
+                      `/api/teacher/time?testId=${testId}&studentId=${s.uid}`,
+                      { minutes },
+                      s.attemptId,
+                    )
+                  }
+                />
+              )}
             {s.state === "submitted" && (
               <button
                 onClick={() =>

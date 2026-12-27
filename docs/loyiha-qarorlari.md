@@ -93,7 +93,7 @@ Masalan, kirish 11:00 da yopildi. Bir o‘quvchi oldinroq topshirdi, ikkinchi o�
 
 - `afterAll` alohida qo‘shimcha vaqtni, tarmoq zaxirasini va boshlangan qayta urinishlarni ham hisobga oladi. Testni boshlamaganlar va ishlatilmagan ruxsatlar e’lonni kechiktirmaydi.
 - Shartlar bajarilguncha server o‘quvchiga ballni yubormaydi. O‘quvchi kutish sababini ko‘radi va “Natijani yangilash” tugmasi bilan tekshirishi mumkin.
-- E’lon qilingan urinishlarning bali kirish qayta ochilganda yoki boshqa o‘quvchi qayta ishlashni boshlaganda yashirilmaydi. Yangi topshirilgan urinishlarga joriy e’lon shartlari qo‘llanadi. Qayta ishlashga ruxsat olgan o‘quvchining avvalgi urinishi tarixga o‘tadi. Tarixni o‘quvchiga ko‘rsatish alohida bosqichda ko‘riladi.
+- E’lon qilingan urinishlarning bali kirish qayta ochilganda yoki boshqa o‘quvchi qayta ishlashni boshlaganda yashirilmaydi. Yangi topshirilgan urinishlarga joriy e’lon shartlari qo‘llanadi. Qayta ishlash boshlanganidan yangi natija e’lon qilinguncha o‘quvchi oxirgi ochiq natijasini ko‘radi.
 - Urinishni yakunlash va natijani so‘rash paytidagi tekshiruv fon vazifasini to‘ldiradi. `afterAll` bir so‘rovda muddati o‘tgan 300 tagacha qolgan urinishni 100 tadan baholaydi. Ko‘proq urinish qolsa, keyingi so‘rov davom ettiradi. Oxirgi baholar va e’lon birga saqlanadi. Tekshiruvda uzilish bo‘lsa, o‘quvchi qayta tekshirishi mumkin.
 
 ### 1.5.2. Natijalarni qo‘lda e’lon qilish
@@ -106,7 +106,7 @@ Masalan, kirish 11:00 da yopildi. Bir o‘quvchi oldinroq topshirdi, ikkinchi o�
 
 Tasdiqlash oynasi guruhdagi o‘quvchilar, baholanganlar, ishlayotganlar, baholashni kutayotganlar, qatnashmaganlar va e’lon qilinadigan natijalar sonini ko‘rsatadi. Guruhdan chiqarilganlarning boshlangan urinishlari ham hisobga olinadi va alohida ko‘rsatiladi. Ro‘yxatda har bir joriy ballning e’lon holati bor. Bekor qilish hech qanday natijani ochmaydi.
 
-Masalan, 27 ta natija e’lon qilingach, bir o‘quvchi qayta topshirdi. Qolgan 26 o‘quvchining natijalari ochiq qoladi. O‘qituvchi keyingi safar faqat bitta yangi natijani tasdiqlaydi. Qayta ishlashga ruxsat berilganda oldingi urinish tarixga ko‘chadi.
+Masalan, 27 ta natija e’lon qilingach, bir o‘quvchi qayta topshirdi. Qolgan 26 o‘quvchining natijalari ochiq qoladi. O‘qituvchi keyingi safar faqat bitta yangi natijani tasdiqlaydi. O‘quvchi qayta ishlashni boshlaganda oldingi urinish tarixga ko‘chadi.
 
 **Saqlash va moslik**
 
@@ -155,7 +155,36 @@ Masalan, 27 ta natija e’lon qilingach, bir o‘quvchi qayta topshirdi. Qolgan 
 - Oynadan chiqishlar, qo‘shimcha vaqt, avtomatik baholash va qayta hisoblash yozuvlari tegishli urinishga bog‘lanadi. Fon vazifasi navbatdagi urinish almashib qolgan bo‘lsa, yangi urinishni o‘sha eski so‘rovda yakunlamaydi.
 - Avvalgi joriy hujjatda ID bo‘lmasa, test, o‘quvchi va boshlanish vaqtidan barqaror `legacy-` identifikatori olinadi. Oldin arxivlangan urinishda ID bo‘lmasa, arxivdagi hujjat nomi ishlatiladi. Eski ma’lumotlarni oldindan ko‘chirish shart emas. Yangi server va brauzer kodini birga chiqarish kerak. Yangilanishdan oldin ochilgan sahifani qayta yuklash talab qilinishi mumkin.
 
-Bu qismda joriy urinish hamon `attempts/{testId}_{studentId}` manzilida saqlanadi. Ruxsat berilganda avvalgi urinishni tarixga ko‘chirish va 24 soatlik muddat qoidalari 1.5.5.2 da alohida ko‘riladi.
+Joriy urinish `attempts/{testId}_{studentId}` manzilida saqlanadi. Ruxsat bilan yangi urinish boshlanganda shu manzildagi avvalgi urinish o‘z ID si bilan arxivlanadi.
+
+### 1.5.5.2. Kechikib topshirish va qayta ishlash ruxsatlari
+
+**Kelishildi (C varianti).** Test egasi e’lon qilingan va bekor qilinmagan test uchun guruhning tasdiqlangan a’zosiga bir martalik ruxsat bera oladi. Server o‘quvchining holatiga qarab ruxsat turini tekshiradi.
+
+| O‘quvchi holati | Ruxsat |
+|---|---|
+| Test hali ochilmagan | Berilmaydi. O‘qituvchi testni oldindan yopgan bo‘lsa ham dastlabki ochilish vaqti kutiladi. |
+| Boshlamagan, umumiy kirish ochiq | Odatdagi tartibda boshlaydi. |
+| Boshlamagan, umumiy kirish yopilgan | Kechikib topshirish (`makeup`) |
+| Ishlayapti, muddati tugab baholanmagan yoki balli yaroqsiz | Berilmaydi. |
+| Yakunlagan va baholangan, shu jumladan 0 ball | Qayta ishlash (`retake`). Natija e’lon qilingan bo‘lishi shart emas. |
+
+- O‘qituvchi sababni yozadi va 1, 3, 6, 12, 24 yoki 48 soatni yoxud aniq mahalliy sana va vaqtni tanlaydi. Standart muddat 24 soat. Ruxsatni ishlatishdan oldin sababi bilan bekor qilish mumkin. Har bir sabab 1–500 belgidan iborat va faqat o‘qituvchiga ko‘rinadi.
+- Muddat **boshlash uchun** qo‘yiladi. Ruxsat 18:00 da tugasa, 17:59 da boshlangan 30 daqiqalik test 18:29 gacha davom etadi. Aynan 18:00 da yangi urinishni boshlab bo‘lmaydi. Boshlangan urinishda qo‘shimcha vaqt va avtomatik baholashning odatdagi qoidalari ishlaydi.
+- Umumiy kirish qayta ochilsa, birinchi marta topshirayotgan o‘quvchi shu oynada oddiy tartibda boshlaydi. Bunday boshlash bilan ishlatilmagan `makeup` ruxsati avtomatik bekor qilinib, sababi yoziladi. O‘quvchi boshlamasa, umumiy kirish yana yopilgach hali amal qiladigan ruxsatdan foydalanishi mumkin.
+- Bitta test va o‘quvchi uchun bir vaqtda faqat bitta amaldagi ruxsat bor. Takroriy so‘rov muddatni uzaytirmaydi. Yangisini berishda va bekor qilishda oxirgi `permissionId` hamda joriy `X-Attempt-Id` tekshiriladi. O‘quvchining boshlash tasdig‘i test, o‘quvchi, joriy urinish va ruxsat versiyalariga bog‘langan.
+
+**Natija va tarix**
+
+1. Ruxsat berish, boshlash oynasini ko‘rish, bekor qilish yoki muddat tugashi joriy urinishni o‘zgartirmaydi. Avvalgi natijani ko‘rish uchun alohida tugma bor. O‘qituvchi avvalgi bahoni hali ham e’lon qila oladi.
+2. Boshlash tranzaksiyasi test, a’zolik, urinish, ruxsat va muddatni qayta tekshiradi. Avvalgi urinish bo‘lsa, u `attemptHistory/{attemptId}` ga ko‘chadi. Yangi urinish va ruxsatdagi `usedAt`, `attemptId` birga yoziladi. Ikki qurilma ustma-ust boshlaganda ham bitta urinish yaratiladi.
+3. Avvalgi natija o‘sha paytda ochiq bo‘lganligi `releasedAtArchive` da saqlanadi. `afterAll` rejimida kirish yopilib, barcha urinishlar baholangan bo‘lsa, yangi urinish boshlanishida butun guruhning e’lon bosqichi saqlanadi. Natijani oldindan ochib ko‘rish shart emas.
+4. Yangi urinish paytida va uning bali e’lon qilinmaguncha o‘quvchi `previousReleasedId` orqali oxirgi ochiq natijani ko‘radi. Bir necha yashirin urinish avvalgi ochiq natijani almashtirmaydi. Server arxivdagi test, o‘quvchi, urinish, e’lon holati va amaldagi kalit versiyasini tekshiradi. Qayta hisoblangan ball va tegishli izoh ko‘rinadi. Yangi natija e’lon qilinishi bilan oxirgi e’lon qilingan ball ko‘rsatiladi.
+
+**Saqlash va eski ma’lumotlar**
+
+- `permissions/{testId}_{studentId}` oxirgi ruxsatni saqlaydi. Ruxsat holati `available`, `used`, `expired` yoki `revoked` bo‘ladi. Server har safar o‘qiganda `expiresAt` bo‘yicha muddatni tekshiradi. Fon vazifasini kutish shart emas. Keyingi ruxsat berilganda avvalgisi yakuniy holati, sabablari, vaqtlar va mualliflar bilan `permissionHistory/{permissionId}` ga ko‘chadi.
+- Eski tur va holat belgisisiz ruxsat yonida joriy urinish bo‘lsa, ruxsat ishlatilgan deb olinadi. Joriy urinishsiz eski ruxsat dastlabki ochilishdan keyin o‘z muddatigacha bir marta amal qiladi. Eski arxivlarda o‘sha paytdagi e’lon holati qayd etilmagan. Ularning ballari avtomatik ravishda ochilmaydi.
 
 ## Mahalliy tekshiruv
 

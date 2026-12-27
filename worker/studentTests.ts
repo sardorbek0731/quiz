@@ -1,3 +1,4 @@
+import { usablePermission } from "./permissions";
 import { attemptIdOf } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
@@ -91,24 +92,34 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
   return Response.json(
     tests.map(({ fields, ...test }) => {
       const attempt = docs.get(`${root}/attempts/${test.id}_${uid}`);
-      const permission = docs.get(`${root}/permissions/${test.id}_${uid}`);
-      const retake =
-        now < Date.parse(permission?.expiresAt.timestampValue ?? "");
+      const permission = usablePermission(
+        fields,
+        test.id,
+        uid,
+        attempt,
+        docs.get(`${root}/permissions/${test.id}_${uid}`),
+        now,
+      );
 
       let state: "upcoming" | "open" | "resume" | "done" | "missed";
-      if (attempt) {
+      if (permission) state = "open";
+      else if (attempt) {
         const running =
           attempt.status.stringValue === "active" &&
           now < attemptDeadline(fields, attempt);
         state = running ? "resume" : "done";
-      } else if (retake) state = "open";
-      else if (now >= Date.parse(test.closesAt)) state = "missed";
+      } else if (now >= Date.parse(test.closesAt)) state = "missed";
       else state = now < Date.parse(test.opensAt) ? "upcoming" : "open";
 
       return {
         ...test,
         state,
-        retake: !attempt && retake,
+        retake: permission?.type.stringValue === "retake",
+        permissionType: permission?.type.stringValue,
+        permissionId: permission?.permissionId.stringValue,
+        expiresAt: permission?.expiresAt.timestampValue,
+        timingMode:
+          permission || attempt?.permissionId ? "full" : test.timingMode,
         attemptId: attempt ? attemptIdOf(attempt) : undefined,
       };
     }),

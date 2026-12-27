@@ -374,11 +374,11 @@ test("afterAll waits for personal extra time, not unused permissions or absent s
   const id = await f.make("fixed");
   f.at("10:30");
   await submit(f, id, "b");
-  await ok(await f.retake(id, "c"));
   f.at("10:55");
   await ok(await f.start(id));
   await ok(await f.extra(id, 10));
   f.at("11:00");
+  await ok(await f.retake(id, "c"));
   assert.equal((await view(f, id, "b")).score, null);
   f.at("11:10", 4000);
   assert.equal((await view(f, id, "b")).score, null);

@@ -56,8 +56,8 @@ test("only the owner with a fresh review can release graded results including ze
   f.at("10:20");
   await submit(f, id);
   await submit(f, id, "b", false);
-  await ok(await f.retake(id, "c"));
   await ok(await f.edit(id));
+  await ok(await f.retake(id, "c"));
   const { canPublish, manual } = await f.review(id);
   assert.equal(canPublish, true);
   const { groupSize, absent, graded, pending, active, ungraded, revision } =
@@ -171,7 +171,8 @@ test("an outdated confirmation cannot publish a replacement attempt even with id
   const { f, id } = await ready(t);
   const { manual } = await f.review(id);
   await ok(await f.retake(id, "a"));
-  assert.equal((await blocked(f, id)).absent, 2);
+  assert.equal((await f.review(id)).manual.revision, manual.revision);
+  assert.equal((await f.review(id)).manual.absent, 2);
   await submit(f, id);
   assert.equal((await f.release(id, manual.revision)).status, 409);
   assert.equal(await score(f, id), null);

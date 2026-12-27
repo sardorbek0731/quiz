@@ -31,7 +31,7 @@ const tick = () =>
 test("granting to a student with no attempt conflicts if the student starts while the teacher is confirming", async (t) => {
   const f = await setup(t, "instant"),
     id = await f.make("fixed");
-  f.at("10:15");
+  f.at("11:15");
   const send = globalThis.fetch;
   let session;
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -42,6 +42,7 @@ test("granting to a student with no attempt conflicts if the student starts whil
         w.update?.name.includes("/permissions/"),
       )
     ) {
+      await ok(await f.edit(id, "12:00"));
       session = await ok(await f.start(id));
     }
     return send(url, init);
@@ -143,7 +144,15 @@ async function current(t) {
     details: () =>
       studentAnswers(send(attemptId, "GET", "&studentId=a"), env, "owner"),
     grant: () =>
-      handleResults(send(attemptId, "POST", "&studentId=a"), env, "owner"),
+      handleResults(
+        send(attemptId, "POST", "&studentId=a", {
+          action: "grant",
+          type: "retake",
+          reason: "Tuzatish",
+        }),
+        env,
+        "owner",
+      ),
   });
   const firstActions = actions(first.attemptId);
   const replay = () => {
@@ -286,24 +295,21 @@ for (const kind of ["missing", "other student", "other test"]) {
   );
 }
 
-test("archiving does not let an old start, resume, finish or result request create a new attempt", async (t) => {
+test("an unused permission cannot be consumed by old starts, resumes, finishes or results", async (t) => {
   const f = await current(t);
   const old = f.firstActions;
   await ok(await old.finish());
   await ok(await old.grant());
-  for (const task of [
-    old.resume,
-    old.sync,
-    old.result,
-    old.finish,
-    old.put,
-    old.leave,
-    old.grant,
-    f.replay,
-  ])
-    await stale(await task());
+  for (const task of [old.resume, old.sync, old.result, old.finish]) {
+    assert.equal((await ok(await task())).attemptId, f.first.attemptId);
+  }
+  assert.equal((await old.put()).status, 410);
+  assert.equal((await old.leave()).status, 400);
+  await stale(await old.grant());
+  await stale(await f.replay());
   await stale(await startAttempt(req(f.id), env, "a"));
-  assert.equal(f.doc(), undefined);
+  assert.equal(f.activeId(f.id), f.first.attemptId);
+  assert.deepEqual(await f.collect("attemptHistory"), []);
   const next = await ok(await f.start(f.id));
   assert.notEqual(next.attemptId, f.first.attemptId);
 });
@@ -350,7 +356,7 @@ test("a start raced by a permission update cannot consume the new opportunity", 
   });
   await stale(await f.start(f.id));
   assert.ok(changed);
-  assert.equal(f.doc(), undefined);
+  assert.equal(f.activeId(f.id), f.first.attemptId);
   await ok(await f.start(f.id));
 });
 
@@ -392,11 +398,11 @@ test("old active documents and flag counters work after reopening without creati
   await ok(await a.put());
   await ok(await a.finish());
   await ok(await a.grant());
+  const fresh = await ok(await f.start(f.id));
   assert.equal(
     (await f.collect("attemptHistory"))[0].attemptId.stringValue,
     id,
   );
-  const fresh = await ok(await f.start(f.id));
   assert.notEqual(fresh.attemptId, id);
   await stale(await a.finish());
   assert.equal((await f.results(f.id))[0].leaves, 0);

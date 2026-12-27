@@ -139,11 +139,18 @@ export async function setup(t, results) {
         revision = (await review(id)).manual?.revision;
       return handleResults(req(id, { revision }), env, teacher);
     },
-    retake: (id, uid) =>
+    retake: (id, uid, options = {}) =>
       handleResults(
         req(
           id,
-          undefined,
+          {
+            action: "grant",
+            type: db.get("attempts/" + id + "_" + uid) ? "retake" : "makeup",
+            reason: "Ustoz ruxsati",
+            permissionId: db.get("permissions/" + id + "_" + uid)?.fields
+              .permissionId?.stringValue,
+            ...options,
+          },
           "POST",
           "&studentId=" + uid,
           activeId(id, uid) ?? "none",

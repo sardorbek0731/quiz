@@ -1,7 +1,15 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-import { resultWait, saveGrade } from "./resultRelease";
+import { usablePermission } from "./permissions";
+import { hasGrade } from "./manualResults";
+import {
+  nextResultsRound,
+  resultReleased,
+  releasedBeforeReopening,
+  resultWait,
+  saveGrade,
+} from "./resultRelease";
 import {
   attemptChange,
   currentGrade,
@@ -23,16 +31,32 @@ const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 const text = (value: string) => ({ stringValue: value });
 
-// Eski "Boshlash" so'rovi keyinchalik berilgan ruxsatdan foydalana olmasin.
-function isRetake(permission: Doc | undefined, now: number) {
-  return now < Date.parse(permission?.fields.expiresAt?.timestampValue ?? "");
-}
-function startRevision(test: Doc, permission: Doc | undefined, now: number) {
-  return [
+// Tasdiq test, o‘quvchi, oxirgi urinish va aynan ko‘rilgan ruxsatga tegishli.
+function entry(
+  test: Doc,
+  testId: string,
+  uid: string,
+  previous: Doc | undefined,
+  slot: Doc | undefined,
+  now: number,
+) {
+  const permission = usablePermission(
+    test.fields,
+    testId,
+    uid,
+    previous?.fields,
+    slot?.fields,
+    now,
+  );
+  const revision = [
+    testId,
+    uid,
     test.updateTime,
-    permission?.updateTime ?? "first",
-    isRetake(permission, now) ? "retake" : "normal",
+    previous?.updateTime ?? "none",
+    slot?.updateTime ?? "first",
+    permission?.permissionId.stringValue ?? "normal",
   ].join("_");
+  return { permission, revision };
 }
 
 async function createAttempt(
@@ -46,8 +70,9 @@ async function createAttempt(
 ) {
   const memberName = `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
   const permissionName = `${root}/permissions/${testId}_${uid}`;
+  const name = `${root}/attempts/${testId}_${uid}`;
   const response = await firestore(env, "batchGet", {
-    documents: [test.name, memberName, permissionName],
+    documents: [test.name, memberName, permissionName, name],
     newTransaction: { readWrite: {} },
   });
   if (!response.ok) return fail("Testni boshlashda xatolik yuz berdi.", 503);
@@ -59,25 +84,110 @@ async function createAttempt(
   if (!transaction) return fail("Testni boshlashda xatolik yuz berdi.", 503);
   let committed = false;
   try {
-    const get = (name: string) =>
-      rows.find((r) => r.found?.name === name)?.found;
-    const current = get(test.name);
+    const get = (key: string) => rows.find((r) => r.found?.name === key)?.found;
+    const previous = get(name),
+      slot = get(permissionName);
     if (
-      !current ||
-      get(memberName)?.fields.status?.stringValue !== "approved" ||
-      startRevision(current, get(permissionName), Date.now()) !== revision
+      get(test.name)?.updateTime !== test.updateTime ||
+      get(memberName)?.fields.status?.stringValue !== "approved"
     )
       return staleAttempt();
-    const result = await firestore(env, "commit", {
-      transaction,
-      writes: [
-        {
-          update: { name: `${root}/attempts/${testId}_${uid}`, fields },
+    const now = Date.now();
+    const checked = entry(test, testId, uid, previous, slot, now);
+    const { permission } = checked;
+    const closed = now >= Date.parse(test.fields.closesAt.timestampValue!);
+    if (
+      checked.revision !== revision ||
+      (!permission && (previous || closed)) ||
+      now < Date.parse(test.fields.opensAt.timestampValue!)
+    )
+      return staleAttempt();
+    const writes: unknown[] = [];
+    if (permission && slot) {
+      // Kirish yopilgach barcha baholar tayyor bo‘lgan bo‘lsa, birinchi
+      // yangi urinishdan avval butun guruhning ochiq natijalarini saqlaymiz.
+      const mode = test.fields.results?.stringValue ?? "afterClose";
+      const releaseGroup =
+        closed &&
+        mode === "afterAll" &&
+        (await releasedBeforeReopening(env, testId, test.fields, transaction));
+      if (releaseGroup)
+        writes.push({
+          update: {
+            name: test.name,
+            fields: { resultsRound: nextResultsRound(test.fields) },
+          },
+          updateMask: { fieldPaths: ["resultsRound"] },
+          currentDocument: { updateTime: test.updateTime },
+        });
+      if (previous) {
+        const old = previous.fields;
+        const id = attemptIdOf(old);
+        const released =
+          mode === "instant" ||
+          resultReleased(test.fields, old) ||
+          (closed && mode === "afterClose") ||
+          releaseGroup;
+        writes.push({
+          update: {
+            name: root + "/attemptHistory/" + id,
+            fields: {
+              ...old,
+              attemptId: text(id),
+              releasedAtArchive: { booleanValue: released },
+              archivedAt: fields.startedAt,
+              retakePermissionId: permission.permissionId,
+            },
+          },
           currentDocument: { exists: false },
+        });
+        const last = released ? text(id) : old.previousReleasedId;
+        if (last) fields.previousReleasedId = last;
+      }
+      fields.permissionId = permission.permissionId;
+      fields.permissionType = permission.type;
+      writes.push({
+        update: {
+          name: permissionName,
+          fields: {
+            ...permission,
+            status: text("used"),
+            attemptId: fields.attemptId,
+            usedAt: fields.startedAt,
+          },
         },
-        attemptChange(root, testId),
-      ],
-    });
+        currentDocument: { updateTime: slot.updateTime },
+      });
+    } else if (
+      slot?.fields.status?.stringValue === "available" &&
+      slot.fields.type?.stringValue === "makeup" &&
+      now < Date.parse(slot.fields.expiresAt.timestampValue!)
+    ) {
+      // Qayta ochilgan umumiy oynada oddiy urinish boshlandi.
+      writes.push({
+        update: {
+          name: permissionName,
+          fields: {
+            ...slot.fields,
+            status: text("revoked"),
+            revokedBy: text("system"),
+            revokedAt: fields.startedAt,
+            revokeReason: text("O‘quvchi umumiy kirish vaqtida boshladi."),
+          },
+        },
+        currentDocument: { updateTime: slot.updateTime },
+      });
+    }
+    writes.push(
+      {
+        update: { name, fields },
+        currentDocument: previous
+          ? { updateTime: previous.updateTime }
+          : { exists: false },
+      },
+      attemptChange(root, testId),
+    );
+    const result = await firestore(env, "commit", { transaction, writes });
     committed = result.ok;
     if (!committed)
       return result.status === 409 || result.status === 400
@@ -86,6 +196,82 @@ async function createAttempt(
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });
   }
+}
+
+function gradeDetails(fields: Fields) {
+  const correction = fields.correction?.mapValue?.fields;
+  return {
+    score: Number(fields.score.integerValue),
+    keyVersion: versionOf(fields),
+    ...(correction && {
+      correction: {
+        before: Number(correction.before.integerValue),
+        after: Number(correction.after.integerValue),
+        reason: correction.reason.stringValue,
+        version: versionOf(correction),
+      },
+    }),
+  };
+}
+
+async function previousResult(
+  env: Env & ServiceEnv,
+  root: string,
+  test: Fields,
+  attempt: Fields,
+  justArchived?: Fields,
+) {
+  const id = attempt.previousReleasedId?.stringValue;
+  if (!id) return;
+  // Yangi urinish uchun havolani hozirgina tranzaksiyada o‘zimiz yozdik.
+  // Boshqa holatlarda arxivdagi e’lon belgisini ham tekshiramiz.
+  let old: Fields | undefined;
+  if (justArchived && attemptIdOf(justArchived) === id) {
+    old = justArchived;
+  } else {
+    try {
+      const response = await firestore(env, "batchGet", {
+        documents: [root + "/attemptHistory/" + id],
+        mask: {
+          fieldPaths: [
+            "releasedAtArchive",
+            "attemptId",
+            "testId",
+            "studentId",
+            "status",
+            "score",
+            "total",
+            "stagedGrade",
+            "keyVersion",
+            "correction",
+          ],
+        },
+      });
+      if (!response.ok) return;
+      const [row] = (await response.json()) as { found?: Doc }[];
+      old = row.found?.fields;
+    } catch {
+      // Arxivni o‘qishdagi uzilish boshlangan test yoki saqlangan javobni to‘smasin.
+      return;
+    }
+    if (
+      !old?.releasedAtArchive?.booleanValue ||
+      old.attemptId?.stringValue !== id
+    )
+      return;
+  }
+  if (
+    old.testId?.stringValue !== attempt.testId.stringValue ||
+    old.studentId?.stringValue !== attempt.studentId.stringValue
+  )
+    return;
+  const grade = currentGrade(test, old);
+  if (!hasGrade(grade) || versionOf(grade) !== versionOf(test)) return;
+  return {
+    attemptId: id,
+    total: Number(grade.total.integerValue),
+    ...gradeDetails(grade),
+  };
 }
 
 function shuffled<T>(items: T[]) {
@@ -130,19 +316,16 @@ export async function startAttempt(
   const preview = params.has("preview");
   const path = `attempts/${testId}_${uid}`;
   const existing = await read(path);
-  let attempt = existing?.fields;
-  if (preview && attempt)
-    return Response.json({
-      alreadyStarted: true,
-      attemptId: attemptIdOf(attempt),
-    });
-  if (attempt && !matchesAttempt(request, attempt)) return staleAttempt();
+  const creating = preview || request.headers.has("X-Start-Revision");
   if (
-    !attempt &&
+    creating &&
     (params.has("sync") ||
       params.has("resume") ||
       request.headers.has("X-Attempt-Id"))
   )
+    return staleAttempt();
+  let attempt = creating ? undefined : existing?.fields;
+  if (!creating && (!attempt || !matchesAttempt(request, attempt)))
     return staleAttempt();
 
   const content = preview
@@ -153,17 +336,30 @@ export async function startAttempt(
 
   const device = request.headers.get("X-Device") ?? "";
   if (!attempt) {
-    const permission = await read(`permissions/${testId}_${uid}`);
+    const slot = await read(`permissions/${testId}_${uid}`);
     const now = Date.now();
-    const revision = startRevision(testDoc, permission, now);
+    const { permission, revision } = entry(
+      testDoc,
+      testId,
+      uid,
+      existing,
+      slot,
+      now,
+    );
+    if (existing && !permission) {
+      if (!preview) return staleAttempt();
+      return Response.json({
+        alreadyStarted: true,
+        attemptId: attemptIdOf(existing.fields),
+      });
+    }
     if (!preview && request.headers.get("X-Start-Revision") !== revision)
       return staleAttempt();
     const closesAt = Date.parse(test.closesAt.timestampValue!);
-    const retake = isRetake(permission, now);
-    if (!retake && now < Date.parse(test.opensAt.timestampValue!))
+    if (now < Date.parse(test.opensAt.timestampValue!))
       return fail("Test hali ochilmagan");
-    if (!retake && now >= closesAt) return fail("Test yopilgan");
-    const mode = retake ? "full" : timingMode(test);
+    if (!permission && now >= closesAt) return fail("Test yopilgan");
+    const mode = permission ? "full" : timingMode(test);
     const deadline = initialDeadline(test, mode, now);
     if (preview) {
       return Response.json({
@@ -171,7 +367,10 @@ export async function startAttempt(
         availableMs: deadline - now,
         timingMode: mode,
         closesAt: test.closesAt.timestampValue,
-        retake,
+        retake: permission?.type.stringValue === "retake",
+        permissionType: permission?.type.stringValue,
+        permissionId: permission?.permissionId.stringValue,
+        expiresAt: permission?.expiresAt.timestampValue,
       });
     }
 
@@ -232,6 +431,7 @@ export async function startAttempt(
 
   // Oxirgi ochgan qurilma faol bo'ladi
   if (
+    !creating &&
     existing &&
     (attempt.deviceId?.stringValue !== device || !attempt.attemptId)
   ) {
@@ -260,6 +460,15 @@ export async function startAttempt(
   return Response.json({
     testId,
     attemptId,
+    previousResult: params.has("sync")
+      ? undefined
+      : await previousResult(
+          env,
+          root,
+          test,
+          attempt,
+          creating ? existing?.fields : undefined,
+        ),
     answers: Object.fromEntries(
       Object.entries(attempt.answers?.mapValue?.fields ?? {}).map(
         ([id, value]) => [id, list(value).map((v) => v.stringValue)],
@@ -466,7 +675,6 @@ export async function finishAttempt(
   )
     return fail("Natija tayyor emas", 503);
   const waitingFor = await resultWait(env, testId, testDoc, submitted);
-  const correction = submitted.correction?.mapValue?.fields;
   return Response.json({
     finished: true,
     testId,
@@ -475,17 +683,17 @@ export async function finishAttempt(
     total: Number(
       submitted.total?.integerValue ?? list(attempt.fields.order).length,
     ),
-    score: waitingFor ? null : Number(submitted.score.integerValue),
-    ...(!waitingFor && { keyVersion: versionOf(submitted) }),
-    ...(!waitingFor &&
-      correction && {
-        correction: {
-          before: Number(correction.before.integerValue),
-          after: Number(correction.after.integerValue),
-          reason: correction.reason.stringValue,
-          version: versionOf(correction),
-        },
-      }),
+    ...(waitingFor
+      ? {
+          score: null,
+          previousResult: await previousResult(
+            env,
+            root,
+            testDoc.fields,
+            attempt.fields,
+          ),
+        }
+      : gradeDetails(submitted)),
     waitingFor,
   });
 }

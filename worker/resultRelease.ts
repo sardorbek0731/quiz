@@ -49,11 +49,13 @@ export async function releasedBeforeReopening(
   env: Env & ServiceEnv,
   testId: string,
   test: Fields,
+  transaction?: string,
 ) {
   const mode = test.results?.stringValue ?? "afterClose";
   if (mode === "afterClose") return true;
   if (mode !== "afterAll") return false;
   const response = await firestore(env, "runQuery", {
+    transaction,
     structuredQuery: activeAttempts(testId, 1),
   });
   if (!response.ok) throw new Error("Urinishlarni tekshirib bo'lmadi");

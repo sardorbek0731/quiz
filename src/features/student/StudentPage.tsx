@@ -4,7 +4,7 @@ import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
 import { StudentTests } from "./StudentTests";
-import { TakeTest, type Attempt, type Result } from "./TakeTest";
+import { PreviousScore, TakeTest, type Attempt, type Result } from "./TakeTest";
 import { ChangePassword } from "../auth/ChangePassword";
 
 const waitingMessages = {
@@ -110,6 +110,9 @@ export function StudentPage() {
                 : "Natija hali e'lon qilinmagan.")
             : `Natija: ${result.score} / ${result.total}`}
         </p>
+        {result.score === null && (
+          <PreviousScore result={result.previousResult} />
+        )}
         {result.score !== null && result.correction && (
           <section aria-label="Natijadagi o‘zgarish">
             <h3>Natijangiz qayta hisoblandi</h3>

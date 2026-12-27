@@ -471,10 +471,12 @@ export async function advance(env: WorkerEnv, state: State, job: Job) {
         "Urinish ma’lumotlari to‘liq emas. Eski natijalar saqlandi.",
       );
     const before = Number(current.score.integerValue);
-    const released = !history && (!manual || resultReleased(test, current));
+    const released = history
+      ? current.releasedAtArchive?.booleanValue === true
+      : !manual || resultReleased(test, current);
     report.total++;
     if (history) report.history++;
-    if (released) report.released++;
+    else if (released) report.released++;
     if (grade.score > before) report.increased++;
     else if (grade.score < before) report.decreased++;
     else report.unchanged++;

@@ -1,0 +1,248 @@
+import type { Env } from "./auth";
+import type { ServiceEnv } from "./google";
+import { firestore } from "./groups";
+import { attemptIdOf, staleAttempt } from "./attemptId";
+import { validTime } from "./draft";
+import {
+  currentGrade,
+  versionOf,
+  type GradeDoc as Doc,
+  type GradeFields as Fields,
+} from "./grades";
+import { hasGrade } from "./manualResults";
+
+const text = (stringValue: string) => ({ stringValue });
+const time = (ms: number) => ({ timestampValue: new Date(ms).toISOString() });
+const fail = (error: string, status = 400) =>
+  Response.json({ error }, { status });
+
+export function permissionType(
+  test: Fields,
+  attempt: Fields | undefined,
+  now: number,
+) {
+  if (
+    test.status.stringValue !== "published" ||
+    !(now >= Date.parse(test.opensAt.timestampValue!))
+  )
+    return;
+  if (!attempt)
+    return now >= Date.parse(test.closesAt.timestampValue!)
+      ? "makeup"
+      : undefined;
+  const grade = currentGrade(test, attempt);
+  if (hasGrade(grade) && versionOf(grade) === versionOf(test)) return "retake";
+}
+
+// Eski ruxsat boshlangandan keyin o‘chirilmagan. Uni ikkinchi marta ishlatmaymiz.
+export function permissionState(
+  fields: Fields,
+  testId: string,
+  uid: string,
+  attempt: Fields | undefined,
+  now: number,
+): Fields {
+  const legacy =
+    !fields.permissionId?.stringValue && !fields.status?.stringValue;
+  const id = fields.permissionId?.stringValue ?? "legacy-" + testId + "_" + uid;
+  const expiresAt = fields.expiresAt?.timestampValue;
+  let status = fields.status?.stringValue;
+  if (legacy) status = attempt ? "used" : "available";
+  if (status === "available" && !(now < Date.parse(expiresAt ?? "")))
+    status = "expired";
+  return {
+    ...fields,
+    testId: fields.testId ?? text(testId),
+    studentId: fields.studentId ?? text(uid),
+    permissionId: text(id),
+    status: text(status ?? "expired"),
+    type: fields.type ?? text("retake"),
+    ...(legacy &&
+      attempt && {
+        attemptId: text(attemptIdOf(attempt)),
+        usedAt: attempt.startedAt,
+      }),
+  };
+}
+
+export function usablePermission(
+  test: Fields,
+  testId: string,
+  uid: string,
+  attempt: Fields | undefined,
+  fields: Fields | undefined,
+  now: number,
+) {
+  if (!fields || !(now >= Date.parse(test.opensAt.timestampValue!))) return;
+  const p = permissionState(fields, testId, uid, attempt, now);
+  if (
+    p.status.stringValue !== "available" ||
+    p.studentId.stringValue !== uid ||
+    p.testId.stringValue !== testId
+  )
+    return;
+  if (!fields.permissionId?.stringValue && !fields.status?.stringValue)
+    return p;
+  const type = permissionType(test, attempt, now);
+  if (
+    !type ||
+    type !== p.type.stringValue ||
+    (attempt && p.forAttemptId?.stringValue !== attemptIdOf(attempt))
+  )
+    return;
+  return p;
+}
+
+export function permissionInfo(p: Fields) {
+  return {
+    permissionId: p.permissionId.stringValue,
+    type: p.type.stringValue,
+    reason: p.reason?.stringValue,
+    status: p.status.stringValue,
+    grantedAt: p.grantedAt?.timestampValue,
+    grantedBy: p.grantedBy?.stringValue,
+    expiresAt: p.expiresAt.timestampValue,
+    usedAt: p.usedAt?.timestampValue,
+    attemptId: p.attemptId?.stringValue,
+    revokedAt: p.revokedAt?.timestampValue,
+    revokedBy: p.revokedBy?.stringValue,
+    revokeReason: p.revokeReason?.stringValue,
+  };
+}
+
+function deadline(body: Record<string, unknown>, now: number) {
+  if (body.expiresAt !== undefined) {
+    if (
+      body.hours !== undefined ||
+      typeof body.expiresAt !== "string" ||
+      !validTime(body.expiresAt)
+    )
+      return;
+    return Date.parse(body.expiresAt);
+  }
+  const hours = body.hours === undefined ? 24 : body.hours;
+  if (typeof hours === "number" && [1, 3, 6, 12, 24, 48].includes(hours))
+    return now + hours * 3600000;
+}
+
+export async function changePermission(
+  request: Request,
+  env: Env & ServiceEnv,
+  test: Doc,
+  testId: string,
+  uid: string,
+  teacherId: string,
+) {
+  if (test.fields.status.stringValue !== "published")
+    return fail("Test faol emas.");
+  if (!/^[A-Za-z0-9]{1,128}$/.test(uid))
+    return fail("O‘quvchi topilmadi.", 404);
+  const body = (await request.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
+  if (!body || !reason || reason.length > 500)
+    return fail("Sababini yozing. Ko‘pi bilan 500 ta belgi kiriting.");
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const memberName = `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
+  const attemptName = `${root}/attempts/${testId}_${uid}`;
+  const name = `${root}/permissions/${testId}_${uid}`;
+  const response = await firestore(env, "batchGet", {
+    documents: [test.name, memberName, attemptName, name],
+    newTransaction: { readWrite: {} },
+  });
+  if (!response.ok) return fail("Ruxsatni tekshirib bo‘lmadi.", 503);
+  const rows = (await response.json()) as {
+    found?: Doc;
+    transaction?: string;
+  }[];
+  const transaction = rows[0]?.transaction;
+  if (!transaction) return fail("Ruxsatni tekshirib bo‘lmadi.", 503);
+  let committed = false;
+  try {
+    const get = (key: string) => rows.find((r) => r.found?.name === key)?.found;
+    if (
+      get(test.name)?.updateTime !== test.updateTime ||
+      test.fields.teacherId.stringValue !== teacherId
+    )
+      return staleAttempt();
+    if (get(memberName)?.fields.status.stringValue !== "approved")
+      return fail("O‘quvchi topilmadi.", 404);
+    const attempt = get(attemptName)?.fields;
+    const target = attempt ? attemptIdOf(attempt) : "none";
+    if (request.headers.get("X-Attempt-Id") !== target) return staleAttempt();
+    const now = Date.now();
+    const slot = get(name);
+    const previous =
+      slot && permissionState(slot.fields, testId, uid, attempt, now);
+    if (
+      (body.permissionId ?? null) !==
+      (previous?.permissionId.stringValue ?? null)
+    )
+      return staleAttempt();
+    const writes: unknown[] = [];
+    let fields: Fields;
+    if (body.action === "revoke") {
+      if (previous?.status.stringValue !== "available")
+        return fail(
+          "Faqat foydalanilmagan, muddati tugamagan ruxsatni bekor qilish mumkin.",
+          409,
+        );
+      fields = {
+        ...previous,
+        status: text("revoked"),
+        revokedAt: time(now),
+        revokedBy: text(teacherId),
+        revokeReason: text(reason),
+      };
+    } else if (body.action === "grant") {
+      if (previous?.status.stringValue === "available")
+        return fail("Bu o‘quvchida amaldagi ruxsat bor.", 409);
+      const type = permissionType(test.fields, attempt, now);
+      if (!type || body.type !== type)
+        return fail(
+          attempt
+            ? "Qayta ishlash uchun oldingi urinish baholangan bo‘lishi kerak."
+            : "Kechikib topshirishga testga kirish yopilgach ruxsat beriladi.",
+        );
+      const end = deadline(body, now);
+      if (!end || end <= now)
+        return fail("Ruxsat tugashi uchun kelajakdagi vaqtni tanlang.");
+      fields = {
+        permissionId: text(crypto.randomUUID()),
+        testId: text(testId),
+        studentId: text(uid),
+        type: text(type),
+        ...(attempt && { forAttemptId: text(target) }),
+        reason: text(reason),
+        status: text("available"),
+        grantedBy: text(teacherId),
+        grantedAt: time(now),
+        expiresAt: time(end),
+      };
+      if (previous)
+        writes.push({
+          update: {
+            name:
+              root + "/permissionHistory/" + previous.permissionId.stringValue,
+            fields: previous,
+          },
+          currentDocument: { exists: false },
+        });
+    } else return fail("Ruxsat amali noto‘g‘ri.");
+    writes.push({
+      update: { name, fields },
+      currentDocument: slot
+        ? { updateTime: slot.updateTime }
+        : { exists: false },
+    });
+    const saved = await firestore(env, "commit", { transaction, writes });
+    committed = saved.ok;
+    if (saved.status === 409 || saved.status === 400) return staleAttempt();
+    if (!saved.ok) return fail("Ruxsat saqlanmadi, qayta urinib ko‘ring.", 503);
+    return Response.json({ ok: true, permission: permissionInfo(fields) });
+  } finally {
+    if (!committed) await firestore(env, "rollback", { transaction });
+  }
+}

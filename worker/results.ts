@@ -1,4 +1,10 @@
-import { attemptIdOf, staleAttempt } from "./attemptId";
+import { attemptIdOf } from "./attemptId";
+import {
+  changePermission,
+  permissionInfo,
+  permissionState,
+  permissionType,
+} from "./permissions";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { handleMembers } from "./members";
@@ -6,7 +12,7 @@ import { gradeExpired } from "./grading";
 import type { Env } from "./auth";
 import { answersClosed } from "./timing";
 import { resultReleased } from "./resultRelease";
-import { attemptChange, currentGrade, versionOf } from "./grades";
+import { currentGrade, versionOf } from "./grades";
 import {
   hasGrade,
   manualReview,
@@ -18,6 +24,17 @@ import {
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
+
+function byStudent(rows: Fields[]) {
+  const groups = new Map<string, Fields[]>();
+  for (const row of rows) {
+    const uid = row.studentId.stringValue!;
+    const group = groups.get(uid);
+    if (group) group.push(row);
+    else groups.set(uid, [row]);
+  }
+  return (uid: string) => groups.get(uid) ?? [];
+}
 
 export async function handleResults(
   request: Request,
@@ -49,94 +66,15 @@ export async function handleResults(
   }
   const test = testDoc.fields;
 
-  // Qayta ishlashga ruxsat
   if (request.method === "POST" && studentId !== null) {
-    if (test.status.stringValue === "cancelled")
-      return fail("Test bekor qilingan");
-    if (!/^[A-Za-z0-9]{1,128}$/.test(studentId))
-      return fail("O'quvchi topilmadi", 404);
-    // Hatto ro'yxatda urinish yo'q bo'lsa ham, so'rov davomida yangi
-    // urinish paydo bo'lsa, eski ruxsat uni o'zgartira olmaydi.
-    const memberName = `${root}/groups/${test.groupId.stringValue}/members/${studentId}`;
-    const attemptName = `${root}/attempts/${testId}_${studentId}`;
-    const snapshot = await firestore(env, "batchGet", {
-      documents: [testDoc.name, memberName, attemptName],
-      newTransaction: { readWrite: {} },
-    });
-    if (!snapshot.ok) return fail("Urinishni tekshirib bo‘lmadi.", 503);
-    const rows = (await snapshot.json()) as {
-      transaction?: string;
-      found?: Doc;
-    }[];
-    const transaction = rows[0]?.transaction;
-    if (!transaction) return fail("Urinishni tekshirib bo‘lmadi.", 503);
-    let committed = false;
-    try {
-      const get = (name: string) =>
-        rows.find((r) => r.found?.name === name)?.found;
-      if (get(testDoc.name)?.updateTime !== testDoc.updateTime)
-        return staleAttempt();
-      const member = get(memberName);
-      if (member?.fields.status.stringValue !== "approved")
-        return fail("O'quvchi topilmadi", 404);
-
-      const attempt = get(attemptName);
-      const targetId = attempt ? attemptIdOf(attempt.fields) : "none";
-      if (request.headers.get("X-Attempt-Id") !== targetId)
-        return staleAttempt();
-      if (attempt && attempt.fields.status.stringValue !== "submitted") {
-        return fail("O'quvchining urinishi hali yakunlanmagan");
-      }
-
-      const now = Date.now();
-      const grantedAt = { timestampValue: new Date(now).toISOString() };
-      const writes: unknown[] = [
-        {
-          update: {
-            name: `${root}/permissions/${testId}_${studentId}`,
-            fields: {
-              testId: { stringValue: testId },
-              studentId: { stringValue: studentId },
-              grantedBy: { stringValue: teacherId },
-              grantedAt,
-              expiresAt: {
-                timestampValue: new Date(
-                  now + 24 * 60 * 60 * 1000,
-                ).toISOString(),
-              },
-            },
-          },
-        },
-      ];
-      // Eski urinish tarixga ko'chiriladi
-      if (attempt) {
-        writes.push(
-          attemptChange(root, testId),
-          {
-            update: {
-              name: `${root}/attemptHistory/${crypto.randomUUID()}`,
-              fields: {
-                ...attempt.fields,
-                attemptId: { stringValue: targetId },
-                retakeGrantedBy: { stringValue: teacherId },
-                retakeGrantedAt: grantedAt,
-              },
-            },
-          },
-          {
-            delete: attempt.name,
-            currentDocument: { updateTime: attempt.updateTime },
-          },
-        );
-      }
-      const saved = await firestore(env, "commit", { transaction, writes });
-      committed = saved.ok;
-      if (saved.status === 409 || saved.status === 400) return staleAttempt();
-      if (!saved.ok) return fail("Ruxsat berilmadi, qayta urinib ko'ring", 500);
-      return Response.json({ ok: true });
-    } finally {
-      if (!committed) await firestore(env, "rollback", { transaction });
-    }
+    return changePermission(
+      request,
+      env,
+      testDoc,
+      testId,
+      studentId,
+      teacherId,
+    );
   }
 
   // Natijalarni e'lon qilish
@@ -158,14 +96,20 @@ export async function handleResults(
 
   const fieldsOf = ({ fields }: Doc) => currentGrade(test, fields);
   const readFields = async (
-    collection: "attemptHistory" | "permissions" | "attemptFlags",
+    collection:
+      | "attemptHistory"
+      | "permissions"
+      | "permissionHistory"
+      | "attemptFlags",
   ) => (await testDocuments(env, testId, collection)).map(fieldsOf);
-  const [loaded, history, permissions, flags] = await Promise.all([
-    testDocuments(env, testId, "attempts"),
-    readFields("attemptHistory"),
-    readFields("permissions"),
-    readFields("attemptFlags"),
-  ]);
+  const [loaded, history, permissions, archivedPermissions, flags] =
+    await Promise.all([
+      testDocuments(env, testId, "attempts"),
+      readFields("attemptHistory"),
+      readFields("permissions"),
+      readFields("permissionHistory"),
+      readFields("attemptFlags"),
+    ]);
 
   const manual = test.results?.stringValue === "manual";
   let attempts = loaded;
@@ -191,10 +135,15 @@ export async function handleResults(
   const students = [];
   const approved = members.filter((m) => m.status === "approved");
 
-  // Guruhdan chiqarilgan, lekin testni ishlagan o'quvchilar
+  const approvedIds = new Set(approved.map((m) => m.uid));
+  // Guruhdan chiqarilgan o‘quvchilarning urinishlari va ruxsatlari ham saqlanadi.
   const removedIds = [
-    ...new Set([...current, ...history].map((f) => f.studentId.stringValue!)),
-  ].filter((uid) => !approved.some((m) => m.uid === uid));
+    ...new Set(
+      [...current, ...history, ...permissions].map(
+        (f) => f.studentId.stringValue!,
+      ),
+    ),
+  ].filter((uid) => !approvedIds.has(uid));
 
   const removed: typeof approved = [];
   if (removedIds.length) {
@@ -217,10 +166,14 @@ export async function handleResults(
     }
   }
 
+  const attemptsOf = byStudent(current);
+  const historyOf = byStudent(history);
+  const permissionsOf = byStudent(permissions);
+  const permissionHistoryOf = byStudent(archivedPermissions);
+  const flagsOf = byStudent(flags);
+  const now = Date.now();
   for (const member of [...approved, ...removed]) {
-    const mine = (list: Fields[]) =>
-      list.filter((f) => f.studentId.stringValue === member.uid);
-    const attempt = mine(current)[0];
+    const attempt = attemptsOf(member.uid)[0];
     let state = "notStarted";
     let score: number | null = null;
     let total: number | null = null;
@@ -235,25 +188,29 @@ export async function handleResults(
       state = "ungraded";
     }
 
-    const previous = mine(history)
+    const previous = historyOf(member.uid)
       .sort((a, b) =>
         a.startedAt.timestampValue!.localeCompare(b.startedAt.timestampValue!),
       )
       .map((f) => `${f.score.integerValue}/${f.total.integerValue}`);
-    const retake =
-      !attempt &&
-      mine(permissions).some(
-        (p) => Date.now() < Date.parse(p.expiresAt.timestampValue!),
-      );
-
+    const slot = permissionsOf(member.uid)[0];
+    const permission =
+      slot &&
+      permissionInfo(permissionState(slot, testId, member.uid, attempt, now));
+    const permissionHistory = permissionHistoryOf(member.uid)
+      .filter((p) => p.permissionId.stringValue !== permission?.permissionId)
+      .map(permissionInfo)
+      .sort((a, b) => (b.grantedAt ?? "").localeCompare(a.grantedAt ?? ""));
+    const canGrant =
+      member.status === "approved" && permission?.status !== "available"
+        ? permissionType(test, attempt, now)
+        : undefined;
     const attemptId = attempt ? attemptIdOf(attempt) : undefined;
-    const flag = flags.find(
-      (f) =>
-        f.studentId.stringValue === member.uid &&
-        (f.attemptId?.stringValue
-          ? f.attemptId.stringValue === attemptId
-          : attemptId?.startsWith("legacy-") &&
-            f.startedAt.stringValue === attempt?.startedAt?.timestampValue),
+    const flag = flagsOf(member.uid).find((f) =>
+      f.attemptId?.stringValue
+        ? f.attemptId.stringValue === attemptId
+        : attemptId?.startsWith("legacy-") &&
+          f.startedAt.stringValue === attempt?.startedAt?.timestampValue,
     );
     const leaves = Number(flag?.leaves.integerValue ?? 0);
 
@@ -269,7 +226,9 @@ export async function handleResults(
           ? resultReleased(test, attempt)
           : undefined,
       previous,
-      retake,
+      permission,
+      permissionHistory,
+      canGrant,
       leaves,
       removed: member.status === "removed",
     });

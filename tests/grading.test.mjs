@@ -120,6 +120,8 @@ test("one-time legacy backfill paginates and schedules old attempts with no timi
 test("a shortened fixed window scans large classes without shortening retakes", async (t) => {
   const { f, id } = await start(t);
   const students = copyStudents(f, id, 104);
+  await ok(await f.start(id, "b"));
+  await ok(await f.finish(id, "b"));
   await ok(await f.retake(id, "b"));
   await ok(await f.start(id, "b"));
   f.at("10:56");

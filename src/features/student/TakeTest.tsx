@@ -1,7 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
 
+interface PreviousResult {
+  attemptId: string;
+  score: number;
+  total: number;
+  correction?: Result["correction"];
+}
+
+export function PreviousScore({ result }: { result?: PreviousResult }) {
+  if (!result) return null;
+  return (
+    <div>
+      <p>
+        Oxirgi e’lon qilingan natija — {result.score} / {result.total}
+      </p>
+      {result.correction && (
+        <p>
+          Qayta hisoblashda ball {result.correction.before} dan{" "}
+          {result.correction.after} ga o‘zgardi. O‘qituvchi izohi —{" "}
+          {result.correction.reason}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export interface Attempt {
+  previousResult?: PreviousResult;
   attemptId: string;
   testId: string;
   title: string;
@@ -16,6 +42,7 @@ export interface Attempt {
 }
 
 export interface Result {
+  previousResult?: PreviousResult;
   attemptId: string;
   finished: true;
   testId: string;
@@ -233,6 +260,7 @@ export function TakeTest({
       onContextMenu={(e) => e.preventDefault()}
     >
       <h2>{attempt.title}</h2>
+      <PreviousScore result={attempt.previousResult} />
       <p>Diqqat: boshqa oynaga o'tishlar o'qituvchiga ko'rinadi.</p>
       <p>
         Qolgan vaqt: {Math.floor(seconds / 60)}:

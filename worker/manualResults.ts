@@ -14,6 +14,22 @@ export type ResultFields = GradeFields;
 export type ResultDoc = GradeDoc;
 
 // Ro'yxat va e'lon uchun savollar tartibi yoki o'quvchi javoblarini yuklamaymiz.
+const permissionFields = [
+  "permissionId",
+  "type",
+  "studentId",
+  "testId",
+  "reason",
+  "status",
+  "grantedBy",
+  "grantedAt",
+  "expiresAt",
+  "usedAt",
+  "attemptId",
+  "revokedAt",
+  "revokedBy",
+  "revokeReason",
+];
 const resultFields = {
   attempts: [
     "attemptId",
@@ -39,7 +55,8 @@ const resultFields = {
     "keyVersion",
     "stagedGrade",
   ],
-  permissions: ["studentId", "expiresAt"],
+  permissions: permissionFields,
+  permissionHistory: permissionFields,
   attemptFlags: ["studentId", "startedAt", "attemptId", "leaves"],
 };
 

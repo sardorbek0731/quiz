@@ -11,7 +11,9 @@ interface Test {
   opensAt: string;
   closesAt: string;
   timingMode: "fixed" | "full";
-  retake: boolean;
+  permissionType?: "makeup" | "retake";
+  permissionId?: string;
+  expiresAt?: string;
   state: "upcoming" | "open" | "resume" | "done" | "missed";
 }
 
@@ -23,24 +25,30 @@ const labels = {
   missed: "Qatnashmagan",
 };
 
+const permissionLabel = {
+  makeup: "Kechikib topshirish",
+  retake: "Qayta ishlash",
+};
 const actions = { open: "Boshlash", resume: "Davom ettirish", done: "Natija" };
 
 interface Preview {
   availableMs: number;
   closesAt: string;
   timingMode: Test["timingMode"];
-  retake: boolean;
+  permissionType?: Test["permissionType"];
+  expiresAt?: string;
 }
 
 function startMessage(title: string, preview: Preview) {
   const seconds = Math.ceil(preview.availableMs / 1000);
   const time = seconds >= 60 ? [Math.floor(seconds / 60) + " daqiqa"] : [];
   if (seconds % 60) time.push((seconds % 60) + " soniya");
-  const note = preview.retake
-    ? "Qayta ishlash uchun to'liq vaqt beriladi."
-    : preview.timingMode === "full"
-      ? "Kirish yopilgandan keyin ham davom eta olasiz."
-      : `Test eng kechi ${new Date(preview.closesAt).toLocaleString()} da tugaydi. Kechroq boshlasangiz, vaqt qisqarishi mumkin.`;
+  const note =
+    preview.permissionType && preview.expiresAt
+      ? `${permissionLabel[preview.permissionType]} uchun bir martalik ruxsat ishlatiladi. ${new Date(preview.expiresAt).toLocaleString()} gacha boshlasangiz, to‘liq vaqt beriladi.`
+      : preview.timingMode === "full"
+        ? "Kirish yopilgandan keyin ham davom eta olasiz."
+        : `Test eng kechi ${new Date(preview.closesAt).toLocaleString()} da tugaydi. Kechroq boshlasangiz, vaqt qisqarishi mumkin.`;
   return `"${title}" boshlansinmi?\nHozir boshlasangiz, taxminan ${time.join(" ")} vaqtingiz bo'ladi.\n${note}`;
 }
 
@@ -70,18 +78,26 @@ export function StudentTests({
     };
   }, [version]);
 
-  async function start(test: Test) {
+  async function start(test: Test, resultOnly = false) {
     setBusy(true);
     setError("");
     try {
       const path = `/api/student/attempt?testId=${test.id}`;
-      const attemptId = test.attemptId;
+      const starting = test.state === "open" && !resultOnly;
+      const attemptId = starting ? undefined : test.attemptId;
       let revision: string | undefined;
-      if (test.state === "open") {
+      if (starting) {
         const response = await api(path + "&preview=1", { method: "POST" });
         const preview = await response.json();
         if (!response.ok) {
           setError(preview.error);
+          setVersion((v) => v + 1);
+          return;
+        }
+        if (preview.permissionId !== test.permissionId) {
+          setError(
+            "Ruxsat o‘zgardi yoki muddati tugadi. Yangilangan ro‘yxatni tekshiring.",
+          );
           setVersion((v) => v + 1);
           return;
         }
@@ -101,7 +117,11 @@ export function StudentTests({
         return;
       }
       const query =
-        test.state === "done" ? "&result=1" : attemptId ? "&resume=1" : "";
+        resultOnly || test.state === "done"
+          ? "&result=1"
+          : attemptId
+            ? "&resume=1"
+            : "";
       const response = await api(path + query, {
         method: "POST",
         headers: attemptId
@@ -140,22 +160,30 @@ export function StudentTests({
             <strong>{test.title}</strong> ({test.groupName}),{" "}
             {labels[test.state]}
             <br />
-            {test.retake
-              ? "Qayta ishlashga ruxsat berilgan"
+            {test.permissionType && test.expiresAt
+              ? `${permissionLabel[test.permissionType]} uchun ${new Date(test.expiresAt).toLocaleString()} gacha boshlang. To‘liq vaqt`
               : test.timingMode === "full"
                 ? "To'liq vaqt"
                 : "Qat'iy yakunlash"}
             , {test.duration} daqiqa
             <br />
-            {!test.retake && (
-              <>
-                Kirish {new Date(test.opensAt).toLocaleString()} dan{" "}
-                {new Date(test.closesAt).toLocaleString()} gacha{" "}
-              </>
-            )}
+            {!test.permissionType &&
+              (test.state === "open" || test.state === "upcoming") && (
+                <>
+                  Kirish {new Date(test.opensAt).toLocaleString()} dan{" "}
+                  {new Date(test.closesAt).toLocaleString()} gacha{" "}
+                </>
+              )}
             {test.state !== "upcoming" && test.state !== "missed" && (
               <button disabled={busy} onClick={() => start(test)}>
-                {actions[test.state]}
+                {test.permissionType
+                  ? permissionLabel[test.permissionType]
+                  : actions[test.state]}
+              </button>
+            )}
+            {test.state === "open" && test.attemptId && (
+              <button disabled={busy} onClick={() => start(test, true)}>
+                Natija
               </button>
             )}
           </li>

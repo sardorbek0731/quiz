@@ -114,6 +114,7 @@ test("same-sized replacement after preview and a late retake after staging inval
   await ok(await f.confirm(next));
   await ok(await f.advance(next));
   await ok(await f.retake(f.id, "a"));
+  await f.answer("a", "b");
   assert.equal((await f.advance(next)).status, 409);
   const row = (await f.results(f.id))[0];
   assert.deepEqual(row.previous, ["1/1", "1/1"]);
@@ -370,13 +371,44 @@ test("manual release never leaks hidden scores or a correction notice for unpubl
   assert.equal((await f.view("b")).correction, undefined);
 });
 
+test("an unused grant keeps the reviewed grade valid, the released archive follows corrections while the retake stays hidden", async (t) => {
+  const f = await prepare(t, "manual");
+  await ok(await f.release(f.id));
+  const job = await f.preview();
+  await ok(await f.retake(f.id, "a"));
+  await f.run(job);
+  assert.equal((await f.view()).score, 0);
+  const hidden = await f.answer("a", "a");
+  assert.equal(hidden.score, null);
+  assert.equal(hidden.previousResult.score, 0);
+  assert.equal(hidden.previousResult.correction.before, 1);
+  const next = await f.preview({
+    revision: (await f.read()).revision,
+    correct: ["b"],
+  });
+  assert.equal(next.report.history, 1);
+  assert.equal(next.report.released, 0);
+  await f.run(next);
+  const result = await f.view();
+  assert.equal(result.score, null);
+  assert.equal(result.correction, undefined);
+  assert.equal(result.previousResult.score, 1);
+  assert.equal(result.previousResult.keyVersion, 3);
+  assert.equal(result.previousResult.correction.before, 0);
+  assert.equal(result.previousResult.correction.after, 1);
+  await ok(await f.release(f.id));
+  assert.equal((await f.view()).score, 0);
+  assert.equal((await f.view()).previousResult, undefined);
+});
+
 test("retakes, archived grades, future grading and multiple successive versions stay consistent", async (t) => {
   const f = await prepare(t);
   await f.run(await f.preview());
   await ok(await f.retake(f.id, "a"));
-  assert.deepEqual((await f.results(f.id))[0].previous, ["0/1"]);
+  assert.equal((await f.results(f.id))[0].score, 0);
   f.at("11:05");
   const newResult = await f.answer("a", "a");
+  assert.deepEqual((await f.results(f.id))[0].previous, ["0/1"]);
   assert.equal(newResult.keyVersion, 2);
   assert.equal(newResult.score, 1);
   assert.equal(newResult.correction, undefined);
@@ -464,7 +496,10 @@ for (const change of ["start", "cancel", "reopen", "archive", "release"]) {
           if (change === "start") await ok(await f.start(f.id, "b"));
           if (change === "cancel") await ok(await f.cancel(f.id));
           if (change === "reopen") await ok(await f.edit(f.id, "12:00"));
-          if (change === "archive") await ok(await f.retake(f.id, "a"));
+          if (change === "archive") {
+            await ok(await f.retake(f.id, "a"));
+            await ok(await f.start(f.id, "a"));
+          }
           if (change === "release") await ok(await f.release(f.id));
         }
         return send(url, init);
