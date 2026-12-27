@@ -13,7 +13,7 @@ import {
   type GradeDoc as Doc,
   type GradeFields as Fields,
 } from "./grades";
-import { isReleased, readyAt } from "./resultRelease";
+import { isReleased, readyAt, resultWait } from "./resultRelease";
 import { snapshotTime } from "./releaseRounds";
 import { answersClosed } from "./timing";
 import { historyStore, type HistoryStore } from "./historyStore";
@@ -56,12 +56,12 @@ async function visibleNow(
   if (!current || !hasGrade(currentGrade(test, current.fields))) return false;
   if (isReleased(test, current.fields, now, false)) return true;
   if (!isReleased(test, current.fields, now, true)) return false;
-  if (!store.readTime) return false;
+  if (!store.readTime) return null;
   try {
     return await readyAt(env, store.testId, test, store.readTime);
   } catch {
     // Yangi davrni tasdiqlab bo‘lmadi. Eski ochiq baholar saqlanadi.
-    return false;
+    return null;
   }
 }
 
@@ -152,13 +152,20 @@ export async function attemptHistory(
   env: Env & ServiceEnv,
   role: "teacher" | "student",
   uid: string,
-) {
+  allowConfirm = true,
+): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const teacher = role === "teacher";
   const testId = params.get("testId") ?? "";
   const studentId = teacher ? (params.get("studentId") ?? "") : uid;
+  const selected = request.headers.get("X-Attempt-Id");
+  const opening =
+    request.method === "POST" &&
+    params.get("confirmRelease") === "1" &&
+    !!selected &&
+    !["cursor", "revision", "detail", "archiveId"].some((p) => params.has(p));
   if (
-    request.method !== "GET" ||
+    (request.method !== "GET" && !opening) ||
     !/^[0-9a-f-]{36}$/.test(testId) ||
     !/^[A-Za-z0-9]{1,128}$/.test(studentId)
   )
@@ -196,25 +203,47 @@ export async function attemptHistory(
     (!store.belongs(current.fields) || !readAttemptId(current.fields))
   )
     return missing();
+  if (
+    selected &&
+    !params.has("detail") &&
+    selected !== (current ? readAttemptId(current.fields) : "none")
+  )
+    return staleAttempt();
   const now = snapshotTime(store.readTime);
-  const released = await visibleNow(env, store, test, current, now);
+  let visibility = await visibleNow(env, store, test, current, now);
+  // GET faqat o‘qiydi. Birinchi sahifani ochishda yangi davrni qayd etib,
+  // sahifalash va yakuniy ball uchun bitta yangi nusxa olamiz.
+  if (
+    opening &&
+    current &&
+    visibility &&
+    !isReleased(test, current.fields, now, false)
+  ) {
+    const wait = allowConfirm
+      ? await resultWait(
+          env,
+          testId,
+          testDoc,
+          { name: current.name, fields: currentGrade(test, current.fields) },
+          now,
+          false,
+        )
+      : "retry";
+    if (!wait) return attemptHistory(request, env, role, uid, false);
+    visibility = wait === "retry" ? null : false;
+  }
+  const released = visibility === true;
   const revision = [
     testId,
     studentId,
     testDoc.updateTime,
     current?.updateTime ?? "none",
-    Number(released),
+    visibility === null ? "retry" : Number(released),
   ].join("|");
   if (params.has("revision") && params.get("revision") !== revision)
     return staleAttempt();
   if (teacher && params.has("detail"))
     return reviewAttempt(request, store, test);
-  const selected = request.headers.get("X-Attempt-Id");
-  if (
-    selected &&
-    selected !== (current ? readAttemptId(current.fields) : "none")
-  )
-    return staleAttempt();
   const cursor = params.get("cursor");
   if (cursor !== null && (!params.has("revision") || !/^\d{1,9}$/.test(cursor)))
     return staleAttempt();
@@ -240,6 +269,7 @@ export async function attemptHistory(
       state = answersClosed(test, f, now) ? "expired" : "active";
     else if (!graded) state = "ungraded";
     else if (visible) state = "released";
+    else if (!archived && visibility === null) state = "unavailable";
     else if (!archived) state = "pending";
     else state = visible === false ? "unreleased" : "unknown";
     // O‘quvchi uchun faqat ochiq maydonlarni ajratamiz. Ichki hujjat tarqatilmaydi.
@@ -293,7 +323,7 @@ export async function attemptHistory(
               total: final.total,
             }
           : null,
-        finalUnavailable: scores?.finalUnavailable,
+        finalUnavailable: visibility === null || scores?.finalUnavailable,
       }),
     },
     { headers: { "Cache-Control": "private, no-store" } },

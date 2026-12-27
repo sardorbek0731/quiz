@@ -43,6 +43,7 @@ interface Results {
     name: string;
     state: "notStarted" | "active" | "expired" | "submitted" | "ungraded";
     released?: boolean;
+    releaseUnavailable?: boolean;
     score: number | null;
     total: number | null;
     historyCount: number;
@@ -228,7 +229,7 @@ export function TestResults({
 
   useEffect(() => {
     let active = true;
-    api(url + "&summary=1")
+    api(url + "&summary=1&confirmRelease=1", { method: "POST" })
       .then(async (response) => {
         if (!response.ok) throw new Error();
         const result = await response.json();
@@ -318,8 +319,10 @@ export function TestResults({
             {s.state === "submitted"
               ? `Oxirgi urinish — ${s.score} / ${s.total}`
               : labels[s.state]}
-            {s.released !== undefined &&
-              (s.released ? " (e’lon qilingan)" : " (e’lon qilinmagan)")}
+            {s.releaseUnavailable
+              ? " (e’lon holatini tekshirib bo‘lmadi)"
+              : s.released !== undefined &&
+                (s.released ? " (e’lon qilingan)" : " (e’lon qilinmagan)")}
             {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
             {s.finalUnavailable ? (
               <div role="status">

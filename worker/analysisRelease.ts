@@ -163,11 +163,21 @@ export async function openAnalysis(
     const at = { timestampValue: new Date(Date.now()).toISOString() };
     const teacher = { stringValue: teacherId };
     const fields = { analysisOpenedAt: at, analysisOpenedBy: teacher };
+    // Tahlil ham barcha natijalar ochilganining birinchi tasdig‘i bo‘lishi mumkin.
+    const confirm =
+      test.fields.results?.stringValue === "afterAll" &&
+      attempts.some(
+        (doc) => !isReleased(test.fields, doc.fields, Date.now(), false),
+      );
     const saved = await firestore(env, "commit", {
       transaction,
       writes: [
         usageChange(root, teacherId),
-        ...testWrites(test, fields),
+        ...testWrites(
+          test,
+          fields,
+          confirm ? { cause: "afterAll" } : undefined,
+        ),
         {
           update: {
             name: root + "/auditLog/analysis_" + testId,

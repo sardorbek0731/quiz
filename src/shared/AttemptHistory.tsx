@@ -11,6 +11,7 @@ const labels = {
   ungraded: "Bahosi aniqlanmagan",
   released: "E’lon qilingan",
   pending: "E’lon qilinishi kutilmoqda",
+  unavailable: "E’lon holatini tekshirib bo‘lmadi. Tarixni yangilang.",
   unreleased: "E’lon qilinmay arxivlangan",
   unknown: "E’lon holati noma’lum",
 };
@@ -76,9 +77,13 @@ export function AttemptHistory({
         })
       : "";
     try {
-      const response = await api(url + page, {
-        headers: { "X-Attempt-Id": attemptId },
-      });
+      const response = await api(
+        url + (previous ? page : "&confirmRelease=1"),
+        {
+          method: previous ? "GET" : "POST",
+          headers: { "X-Attempt-Id": attemptId },
+        },
+      );
       const value = await response.json();
       if (!response.ok) {
         setData(null);

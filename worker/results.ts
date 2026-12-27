@@ -13,7 +13,7 @@ import { handleMembers } from "./members";
 import { gradeExpired } from "./grading";
 import type { Env } from "./auth";
 import { answersClosed } from "./timing";
-import { isReleased } from "./resultRelease";
+import { isReleased, resultWait } from "./resultRelease";
 import { finalScores } from "./finalScore";
 import { analysisReview } from "./analysisRelease";
 import { analysisLocked, analysisModeOf } from "./analysisPolicy";
@@ -45,6 +45,7 @@ export async function handleResults(
   env: Env & ServiceEnv,
   teacherId: string,
   allowGrading = true,
+  allowConfirm = true,
 ): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const testId = params.get("testId") ?? "";
@@ -94,7 +95,11 @@ export async function handleResults(
   }
 
   // Natijalarni e'lon qilish
-  if (request.method === "POST") {
+  const opening =
+    request.method === "POST" &&
+    params.get("summary") === "1" &&
+    params.get("confirmRelease") === "1";
+  if (request.method === "POST" && !opening) {
     return publishManualResults(request, env, testDoc, testId);
   }
 
@@ -127,6 +132,36 @@ export async function handleResults(
     }
   }
 
+  // Faqat kirish yopilgan, barcha baholar tayyor va hali qayd qilinmagan
+  // davrni mustahkamlaymiz. Hisobot keyin yangi readTime bilan qayta olinadi.
+  const current = attempts.map(({ fields }) => currentGrade(test, fields));
+  const gradesReady = current.every((grade) => validGrade(test, grade));
+  const candidate =
+    test.status.stringValue === "published" &&
+    test.results?.stringValue === "afterAll" &&
+    gradesReady &&
+    now >= Date.parse(test.closesAt.timestampValue!)
+      ? current.findIndex((grade) => !isReleased(test, grade, now, false))
+      : -1;
+  let unavailable = keyReady === null;
+  if (opening && candidate !== -1 && keyReady) {
+    const wait = allowConfirm
+      ? await resultWait(
+          env,
+          testId,
+          testDoc,
+          {
+            name: attempts[candidate].name,
+            fields: current[candidate],
+          },
+          now,
+          false,
+        )
+      : "retry";
+    if (!wait) return handleResults(request, env, teacherId, false, false);
+    unavailable = true;
+  }
+
   const membersResponse = await handleMembers(
     new Request(`https://local/?groupId=${test.groupId.stringValue}`),
     env,
@@ -156,7 +191,6 @@ export async function handleResults(
   const permissions = slots.map(fieldsOf);
 
   const manual = test.results?.stringValue === "manual";
-  const current = attempts.map(fieldsOf);
   if (
     test.results?.stringValue !== "afterAll" &&
     [...current, ...history].some(
@@ -204,8 +238,7 @@ export async function handleResults(
   const permissionsOf = byStudent(permissions);
   const permissionHistoryOf = byStudent(archivedPermissions);
   const flagsOf = byStudent(flags);
-  const allGraded =
-    keyReady === true && current.every((grade) => validGrade(test, grade));
+  const allGraded = keyReady === true && gradesReady && !unavailable;
   for (const member of [...approved, ...removed]) {
     const attempt = attemptsOf(member.uid)[0];
     let state = "notStarted";
@@ -264,6 +297,8 @@ export async function handleResults(
     const scores = attempt
       ? finalScores(test, attempt, released === true, archived)
       : undefined;
+    const releaseUnavailable =
+      unavailable && candidate !== -1 && released === false;
     students.push({
       uid: member.uid,
       attemptId,
@@ -272,8 +307,9 @@ export async function handleResults(
       score,
       total,
       released,
+      ...(releaseUnavailable && { releaseUnavailable }),
       finalResult: scores?.finalResult ?? null,
-      finalUnavailable: scores?.finalUnavailable,
+      finalUnavailable: releaseUnavailable || scores?.finalUnavailable,
       historyCount: archived.length + (attempt ? 1 : 0),
       previous,
       permission,

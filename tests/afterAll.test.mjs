@@ -173,6 +173,152 @@ function interruptKey(t, id, failure) {
   });
 }
 
+const openReport = (f) =>
+  handleResults(
+    req(f.id, undefined, "POST", "&summary=1&confirmRelease=1"),
+    env,
+    "owner",
+  ).then(ok);
+const openHistory = (f, uid = "a") =>
+  attemptHistory(
+    req(f.id, undefined, "POST", "&confirmRelease=1", f.activeId(f.id, uid)),
+    env,
+    "student",
+    uid,
+  ).then(ok);
+
+for (const first of ["history", "report", "analysis"]) {
+  test(
+    "first opening " +
+      first +
+      " preserves a verified round through a key outage",
+    async (t) => {
+      const f = await prepare(t);
+      f.at("11:00");
+      if (first === "history")
+        assert.equal((await openHistory(f)).items[0].score, 1);
+      if (first === "report")
+        assert.equal(
+          (await openReport(f)).students.find((s) => s.uid === "a").released,
+          true,
+        );
+      if (first === "analysis")
+        await ok(
+          await openAnalysis(
+            req(f.id, (await f.review(f.id)).analysis),
+            env,
+            "owner",
+          ),
+        );
+      assert.equal(f.record().fields.cause.stringValue, "afterAll");
+      const saved = structuredClone(f.record());
+      const outage = interruptKey(t, f.id, () =>
+        Response.json({}, { status: 503 }),
+      );
+      for (const history of [await f.history(), await openHistory(f)]) {
+        assert.equal(history.items[0].state, "released");
+        assert.equal(history.items[0].score, 1);
+        assert.equal(history.finalResult.score, 1);
+      }
+      assert.equal(
+        (await openReport(f)).students.find((s) => s.uid === "a").released,
+        true,
+      );
+      assert.equal((await f.view()).score, 1);
+      outage.mock.restore();
+      await openReport(f);
+      assert.deepEqual(f.record(), saved);
+      assert.equal(f.record(2), undefined);
+    },
+  );
+}
+
+test("an unverified first round reports the interruption and stays private until recovery", async (t) => {
+  const f = await prepare(t);
+  f.at("11:00");
+  const outage = interruptKey(t, f.id, () =>
+    Response.json({}, { status: 503 }),
+  );
+  for (const history of [await f.history(), await openHistory(f)]) {
+    assert.equal(history.items[0].state, "unavailable");
+    assert.equal(history.items[0].score, null);
+    assert.equal(history.finalUnavailable, true);
+  }
+  const row = (await openReport(f)).students.find((s) => s.uid === "a");
+  assert.equal(row.score, 1);
+  assert.equal(row.releaseUnavailable, true);
+  assert.equal(row.finalResult, null);
+  assert.equal(f.record(), undefined);
+  outage.mock.restore();
+  assert.equal((await openHistory(f)).items[0].score, 1);
+  assert.ok(f.record());
+});
+
+test("opening history never submits peers and a stale or unauthorized request cannot publish", async (t) => {
+  const f = await prepare(t);
+  await ok(await f.start(f.id, "b"));
+  f.at("11:00");
+  assert.equal((await openHistory(f)).items[0].state, "pending");
+  assert.equal(f.fields("b").status.stringValue, "active");
+  assert.equal(f.record(), undefined);
+  await runGrading(env);
+  const stale = req(f.id, undefined, "POST", "&confirmRelease=1", "wrong");
+  assert.equal((await attemptHistory(stale, env, "student", "a")).status, 412);
+  assert.equal(
+    (
+      await handleResults(
+        req(f.id, undefined, "POST", "&summary=1&confirmRelease=1"),
+        env,
+        "other",
+      )
+    ).status,
+    404,
+  );
+  assert.equal(f.record(), undefined);
+  const [history, report] = await Promise.all([openHistory(f), openReport(f)]);
+  assert.equal(history.items[0].score, 1);
+  assert.equal(report.students.find((s) => s.uid === "a").released, true);
+  assert.ok(f.record());
+  assert.equal(f.record(2), undefined);
+});
+
+test("opening a report or history never publishes a manual score", async (t) => {
+  const f = await prepare(t, "manual");
+  f.at("11:00");
+  const report = await openReport(f);
+  assert.equal(report.students.find((s) => s.uid === "a").released, false);
+  assert.equal((await openHistory(f)).items[0].score, null);
+  assert.equal(f.record(), undefined);
+  await ok(await f.release(f.id, report.manual.revision));
+  assert.equal((await openHistory(f)).items[0].score, 1);
+  assert.equal(f.record().fields.cause.stringValue, "manual");
+});
+
+test("a failed journal write keeps a first view private and recoverable", async (t) => {
+  const f = await prepare(t);
+  f.at("11:00");
+  const send = globalThis.fetch;
+  const outage = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":commit")) return Response.json({}, { status: 503 });
+    return send(url, init);
+  });
+  const history = await openHistory(f);
+  assert.equal(history.items[0].state, "unavailable");
+  assert.equal(history.items[0].score, null);
+  assert.equal(
+    (await openReport(f)).students.find((s) => s.uid === "a")
+      .releaseUnavailable,
+    true,
+  );
+  assert.equal(f.record(), undefined);
+  outage.mock.restore();
+  assert.equal(
+    (await openReport(f)).students.find((s) => s.uid === "a").released,
+    true,
+  );
+  assert.ok(f.record());
+});
+
 test("teacher results stay available during a key outage without publishing another round", async (t) => {
   const f = await prepare(t);
   f.at("11:00");

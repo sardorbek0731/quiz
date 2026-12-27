@@ -259,6 +259,7 @@ export async function resultWait(
   test: Doc,
   selected: Selected,
   now: number,
+  allowGrading = true,
 ): Promise<Waiting> {
   const fields = test.fields;
   const attempt = selected.fields;
@@ -269,7 +270,13 @@ export async function resultWait(
   // Server bir so'rovda ko'pi bilan 300 ta qolgan urinishni tekshiradi.
   try {
     for (let i = 0; i < 3; i++) {
-      const state = await releaseNextBatch(env, testId, test, selected);
+      const state = await releaseNextBatch(
+        env,
+        testId,
+        test,
+        selected,
+        allowGrading,
+      );
       if (state === "released") return;
       if (state === "waiting") return "attempts";
       if (state === "retry") return "retry";
@@ -314,6 +321,7 @@ async function releaseNextBatch(
   testId: string,
   test: Doc,
   selected: Selected,
+  allowGrading: boolean,
 ) {
   const gate = test.name.replace(
     "/documents/tests/",
@@ -359,6 +367,8 @@ async function releaseNextBatch(
     if (!active.ok) return "retry";
     const attempts = (await active.json()) as { document?: Doc }[];
     const pending = attempts.flatMap((r) => (r.document ? [r.document] : []));
+    // Tarix va hisobot tayyor baholarni mustahkamlaydi, urinishlarni tugatmaydi.
+    if (!allowGrading && pending.length) return "waiting";
     const now = Date.now();
     const expired = pending.filter((doc) =>
       answersClosed(test.fields, doc.fields, now),

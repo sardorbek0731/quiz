@@ -38,7 +38,7 @@ async function route(
   request: Request,
   env: Env & ServiceEnv & Limits,
 ): Promise<Response> {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
 
   if (pathname === "/api/health") {
     return Response.json({ ok: true });
@@ -145,7 +145,9 @@ async function route(
   }
 
   if (
-    request.method === "GET" &&
+    (request.method === "GET" ||
+      (request.method === "POST" &&
+        searchParams.get("confirmRelease") === "1")) &&
     (pathname === "/api/teacher/history" || pathname === "/api/student/history")
   ) {
     const role = pathname === "/api/teacher/history" ? "teacher" : "student";
