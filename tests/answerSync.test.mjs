@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
 import { setup, ok, req } from "./quiz.mjs";
+import { pendingAnswers } from "../src/features/student/pendingAnswers.ts";
 const { saveAnswer, finishAttempt } = await import("../worker/attempts.ts");
 const { createQuestion, listQuestions } = await import(
   "../worker/questions.ts"
@@ -229,9 +230,6 @@ test("a newly resumed legacy answer is editable, but a tab without revisions can
 
 test("a lost response and changed selection are reconciled without grading the older answer", async (t) => {
   const { session, put, sync, questionId, finish } = await fixture(t);
-  const { pendingAnswers } = await import(
-    "../src/features/student/pendingAnswers.ts"
-  );
   const buffer = pendingAnswers(session);
   const send = () => {
     const change = buffer.prepare(questionId);
@@ -292,7 +290,7 @@ test("retries cannot cross the fixed deadline or skip a membership check", async
   assert.equal(doc().updateTime, saved);
 });
 
-test("two tabs can edit different questions without losing either revision", async (t) => {
+async function twoQuestions(t, start = "10:05") {
   const f = await setup(t, "instant");
   await ok(
     await createQuestion(
@@ -327,8 +325,13 @@ test("two tabs can edit different questions without losing either revision", asy
     ),
   );
   await ok(await f.publish(id));
-  f.at("10:05");
+  f.at(start);
   const first = await ok(await f.start(id));
+  return { f, id, bank, first };
+}
+
+test("two tabs can edit different questions without losing either revision", async (t) => {
+  const { f, id, bank, first } = await twoQuestions(t);
   const second = await ok(await f.start(id));
   const expected = {};
   for (const question of bank) {
@@ -365,4 +368,157 @@ test("two tabs can edit different questions without losing either revision", asy
     ),
   );
   assert.equal(result.score, 2);
+});
+
+for (const same of [false, true]) {
+  test(
+    "a timely last choice survives an overlapping write at the fixed cutoff, same question=" +
+      same,
+    async (t) => {
+      const { f, id, bank, first } = await twoQuestions(t, "10:59");
+      const one = bank.find((q) => q.type === "single");
+      const two = same ? one : bank.find((q) => q.type === "multiple");
+      const buffer = pendingAnswers(first);
+      const send = (body) =>
+        saveAnswer(req(id, body, "PUT", "", first.attemptId), env, "a");
+      buffer.choose(one.id, same ? ["a"] : one.correct);
+      const earlier = buffer.prepare(one.id);
+      buffer.choose(two.id, two.correct);
+      const latest = buffer.prepare(two.id);
+      const db = globalThis.fetch;
+      let raced = false;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (!raced && url.endsWith(":commit")) {
+          raced = true;
+          await ok(await send(earlier));
+          f.at("11:00");
+        }
+        return db(url, init);
+      });
+      f.at("11:00", -500);
+      assert.equal((await ok(await send(latest))).revision, latest.changeId);
+      assert.equal(raced, true);
+      assert.equal((await send(earlier)).status, 410);
+      const result = await ok(await f.start(id, "a", "&sync=1"));
+      assert.equal(result.score, same ? 1 : 2);
+      const saved = f.db.get("attempts/" + id + "_a").fields;
+      assert.equal(
+        saved.answerRevisions.mapValue.fields[two.id].stringValue,
+        latest.changeId,
+      );
+    },
+  );
+}
+
+test("only preceding writes from this question may be superseded, including a lost acknowledgement", async (t) => {
+  const { id, session, questionId, sync } = await fixture(t);
+  const send = (body) =>
+    saveAnswer(req(id, body, "PUT", "", session.attemptId), env, "a");
+  const tab = pendingAnswers(session);
+  const other = pendingAnswers(session);
+  const pick = (page, value) => {
+    page.choose(questionId, [value]);
+    return page.prepare(questionId);
+  };
+  const a = pick(tab, "a");
+  const b = pick(tab, "b");
+  const c = pick(tab, "a");
+  const external = pick(other, "b");
+  await ok(await send(a));
+  await ok(await send(c));
+  await conflict(await send(b));
+  await conflict(await send(external));
+  const remote = { ...external, baseRevision: c.changeId };
+  await ok(await send(remote));
+  await conflict(await send(pick(tab, "a")));
+  assert.equal((await sync()).answerRevisions[questionId], remote.changeId);
+});
+
+test("malformed predecessors cannot bypass legacy or current answer checks", async (t) => {
+  const { id, session, questionId, doc } = await fixture(t);
+  const send = (body) =>
+    saveAnswer(
+      req(
+        id,
+        { questionId, optionIds: ["a"], ...body },
+        "PUT",
+        "",
+        session.attemptId,
+      ),
+      env,
+      "a",
+    );
+  await ok(await send({}));
+  const old = structuredClone(doc());
+  for (const supersedes of [
+    "legacy",
+    ["legacy"],
+    [null],
+    Array(33).fill(crypto.randomUUID()),
+  ]) {
+    assert.equal(
+      (
+        await send({
+          changeId: crypto.randomUUID(),
+          supersedes,
+          optionIds: ["b"],
+        })
+      ).status,
+      400,
+    );
+  }
+  assert.deepEqual(doc(), old);
+});
+
+test("server retries are bounded and recheck the attempt, membership, device and submission", async (t) => {
+  const { f, id, put, doc } = await fixture(t);
+  const path = "attempts/" + id + "_a";
+  const member =
+    "groups/" +
+    f.db.get("tests/" + id).fields.groupId.stringValue +
+    "/members/a";
+  const db = globalThis.fetch;
+  let interfere, count;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":commit")) {
+      count++;
+      if (interfere) return interfere();
+    }
+    return db(url, init);
+  });
+  const failure = () =>
+    Response.json(
+      { error: { status: "FAILED_PRECONDITION" } },
+      { status: 400 },
+    );
+  const original = structuredClone(doc().fields);
+  for (const [status, fields] of [
+    [412, { attemptId: { stringValue: crypto.randomUUID() } }],
+    [409, { deviceId: { stringValue: "new" } }],
+    [410, { status: { stringValue: "submitted" } }],
+    [404, null],
+  ]) {
+    count = 0;
+    const prior = f.db.get(member).fields;
+    interfere = () => {
+      if (fields) f.db.put(path, { ...original, ...fields });
+      else f.db.put(member, { ...prior, status: { stringValue: "pending" } });
+      return failure();
+    };
+    assert.equal((await put(["b"])).status, status);
+    assert.equal(count, 1);
+    assert.deepEqual(doc().fields.answers, original.answers);
+    f.db.put(member, prior);
+    f.db.put(path, original);
+  }
+  count = 0;
+  interfere = failure;
+  await conflict(await put(["b"]));
+  assert.equal(count, 3);
+  count = 0;
+  interfere = () =>
+    Response.json({ error: { status: "INVALID_ARGUMENT" } }, { status: 400 });
+  assert.equal((await put(["b"])).status, 503);
+  assert.equal(count, 1);
+  assert.deepEqual(doc().fields, original);
 });

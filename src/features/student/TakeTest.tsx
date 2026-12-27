@@ -263,9 +263,11 @@ export function TakeTest({
   const save = useCallback(
     (questionId: string) => {
       setSaving((n) => n + 1);
+      // To‘qnashuvda server shu so‘rovni qayta tekshirguncha kutamiz.
+      // Yangi tanlov avvalgi tasdiqni kutmaydi.
       const timeout = Math.min(
         8000,
-        Math.max(1500, (end.current - performance.now()) / 2),
+        Math.max(3000, (end.current - performance.now()) / 2),
       );
       return requests
         .run(

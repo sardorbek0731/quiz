@@ -101,7 +101,7 @@ export function pendingAnswers(attempt: Attempt) {
       else if (current && change.sent.includes(current)) {
         // Aynan shu oynaning oldingi yozuvi serverga yetgan, tasdiq yo'qolgan.
         change.baseRevision = current;
-        change.sent = [];
+        change.sent = change.sent.slice(change.sent.indexOf(current) + 1);
       }
     }
   }
@@ -125,11 +125,17 @@ export function pendingAnswers(attempt: Attempt) {
       change.sent.push(change.changeId);
       persist();
     }
+    // Faqat shu oynada aynan shu savol uchun yuborilgan oldingi tanlovlar.
+    // Keyingi bosish allaqachon yuborilgan so‘rovni o‘zgartirmasligi kerak.
+    const supersedes = change.sent
+      .filter((id) => id !== change.changeId)
+      .slice(-32);
     return {
       questionId: id,
       optionIds: change.choice,
       baseRevision: change.baseRevision,
       changeId: change.changeId,
+      ...(supersedes.length && { supersedes }),
     };
   }
   return {
@@ -156,7 +162,8 @@ export function pendingAnswers(attempt: Attempt) {
       if (pending[id]?.changeId === changeId) delete pending[id];
       else if (pending[id]) {
         pending[id].baseRevision = changeId;
-        pending[id].sent = [];
+        const sent = pending[id].sent;
+        pending[id].sent = sent.slice(sent.indexOf(changeId) + 1);
       }
       persist();
     },

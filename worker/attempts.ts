@@ -498,6 +498,20 @@ export async function startAttempt(
   });
 }
 
+type AnswerBody = {
+  questionId?: unknown;
+  optionIds?: unknown;
+  baseRevision?: unknown;
+  changeId?: unknown;
+  supersedes?: unknown;
+};
+
+const validChangeId = (id: unknown): id is string =>
+  typeof id === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+    id,
+  );
+
 export async function saveAnswer(
   request: Request,
   env: Env & ServiceEnv,
@@ -506,12 +520,18 @@ export async function saveAnswer(
   const testId = new URL(request.url).searchParams.get("testId") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
 
-  const body = (await request.json().catch(() => null)) as {
-    questionId?: unknown;
-    optionIds?: unknown;
-    baseRevision?: unknown;
-    changeId?: unknown;
-  } | null;
+  const body = (await request.json().catch(() => null)) as AnswerBody | null;
+  return writeAnswer(request, env, uid, testId, body);
+}
+
+async function writeAnswer(
+  request: Request,
+  env: Env & ServiceEnv,
+  uid: string,
+  testId: string,
+  body: AnswerBody | null,
+  retry?: { checkedAt: number; left: number },
+): Promise<Response> {
   const questionId =
     typeof body?.questionId === "string" ? body.questionId : "";
   const optionIds = body?.optionIds;
@@ -536,9 +556,12 @@ export async function saveAnswer(
   if (!doc || !matchesAttempt(request, doc.fields)) return staleAttempt();
   const attempt = doc.fields;
 
+  // Bir HTTP so‘rovi ichidagi qayta yozishda dastlabki tekshiruv vaqtini
+  // saqlaymiz. Brauzerdan qayta kelgan so‘rov vaqtni yangidan tekshiradi.
+  const checkedAt = retry?.checkedAt ?? Date.now();
   if (
     attempt.status.stringValue !== "active" ||
-    answersClosed(test, attempt, Date.now())
+    answersClosed(test, attempt, checkedAt)
   ) {
     return fail("Vaqt tugagan, javob saqlanmadi", 410);
   }
@@ -586,12 +609,13 @@ export async function saveAnswer(
   }
 
   const change = body?.changeId;
+  const supersedes = body?.supersedes ?? [];
   if (
-    change !== undefined &&
-    (typeof change !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-        change,
-      ))
+    (change !== undefined && !validChangeId(change)) ||
+    !Array.isArray(supersedes) ||
+    supersedes.length > 32 ||
+    !supersedes.every(validChangeId) ||
+    (supersedes.length && !change)
   )
     return fail("Javob versiyasi noto'g'ri");
   const current = answerRevisions(attempt)[questionId] ?? null;
@@ -606,7 +630,9 @@ export async function saveAnswer(
     return studentCommit(env, testDoc, uid, same ? ack() : conflict());
   }
   // Eski ochiq sahifa faqat hali javob berilmagan savolga yozishi mumkin.
-  if ((body?.baseRevision ?? null) !== current || (!change && current))
+  const matches =
+    (body?.baseRevision ?? null) === current || supersedes.includes(current);
+  if (!matches || (!change && current))
     return studentCommit(env, testDoc, uid, conflict());
 
   const saved = await studentCommit(env, testDoc, uid, [
@@ -638,7 +664,24 @@ export async function saveAnswer(
     },
   ]);
   if (saved.status === 404) return fail("Test topilmadi", 404);
-  if (change && saved.status === 409) return changedAnswer();
+  // Hamma savollar bitta hujjatda. Boshqa savolning yozuvi ham updateTime
+  // ni almashtiradi. Urinish, a’zolik va savol versiyasini qayta tekshiramiz.
+  const preconditionFailed =
+    saved.status === 400 &&
+    (
+      (await saved.json().catch(() => null)) as {
+        error?: { status?: string };
+      } | null
+    )?.error?.status === "FAILED_PRECONDITION";
+  if (change && (saved.status === 409 || preconditionFailed)) {
+    const left = retry?.left ?? 2;
+    if (left)
+      return writeAnswer(request, env, uid, testId, body, {
+        checkedAt,
+        left: left - 1,
+      });
+    return changedAnswer();
+  }
   if (!saved.ok) return fail("Javob saqlanmadi", 503);
   return ack();
 }
