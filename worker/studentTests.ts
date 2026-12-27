@@ -2,6 +2,7 @@ import { usablePermission } from "./permissions";
 import { attemptIdOf } from "./attemptId";
 import { scorePolicyOf } from "./grades";
 import { analysisModeOf } from "./analysisPolicy";
+import { testKindOf } from "./questionUsage";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
@@ -73,6 +74,7 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
             timingMode: timingMode(f),
             scorePolicy: scorePolicyOf(f),
             analysisMode: analysisModeOf(f),
+            testKind: testKindOf(f),
             fields: f,
           },
         ];

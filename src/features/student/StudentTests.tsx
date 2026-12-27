@@ -4,8 +4,10 @@ import { api } from "../../shared/api";
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 import type { Attempt, Result } from "./TakeTest";
+import { kindLabels, type TestKind } from "../../shared/testKind";
 
 interface Test {
+  testKind: TestKind;
   id: string;
   attemptId?: string;
   title: string;
@@ -163,8 +165,8 @@ export function StudentTests({
       <ul>
         {tests?.map((test) => (
           <li key={test.id}>
-            <strong>{test.title}</strong> ({test.groupName}),{" "}
-            {labels[test.state]}
+            <strong>{test.title}</strong> ({test.groupName}) ·{" "}
+            {kindLabels[test.testKind]}, {labels[test.state]}
             <div>
               Yakuniy baholash tartibi — {scoreLabels[test.scorePolicy]}
             </div>

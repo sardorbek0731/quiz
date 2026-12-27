@@ -104,6 +104,11 @@ export function mockFirestore(t) {
       const rows = [];
       const matches = (doc, filter) => {
         const value = doc.fields[filter.field.fieldPath];
+        if (filter.op === "IN") {
+          const options = filter.value.arrayValue.values;
+          assert.ok(options.length > 0 && options.length <= 30);
+          return options.some((v) => v.stringValue === value?.stringValue);
+        }
         if (filter.op === "LESS_THAN_OR_EQUAL")
           return (
             Date.parse(value?.timestampValue) <=

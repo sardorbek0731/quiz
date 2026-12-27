@@ -272,6 +272,7 @@ export async function handleResults(
     canPublish: Boolean(review?.revision),
     scorePolicy: scorePolicyOf(test),
     analysis: await analysisReview(
+      env,
       testDoc,
       attempts,
       slots,

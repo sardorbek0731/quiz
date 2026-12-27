@@ -246,6 +246,40 @@ Joriy urinish `attempts/{testId}_{studentId}` manzilida saqlanadi. Ruxsat bilan 
 - `GET /api/student/analysis` faqat guruhning tasdiqlangan a’zosiga o‘zining e’lon qilingan urinishini ko‘rsatadi. Server `X-Attempt-Id`, test, o‘quvchi, e’lon holati, kalit versiyasi, savollar soni va hisoblangan ball mosligini tekshiradi. Ro‘yxat va tarix javoblarida kalit uzatilmaydi.
 - Tahlil ochilgach ham o‘qituvchi kalitdagi xatoni odatdagi tartibda tuzata oladi. Yangi baholar faollashgach eski versiyaga so‘rov rad etiladi. O‘quvchi natijani yangilab, yangi kalitga mos tahlilni ko‘radi.
 
+### 1.5.5.6. Savollarning boshqa testlarda ishlatilishi
+
+**Kelishildi (C varianti).** O‘qituvchi savollar bankida va qoralamada savol qaysi testlarda ishlatilganini, guruh, test turi, holati, versiya mosligi va ochilgan tahlilni ko‘radi. Tekshiruv bitta o‘qituvchining barcha guruhlarini qamrab oladi. Boshqa o‘qituvchining testlari va guruhlari ko‘rsatilmaydi.
+
+**Test turlari**
+
+| Test turi | Boshqa test tahliliga ta’siri |
+|---|---|
+| Nazorat (`control`) | Birorta savol takrorlansa, nazorat yakunlanguncha shu savol qatnashgan boshqa testning tahlili kutiladi. Yangi qoralama va turi belgilanmagan eski testlar uchun standart qiymat. |
+| Mashq (`practice`) | Boshqa test tahliliga to‘sqinlik qilmaydi. Mashqning o‘z tahlili ham boshqa guruhdagi nazorat savollarini muddatidan oldin ochishi mumkin, shu sababli nazorat tugashini kutadi. |
+
+Test turi e’lon qilishda saqlanadi va keyin o‘zgarmaydi. Ikkala tur uchun ham 1.5.5.5 dagi o‘z testiga tegishli barcha shartlar amal qiladi.
+
+**Tahlilni ochish**
+
+1. Xatolar tahlili ham savol matnini ko‘rsatishi mumkin. Shu sababli `mistakes` va `full` rejimlarida testdagi barcha savollar tekshiriladi. Qoralama va bekor qilingan test kirishni cheklamaydi.
+2. Hali boshlanmagan yoki kirish ochiq bo‘lgan e’lon qilingan nazorat himoyalanadi. Kirish yopilgach ham yakunlanmagan urinish, shaxsiy qo‘shimcha vaqt yoki ishlatilmagan amaldagi ruxsat qolsa, kutish davom etadi.
+3. O‘qituvchi natijalar oynasida takrorlangan savollar sonini, har bir guruh va test bo‘yicha sababni, savolning asl tartib raqami va matnini ko‘radi. Bir savol uchta guruhda uchrasa, umumiy hisobda bir marta sanaladi.
+4. To‘siq yo‘qolgach o‘qituvchi natijalarni yangilaydi va tahlilni alohida tasdiqlaydi. Server saqlashdan oldin holatni yana tekshiradi. Tekshiruv bajarilmasa tahlil yopiq qoladi. Ballar alohida e’lon qilinaveradi.
+
+**Savol versiyasi va oldin ko‘rsatilgan savollar**
+
+- Savol ID si va versiyasiga qo‘shimcha ravishda e’lon paytidagi matn va tartiblangan variantlarning SHA-256 qiymati `questionPrints` da saqlanadi. Unicode NFKC va ortiqcha bo‘shliqlarni birxillashtirish qo‘llanadi. Savolni ko‘chirish, mavzu yoki kalitni tuzatish, variantlar tartibini almashtirish avvalgi bog‘lanishni saqlaydi. Matn yoki variantlar tarkibi o‘zgargan versiya alohida hisoblanadi. Mazmuni bir xil, boshqacha yozilgan savollar avtomatik topilmaydi.
+- Eski e’lon qilingan testlar uchun saqlangan `testContent` nusxasi ishlatiladi. Bankdagi keyingi tahrir eski testni o‘zgartirmaydi. Eski hujjatlar qayta yozilmaydi.
+- Avval tahlili ochilgan savol yangi testga tushsa, ikkala test turi uchun ham server manba test, guruh, tahlil rejimi va yangi testdagi savol raqamlarini qaytaradi. Manba keyin bekor qilingan bo‘lsa ham ogohlantirish saqlanadi. Bu tahlilni ko‘rish mumkin bo‘lganini bildiradi. Muayyan o‘quvchi uni ko‘rganini isbotlamaydi.
+- O‘qituvchi qoralamaga qaytishi yoki ogohlantirishni alohida tasdiqlashi mumkin. `X-Reuse-Revision` shu qoralama versiyasi va aynan ko‘rsatilgan manbalarga bog‘langan. Test e’lon qilinganda tasdiqlangan holat `acceptedExposure` ga yoziladi.
+- Yopiq nazoratdagi savol keyinchalik boshqa test tahlilida ochilsa, nazoratni qayta ochish va yangi ruxsat berish cheklanadi. E’lon paytida tasdiqlangan eski ogohlantirishning o‘zi bunday cheklov qo‘ymaydi. Avvalgi natijalar va tarix saqlanadi.
+
+**Bir vaqtdagi amallar va tekshiruv hajmi**
+
+- `questionUsageChanges/{teacherId}` testni e’lon qilish, kirish muddatini o‘zgartirish va tahlilni ochish orasidagi o‘zgarishni qayd etadi. Nazoratni boshlash va ruxsat berish tranzaksiyalari ham shu hujjatni o‘qiydi. Yopilish chegarasida eskirgan so‘rov qayta tekshirish uchun rad etiladi.
+- Tahlilni tasdiqlashda kesishgan yopiq nazoratlar uchun `attemptChanges` va `permissionChanges` ham tekshiriladi. Faol urinish va ruxsat so‘rovlari 30 tagacha test bo‘yicha guruhlanadi.
+- Server bir o‘qituvchining testlaridan kerakli maydonlarni o‘qiydi. Bank uchun ID va matn bo‘yicha qidiruv ro‘yxatini bir marta tuzadi. O‘qishlar soni o‘qituvchi testlari, eski nusxalar va kesishgan nazoratlardagi ruxsatlar soni bilan o‘sadi.
+
 ## Mahalliy tekshiruv
 
 Node.js 24 bilan loyiha papkasida `npm test` buyrug‘ini ishga tushiring. Sinovlar server funksiyalarini chaqiradi va Firestore javoblarini xotirada taqlid qiladi. Haqiqiy bazaga ulanilmaydi. Lint va build uchun `npm run lint` hamda `npm run build` buyruqlari ishlatiladi.

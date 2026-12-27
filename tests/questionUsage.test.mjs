@@ -1,0 +1,578 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { env } from "./firestore.mjs";
+import { setup, ok, req, iso } from "./quiz.mjs";
+const { createTest, handleTest } = await import("../worker/tests.ts");
+const { createQuestion, listQuestions } = await import(
+  "../worker/questions.ts"
+);
+const { openAnalysis } = await import("../worker/analysisRelease.ts");
+const { studentAnalysis } = await import("../worker/studentAnalysis.ts");
+
+const teacher = "owner";
+const str = (stringValue) => ({ stringValue });
+
+async function fixture(t, kind = "control", mode = "full") {
+  const f = await setup(t, "instant", "best", mode);
+  const { id } = await ok(await f.save("full"));
+  const draft = async (key) => ok(await f.draft(key));
+  const template = await draft(id);
+  delete template.revision;
+  const write = (key, body) =>
+    createTest(req(key, body, key ? "PUT" : "POST"), env, teacher);
+  const save = async (overrides = {}) =>
+    (await ok(await write("", { ...template, title: "Other", ...overrides })))
+      .id;
+  const publish = (key, token, rev) => {
+    const r = req(key);
+    if (token) r.headers.set("X-Reuse-Revision", token);
+    if (rev) r.headers.set("X-Draft-Revision", rev);
+    return handleTest(r, env, teacher);
+  };
+  const make = async (overrides = {}) => {
+    const key = await save(overrides);
+    await ok(await publish(key));
+    return key;
+  };
+  const qid = template.questionIds[0];
+  const bank = async () => ok(await listQuestions(env, teacher));
+  const editQuestion = async (
+    text,
+    options = ["A", "B"],
+    key = qid,
+    correct = [1],
+  ) => {
+    const result = await ok(
+      await createQuestion(
+        req(
+          key,
+          { text, topic: "More", options, type: "single", correct },
+          key ? "PUT" : "POST",
+        ),
+        env,
+        teacher,
+      ),
+    );
+    const q = (await bank()).find((q) => q.id === result.id);
+    return { questionIds: [q.id], questionVersions: { [q.id]: q.version } };
+  };
+  const submit = async (key) => {
+    await ok(await f.start(key));
+    await ok(await f.answer(key));
+    await ok(await f.finish(key));
+  };
+  const preview = async (key = id) => (await f.review(key)).analysis;
+  const open = async (key = id, review) =>
+    openAnalysis(req(key, review ?? (await preview(key))), env, teacher);
+  const fields = (key = id) => f.db.get("tests/" + key).fields;
+  await ok(await write(id, { ...template, testKind: kind }));
+  await ok(await publish(id));
+  f.at("10:15");
+  await submit(id);
+  f.at("11:00");
+  return {
+    ...f,
+    id,
+    template,
+    qid,
+    bank,
+    fields,
+    editQuestion,
+    write,
+    save,
+    make,
+    publish,
+    draft,
+    preview,
+    open,
+    submit,
+  };
+}
+const future = { opensAt: iso("12:00"), closesAt: iso("13:00") };
+const running = { closesAt: iso("12:00") };
+
+test("kind defaults to control, is validated, retained on partial edits and frozen at publication", async (t) => {
+  const f = await fixture(t);
+  const id = await f.save(future);
+  assert.equal((await f.draft(id)).testKind, "control");
+  for (const testKind of ["other", null, [], true])
+    assert.equal(
+      (await f.write(id, { ...f.template, ...future, testKind })).status,
+      400,
+    );
+  await ok(
+    await f.write(id, { ...f.template, ...future, testKind: "practice" }),
+  );
+  await ok(
+    await f.write(id, { ...f.template, ...future, testKind: undefined }),
+  );
+  assert.equal((await f.draft(id)).testKind, "practice");
+  await ok(await f.publish(id));
+  assert.equal(
+    (await f.write(id, { ...f.template, ...future, testKind: "control" }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (await f.list()).find((test) => test.id === id).testKind,
+    "practice",
+  );
+  assert.equal(
+    (await ok(await f.all())).find((test) => test.id === id).testKind,
+    "practice",
+  );
+});
+
+for (const [kind, mode] of [
+  ["control", "full"],
+  ["practice", "mistakes"],
+  ["practice", "full"],
+]) {
+  test(
+    kind +
+      " " +
+      mode +
+      " protects current and future control groups, but ignores drafts and cancelled tests",
+    async (t) => {
+      const f = await fixture(t, kind, mode);
+      const before = await f.preview();
+      const groupId = crypto.randomUUID();
+      f.db.put("groups/" + groupId, {
+        teacherId: str(teacher),
+        name: str("B guruh"),
+      });
+      const draftId = await f.save(future);
+      const other = await f.make({ ...future, title: "B testi", groupId });
+      const current = await f.make({ ...running, title: "A testi" });
+      const review = await f.preview();
+      assert.equal(review.revision, null);
+      assert.deepEqual(
+        review.conflicts.map((c) => [c.group, c.title, c.state, c.questions]),
+        [
+          ["B guruh", "B testi", "future", [{ number: 1, text: "Q" }]],
+          ["G", "A testi", "open", [{ number: 1, text: "Q" }]],
+        ],
+      );
+      assert.equal((await f.open(f.id, before)).status, 409);
+      assert.equal(f.fields().analysisOpenedAt, undefined);
+      assert.equal(f.db.get("auditLog/analysis_" + f.id), undefined);
+      await ok(await f.cancel(other));
+      assert.equal((await f.preview()).conflicts.length, 1);
+      await ok(await f.edit(current));
+      assert.ok((await f.preview()).revision);
+      await ok(await f.open());
+      const [question] = await f.bank();
+      assert.equal(
+        question.usage.find((u) => u.testId === draftId).status,
+        "draft",
+      );
+      assert.equal(
+        question.usage.find((u) => u.testId === other).status,
+        "cancelled",
+      );
+      assert.equal(question.usage.find((u) => u.testId === f.id).mode, mode);
+      const data = await ok(
+        await studentAnalysis(
+          req(f.id, undefined, "GET", "&version=1", f.activeId(f.id)),
+          env,
+          "a",
+        ),
+      );
+      assert.doesNotMatch(
+        JSON.stringify(data),
+        /B guruh|B testi|conflicts|usage/,
+      );
+    },
+  );
+}
+
+test("practice targets may overlap and a protected test can still reveal analysis when only practices remain", async (t) => {
+  const f = await fixture(t, "practice");
+  const practice = await f.make({ ...running, testKind: "practice" });
+  assert.deepEqual((await f.preview()).conflicts, []);
+  await ok(await f.open());
+  await ok(await f.start(practice, "b"));
+  assert.equal((await f.retake(f.id, "b")).status, 409);
+});
+
+test("closing the window does not bypass a personal deadline, extra time, an unused slot or a late entry", async (t) => {
+  const f = await fixture(t);
+  f.at("10:20");
+  const other = await f.make();
+  f.at("10:55");
+  await ok(await f.start(other));
+  await ok(await f.extra(other, 10));
+  f.at("11:00");
+  const state = async () => (await f.preview()).conflicts[0]?.state;
+  assert.equal(await state(), "attempts");
+  await ok(await f.finish(other));
+  assert.equal(await state(), undefined);
+  await ok(await f.retake(other, "a", { hours: 1 }));
+  assert.equal(await state(), "permissions");
+  await ok(await f.retake(other, "a", { action: "revoke" }));
+  assert.equal(await state(), undefined);
+  await ok(await f.retake(other, "b", { hours: 1 }));
+  assert.equal(await state(), "permissions");
+  f.at("11:59");
+  await ok(await f.start(other, "b"));
+  f.at("12:00");
+  assert.equal(await state(), "attempts");
+  await ok(await f.finish(other, "b"));
+  await ok(await f.retake(other, "c", { hours: 1 }));
+  f.at("13:00");
+  assert.equal(await state(), undefined);
+  await ok(await f.open());
+  assert.equal((await f.retake(other, "c")).status, 409);
+  assert.equal((await f.edit(other, "14:00")).status, 409);
+});
+
+test("corrected keys, option permutations and copied questions still match, but materially changed versions do not", async (t) => {
+  const f = await fixture(t);
+  const keyOnly = await f.editQuestion("Q", ["A", "B"], f.qid, [0]);
+  await f.make({ ...future, ...keyOnly });
+  const permutation = await f.editQuestion("Q", ["B", "A"]);
+  await f.make({ ...future, ...permutation });
+  const copy = await f.editQuestion(" Q ", ["A", "B"], null);
+  await f.make({ ...future, ...copy });
+  const changed = await f.editQuestion("Different question");
+  const differentId = await f.make({ ...future, ...changed });
+  const review = await f.preview();
+  assert.equal(review.conflicts.length, 3);
+  assert.ok(!review.conflicts.some((c) => c.testId === differentId));
+  const questions = await f.bank();
+  const relation = (id) =>
+    questions.find((q) => q.id === id).usage.find((u) => u.testId === f.id)
+      ?.relation;
+  assert.equal(relation(f.qid), "different");
+  assert.equal(relation(copy.questionIds[0]), "identical");
+  f.at("13:00");
+  await ok(await f.open());
+  await f.make({ ...changed, opensAt: iso("14:00"), closesAt: iso("15:00") });
+});
+
+test("overlaps report the original question positions and only the owner's group details", async (t) => {
+  const f = await fixture(t);
+  f.at("10:25");
+  const unique = await f.editQuestion("Another question", ["C", "D"], null);
+  const source = await f.make({
+    questionIds: [...unique.questionIds, f.qid],
+    questionVersions: {
+      ...unique.questionVersions,
+      ...f.template.questionVersions,
+    },
+  });
+  await f.submit(source);
+  f.at("11:00");
+  const peer = await f.make(future);
+  f.db.put("tests/" + crypto.randomUUID(), {
+    ...f.fields(peer),
+    teacherId: str("someone"),
+    title: str("Private"),
+  });
+  const review = await f.preview(source);
+  assert.equal(review.conflicts.length, 1);
+  assert.deepEqual(review.conflicts[0].questions, [{ number: 2, text: "Q" }]);
+  assert.doesNotMatch(JSON.stringify(await f.bank()), /Private/);
+});
+
+test("older tests with no kind or fingerprints protect their saved version and ignore later edits in the bank", async (t) => {
+  const f = await fixture(t);
+  const other = await f.make(future);
+  for (const id of [other, f.id]) {
+    delete f.fields(id).testKind;
+    delete f.fields(id).questionPrints;
+    delete f.fields(id).questionVersions;
+  }
+  await f.editQuestion("Changed later");
+  const review = await f.preview();
+  assert.equal(review.revision, null);
+  assert.equal(review.conflicts[0].questions[0].text, "Q");
+  assert.equal((await f.bank())[0].usage[0].relation, "different");
+});
+
+test("publication requires explicit acknowledgement of the current exposure, even after the source test is cancelled", async (t) => {
+  const f = await fixture(t);
+  const next = await f.save(future);
+  await ok(await f.open());
+  await ok(await f.cancel(f.id));
+  const first = await f.publish(next);
+  assert.equal(first.status, 409);
+  const message = await first.json();
+  assert.equal(message.code, "REUSED_QUESTIONS");
+  assert.equal(message.sources[0].testId, f.id);
+  assert.equal(message.sources[0].mode, "full");
+  assert.deepEqual(message.sources[0].numbers, [1]);
+  assert.equal(f.fields(next).status.stringValue, "draft");
+  assert.equal(f.db.get("testContent/" + next), undefined);
+  assert.equal((await f.publish(next, "stale")).status, 409);
+  const other = await f.save(future);
+  assert.equal((await f.publish(other, message.revision)).status, 409);
+  await ok(await f.publish(next, message.revision));
+  assert.ok(f.fields(next).acceptedExposure);
+  f.at("13:10");
+  await ok(await f.retake(next, "b"));
+  assert.equal((await f.bank())[0].usage.filter((u) => u.openedAt).length, 1);
+});
+
+test("first warning becomes stale when another source is disclosed", async (t) => {
+  const f = await fixture(t);
+  f.at("10:30");
+  const second = await f.make({ testKind: "practice" });
+  await f.submit(second);
+  f.at("11:00");
+  await ok(await f.open());
+  const next = await f.save(future);
+  const message = await (await f.publish(next)).json();
+  await ok(await f.open(second));
+  const retried = await f.publish(next, message.revision);
+  assert.equal(retried.status, 409);
+  const fresh = await retried.json();
+  assert.equal(fresh.sources.length, 2);
+  assert.notEqual(fresh.revision, message.revision);
+  await ok(await f.publish(next, fresh.revision));
+});
+
+test("a confirmation expires if the draft is edited, including clients without a draft header", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.open());
+  const next = await f.save(future);
+  const first = await (await f.publish(next)).json();
+  await ok(
+    await f.write(next, { ...(await f.draft(next)), title: "Updated title" }),
+  );
+  const retry = await f.publish(next, first.revision);
+  assert.equal(retry.status, 409);
+  const second = await retry.json();
+  assert.equal(second.code, "REUSED_QUESTIONS");
+  assert.notEqual(second.revision, first.revision);
+  await ok(await f.publish(next, second.revision));
+});
+
+test("a legacy control with a copied question cannot reopen after a disclosure", async (t) => {
+  const f = await fixture(t);
+  f.at("10:30");
+  const copy = await f.editQuestion("Q", ["B", "A"], null);
+  const peer = await f.make({ ...copy, analysisMode: "closed" });
+  delete f.fields(peer).questionPrints;
+  delete f.fields(peer).questionVersions;
+  delete f.fields(peer).testKind;
+  f.at("11:00");
+  await ok(await f.open());
+  assert.equal((await f.edit(peer, "14:00")).status, 409);
+  assert.equal((await f.retake(peer, "c")).status, 409);
+});
+
+test("a control attempt in flight at the exact cutoff cannot commit after disclosure", async (t) => {
+  const f = await fixture(t);
+  const target = await f.make(running);
+  f.at("11:59");
+  const send = globalThis.fetch;
+  let raced = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (!raced && url.endsWith(":commit")) {
+      raced = true;
+      f.at("12:00");
+      await ok(await f.open());
+    }
+    return send(url, init);
+  });
+  const start = await f.start(target, "b");
+  assert.ok(raced);
+  assert.equal(start.status, 412);
+  assert.equal(f.activeId(target, "b"), undefined);
+  assert.ok(f.fields().analysisOpenedAt);
+});
+
+test("a failed history lookup rolls back publication without creating content", async (t) => {
+  const f = await fixture(t);
+  const draft = await f.save(future);
+  const send = globalThis.fetch;
+  let rolledBack = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":runQuery")) return Response.json({}, { status: 503 });
+    if (url.endsWith(":rollback")) rolledBack = true;
+    return send(url, init);
+  });
+  assert.equal((await f.publish(draft)).status, 503);
+  assert.ok(rolledBack);
+  assert.equal(f.fields(draft).status.stringValue, "draft");
+  assert.equal(f.db.get("testContent/" + draft), undefined);
+});
+
+for (const action of ["grant", "reopen", "publish"]) {
+  for (const winner of ["analysis", "other"]) {
+    test(
+      "racing " + action + " against disclosure commits only " + winner,
+      async (t) => {
+        const f = await fixture(t);
+        f.at("10:20");
+        const target =
+          action === "publish"
+            ? await f.save(future)
+            : await f.make({ analysisMode: "closed" });
+        f.at("11:00");
+        const preview = await f.preview();
+        assert.ok(preview.revision);
+        const open = () => f.open(f.id, preview);
+        const other = () =>
+          action === "grant"
+            ? f.retake(target, "b")
+            : action === "publish"
+              ? f.publish(target)
+              : f.edit(target, "12:00");
+        const send = globalThis.fetch;
+        let raced = false;
+        t.mock.method(globalThis, "fetch", async (url, init) => {
+          if (!raced && url.endsWith(":commit")) {
+            raced = true;
+            await ok(await (winner === "analysis" ? open() : other()));
+          }
+          return send(url, init);
+        });
+        const losing = await (winner === "analysis" ? other() : open());
+        assert.ok(raced);
+        if (winner === "analysis" && action === "grant") {
+          assert.equal(losing.status, 412);
+          assert.equal((await losing.json()).code, "STALE_ATTEMPT");
+        } else assert.equal(losing.status, 409);
+        assert.equal(!!f.fields().analysisOpenedAt, winner === "analysis");
+        if (winner === "other")
+          assert.equal((await f.preview()).revision, null);
+        else {
+          assert.equal(f.db.get("permissions/" + target + "_b"), undefined);
+          if (action === "publish")
+            assert.equal(f.fields(target).status.stringValue, "draft");
+          else
+            assert.equal(
+              f.fields(target).closesAt.timestampValue,
+              iso("11:00"),
+            );
+        }
+      },
+    );
+  }
+}
+
+test("a full 100-question test warns about a copy in the last position only", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.open());
+  const question = f.db.get("questions/" + f.qid).fields;
+  const key = f.db.get("answerKeys/" + f.qid).fields;
+  const questionIds = [];
+  for (let i = 1; i <= 100; i++) {
+    const id = crypto.randomUUID();
+    questionIds.push(id);
+    f.db.put("questions/" + id, {
+      ...question,
+      text: str(i === 100 ? "  Ｑ  " : "Unique " + i),
+    });
+    f.db.put("answerKeys/" + id, key);
+  }
+  const bank = await f.bank();
+  const questionVersions = Object.fromEntries(
+    bank.map((q) => [q.id, q.version]),
+  );
+  const draft = await f.save({ ...future, questionIds, questionVersions });
+  const warning = await f.publish(draft);
+  assert.equal(warning.status, 409);
+  const { revision, sources } = await warning.json();
+  assert.deepEqual(
+    sources.map((s) => s.numbers),
+    [[100]],
+  );
+  await ok(await f.publish(draft, revision));
+  assert.equal(
+    Object.keys(f.fields(draft).questionPrints.mapValue.fields).length,
+    100,
+  );
+  const history = (await f.bank()).find(
+    (q) => q.id === questionIds.at(-1),
+  ).usage;
+  assert.equal(history.length, 2);
+  assert.equal(history.find((h) => h.testId === f.id).relation, "identical");
+  assert.equal(history.find((h) => h.testId === draft).relation, "same");
+});
+
+test("legacy permissions block until consumed and do not block again after submission", async (t) => {
+  const f = await fixture(t);
+  f.at("10:30");
+  const peer = await f.make();
+  f.at("11:00");
+  f.db.put("permissions/" + peer + "_b", {
+    testId: str(peer),
+    studentId: str("b"),
+    expiresAt: { timestampValue: iso("12:00") },
+  });
+  assert.equal((await f.preview()).conflicts[0].state, "permissions");
+  await ok(await f.start(peer, "b"));
+  assert.equal((await f.preview()).conflicts[0].state, "attempts");
+  await ok(await f.finish(peer, "b"));
+  // Older records kept their initial slot even after use.
+  f.db.put("permissions/" + peer + "_b", {
+    testId: str(peer),
+    studentId: str("b"),
+    expiresAt: { timestampValue: iso("12:00") },
+  });
+  assert.ok((await f.preview()).revision);
+});
+
+test("missing published snapshots cannot authorize disclosure or hide student scores", async (t) => {
+  const f = await fixture(t);
+  const old = await f.preview();
+  const peer = await f.make(future);
+  delete f.fields(peer).questionPrints;
+  f.db.put("testContent/" + peer, {});
+  assert.ok((await f.bank())[0].usage.some((u) => u.testId === peer));
+  const { analysis, students } = await f.review(f.id);
+  assert.equal(students.find((s) => s.uid === "a").score, 1);
+  assert.equal(analysis.revision, null);
+  assert.match(analysis.reason, /tekshirib/);
+  assert.equal((await f.open(f.id, old)).status, 409);
+  assert.equal(f.fields().analysisOpenedAt, undefined);
+  assert.equal(f.db.get("auditLog/analysis_" + f.id), undefined);
+});
+
+test("control analysis does not wait for an ongoing practice and does not lock that practice", async (t) => {
+  const f = await fixture(t);
+  const practice = await f.make({ ...running, testKind: "practice" });
+  await ok(await f.open());
+  await ok(await f.start(practice, "b"));
+  await ok(await f.finish(practice, "b"));
+  await ok(await f.retake(practice, "b"));
+  f.at("12:10");
+  await ok(await f.edit(practice, "13:00"));
+});
+
+test("the last test in a second batch still blocks the release and a query failure never publishes it", async (t) => {
+  const f = await fixture(t);
+  let other;
+  for (let i = 0; i < 32; i++) {
+    other = crypto.randomUUID();
+    f.db.put("tests/" + other, {
+      ...f.fields(),
+      title: str(String(i)),
+      analysisMode: str("closed"),
+    });
+  }
+  const review = await f.preview();
+  assert.ok(review.revision);
+  await ok(await f.retake(other, "b"));
+  const conflicts = (await f.preview()).conflicts;
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].testId, other);
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      url.endsWith(":runQuery") &&
+      JSON.parse(init.body).structuredQuery.where.fieldFilter?.op === "IN"
+    )
+      return Response.json({}, { status: 503 });
+    return send(url, init);
+  });
+  const unavailable = await f.preview();
+  assert.equal(unavailable.revision, null);
+  assert.match(unavailable.reason, /tekshirib/);
+  assert.equal((await f.open(f.id, review)).status, 409);
+  assert.equal(f.fields().analysisOpenedAt, undefined);
+  assert.equal(f.db.get("auditLog/analysis_" + f.id), undefined);
+});

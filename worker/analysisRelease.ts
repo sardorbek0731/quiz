@@ -7,6 +7,8 @@ import { hasGrade, reviewRevision, testDocuments } from "./manualResults";
 import { isReleased } from "./resultRelease";
 import { permissionState } from "./permissions";
 import { analysisLocked, analysisModeOf } from "./analysisPolicy";
+import { questionConflicts } from "./questionConflicts";
+import { usageChange, usageGate } from "./questionUsage";
 
 const fail = (error: string, status = 409) =>
   Response.json({ error }, { status });
@@ -15,10 +17,12 @@ const stale =
 type Database = Env & ServiceEnv;
 
 export async function analysisReview(
+  env: Database,
   test: Doc,
   attempts: Doc[],
   slots: Doc[],
   running: boolean,
+  transaction?: string,
 ) {
   const fields = test.fields;
   const mode = analysisModeOf(fields);
@@ -52,8 +56,22 @@ export async function analysisReview(
       return "Avval natijalarni e’lon qiling.";
     return null;
   }
-  const reason = blocked();
+  let reason = blocked();
+  let conflicts: Awaited<ReturnType<typeof questionConflicts>> = [];
+  if (!reason) {
+    try {
+      conflicts = await questionConflicts(env, test, transaction);
+    } catch {
+      // Boshqa test tekshirilmasa ham o‘qituvchi ballarni ko‘ra oladi.
+      reason =
+        "Takrorlangan savollarni tekshirib bo‘lmadi. Natijalarni yangilang.";
+    }
+  }
+  if (conflicts.length)
+    reason =
+      "Ayrim savollar boshqa nazorat testlarida ishlatilmoqda. Ular yakunlangach natijalarni yangilang.";
   return {
+    conflicts,
     mode,
     openedAt,
     reason,
@@ -86,6 +104,7 @@ export async function openAnalysis(
     "permissionChanges",
     "regradeJobs",
   ].map((collection) => root + "/" + collection + "/" + testId);
+  paths.push(usageGate(root, teacherId));
   const response = await firestore(env, "batchGet", {
     documents: paths,
     newTransaction: { readWrite: {} },
@@ -117,10 +136,12 @@ export async function openAnalysis(
       transaction,
     );
     const review = await analysisReview(
+      env,
       test,
       attempts,
       permissions,
       job?.fields.status?.stringValue === "running",
+      transaction,
     );
     if (review.reason) return fail(review.reason);
     if (body.revision !== review.revision) return fail(stale);
@@ -130,6 +151,7 @@ export async function openAnalysis(
     const saved = await firestore(env, "commit", {
       transaction,
       writes: [
+        usageChange(root, teacherId),
         {
           update: { name: test.name, fields },
           updateMask: { fieldPaths: Object.keys(fields) },

@@ -1,6 +1,7 @@
 import type { TimingMode } from "./timing";
 import type { ScorePolicy } from "./grades";
 import type { AnalysisMode } from "./analysisPolicy";
+import type { TestKind } from "./questionUsage";
 
 export const isId = (id: string) => /^[0-9a-f-]{36}$/.test(id);
 
@@ -27,6 +28,7 @@ export interface Draft {
   results: string;
   scorePolicy: ScorePolicy;
   analysisMode: AnalysisMode;
+  testKind: TestKind;
   questionIds: string[];
   questionVersions: Record<string, string>;
 }
@@ -39,6 +41,9 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   const closesAt = body.closesAt ?? "";
   const timingMode = body.timingMode ?? "fixed";
   const results = body.results ?? "afterAll";
+  const testKind = body.testKind === undefined ? "control" : body.testKind;
+  if (testKind !== "control" && testKind !== "practice")
+    return "Test turini tanlang.";
   const analysisMode =
     body.analysisMode === undefined ? "closed" : body.analysisMode;
   const scorePolicy =
@@ -125,6 +130,7 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
     shuffleOptions,
     results,
     analysisMode,
+    testKind,
     scorePolicy,
     questionIds: [...new Set(questionIds)],
     questionVersions,

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
+import { QuestionUsage, type Usage } from "./QuestionUsage";
 
 interface Question {
+  usage: Usage[];
   id: string;
   topic: string;
   text: string;
@@ -183,6 +185,7 @@ export function QuestionBank() {
         {questions?.map((question) => (
           <li key={question.id}>
             <strong>{question.topic}:</strong> {question.text}{" "}
+            <QuestionUsage usage={question.usage} />
             <button disabled={busy} onClick={() => startEdit(question)}>
               Tahrirlash
             </button>

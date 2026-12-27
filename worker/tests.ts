@@ -5,6 +5,13 @@ import { questionVersion } from "./questions";
 import { isId, parseDraft, publishError, type Draft } from "./draft";
 import { timingMode } from "./timing";
 import { analysisModeOf } from "./analysisPolicy";
+import {
+  testKindOf,
+  questionPrint,
+  priorExposure,
+  usagePath,
+  usageChange,
+} from "./questionUsage";
 import { scorePolicyOf, historyPageSize } from "./grades";
 
 const rootOf = (env: Env) =>
@@ -56,6 +63,7 @@ function summary(f: Doc["fields"]) {
     timingMode: timingMode(f),
     results: f.results?.stringValue ?? "afterClose",
     analysisMode: analysisModeOf(f),
+    testKind: testKindOf(f),
     scorePolicy: scorePolicyOf(f),
   };
 }
@@ -151,6 +159,11 @@ export async function createTest(
             ...(opensAt && { opensAt: { timestampValue: opensAt } }),
             ...(closesAt && { closesAt: { timestampValue: closesAt } }),
             timingMode: text(draft.timingMode),
+            testKind: text(
+              body.testKind === undefined && previous
+                ? previous.testKind
+                : draft.testKind,
+            ),
             analysisMode: text(
               body.analysisMode === undefined && previous
                 ? previous.analysisMode
@@ -270,6 +283,7 @@ export async function handleTest(
     env,
     [
       `groups/${draft.groupId}`,
+      usagePath(teacherId),
       ...ids.flatMap((q) => [`questions/${q}`, `answerKeys/${q}`]),
     ],
     true,
@@ -287,6 +301,7 @@ export async function handleTest(
   }
 
   const questions: Value[] = [];
+  const prints: Record<string, Value> = {};
   const answers: Record<string, Value> = {};
   for (const q of ids) {
     const question = docs.get(`${root}/questions/${q}`);
@@ -304,15 +319,51 @@ export async function handleTest(
       return cancel("Savollarni tahrirlash oynasida tekshirib tasdiqlang.");
     }
     const { topic, text: body, type, options } = question.fields;
+    const signature = await questionPrint(question.fields);
+    if (!signature) return cancel("Savol matni va variantlarini tekshiring.");
+    prints[q] = text(signature);
     questions.push({
       mapValue: { fields: { id: text(q), topic, text: body, type, options } },
     });
     answers[q] = key.fields.correct;
   }
 
+  const questionPrints = { mapValue: { fields: prints } };
+  let exposure;
+  try {
+    exposure = await priorExposure(
+      env,
+      { ...test, fields: { ...test.fields, questionPrints } },
+      transaction,
+    );
+  } catch {
+    return cancel(
+      "Savollar tarixini tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
+      503,
+    );
+  }
+  // Tasdiq faqat o‘qituvchi ko‘rgan qoralama va ogohlantirishga tegishli.
+  const confirmation =
+    exposure.revision && exposure.revision + "." + test.updateTime;
+  if (
+    confirmation &&
+    request.headers.get("X-Reuse-Revision") !== confirmation
+  ) {
+    await firestore(env, "rollback", { transaction });
+    return Response.json(
+      {
+        code: "REUSED_QUESTIONS",
+        error: "Tanlangan savollar avval boshqa test tahlilida ochilgan.",
+        sources: exposure.sources,
+        revision: confirmation,
+      },
+      { status: 409 },
+    );
+  }
   const saved = await firestore(env, "commit", {
     transaction,
     writes: [
+      usageChange(root, teacherId),
       {
         update: {
           name: `${root}/testContent/${id}`,
@@ -333,6 +384,11 @@ export async function handleTest(
           name: test.name,
           fields: {
             status: text("published"),
+            testKind: text(draft.testKind),
+            questionPrints,
+            ...(exposure.revision && {
+              acceptedExposure: text(exposure.revision),
+            }),
             analysisMode: text(draft.analysisMode),
             scorePolicy: text(draft.scorePolicy),
             historyPageSize: { integerValue: String(historyPageSize) },
@@ -342,6 +398,9 @@ export async function handleTest(
         updateMask: {
           fieldPaths: [
             "status",
+            "testKind",
+            "questionPrints",
+            ...(exposure.revision ? ["acceptedExposure"] : []),
             "analysisMode",
             "scorePolicy",
             "historyPageSize",

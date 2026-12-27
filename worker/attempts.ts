@@ -2,6 +2,7 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { usablePermission } from "./permissions";
+import { testKindOf, usageGate } from "./questionUsage";
 import { gradeDetails, studentScores } from "./finalScore";
 import {
   analysisLocked,
@@ -78,8 +79,14 @@ async function createAttempt(
   const memberName = `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
   const permissionName = `${root}/permissions/${testId}_${uid}`;
   const name = `${root}/attempts/${testId}_${uid}`;
+  const documents = [test.name, memberName, permissionName, name];
+  // Kirish yopilishidan avval boshlangan so‘rov boshqa testning tahlili
+  // ochilganidan so‘ng yangi urinishni saqlab qolmasin.
+  const teacher = test.fields.teacherId?.stringValue;
+  if (teacher && testKindOf(test.fields) === "control")
+    documents.push(usageGate(root, teacher));
   const response = await firestore(env, "batchGet", {
-    documents: [test.name, memberName, permissionName, name],
+    documents,
     newTransaction: { readWrite: {} },
   });
   if (!response.ok) return fail("Testni boshlashda xatolik yuz berdi.", 503);

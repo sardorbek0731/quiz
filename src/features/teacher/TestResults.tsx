@@ -10,6 +10,7 @@ import { AnswerKey } from "./AnswerKey";
 import { AttemptHistory } from "../../shared/AttemptHistory";
 import { StudentAnswers } from "./StudentAnswers";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
+import { AnalysisConflicts, type Conflict } from "./QuestionUsage";
 
 interface ManualReview {
   groupSize: number;
@@ -25,6 +26,7 @@ interface ManualReview {
 
 interface Results {
   analysis: {
+    conflicts: Conflict[];
     mode: AnalysisMode;
     openedAt?: string;
     reason: string | null;
@@ -153,6 +155,7 @@ function AnalysisRelease({
       ) : (
         <>
           {reason && <p role="status">{reason}</p>}
+          <AnalysisConflicts conflicts={analysis.conflicts} />
           <button
             type="button"
             disabled={!revision || busy}
@@ -174,7 +177,9 @@ function AnalysisRelease({
             <p>
               <strong>Bu amalni qaytarib bo‘lmaydi.</strong> Keyin testni qayta
               ocha olmaysiz, kechikib topshirish yoki qayta ishlashga ruxsat
-              bera olmaysiz.
+              bera olmaysiz. Shu savollar qatnashgan boshqa yopiq nazorat
+              testlarini qayta ochish va ularga yangi ruxsat berish ham
+              cheklanadi.
             </p>
             <button type="button" onClick={() => dialog.current?.close()}>
               Bekor qilish

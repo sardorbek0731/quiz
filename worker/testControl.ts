@@ -4,6 +4,13 @@ import type { Env } from "./auth";
 import { timingMode } from "./timing";
 import { validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
+import {
+  usageGate,
+  usageChange,
+  newlyExposed,
+  exposureMessage,
+} from "./questionUsage";
+import type { GradeDoc } from "./grades";
 import { nextResultsRound, releasedBeforeReopening } from "./resultRelease";
 
 const fail = (error: string, status = 400) =>
@@ -19,20 +26,14 @@ export async function controlTest(
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const found = await firestore(env, "batchGet", {
-    documents: [`${root}/tests/${id}`],
+    documents: [`${root}/tests/${id}`, usageGate(root, teacherId)],
   });
   if (!found.ok) throw new Error("Firestore o'qilmadi");
-  const [row] = (await found.json()) as {
-    found?: {
-      name: string;
-      updateTime: string;
-      fields: Record<
-        string,
-        { stringValue?: string; timestampValue?: string; integerValue?: string }
-      >;
-    };
-  }[];
-  const test = row.found;
+  const rows = (await found.json()) as { found?: GradeDoc }[];
+  const test = rows.find((r) => r.found?.name === root + "/tests/" + id)?.found;
+  const gate = rows.find(
+    (r) => r.found?.name === usageGate(root, teacherId),
+  )?.found;
   if (test?.fields.teacherId.stringValue !== teacherId)
     return fail("Test topilmadi", 404);
   if (test.fields.status.stringValue !== "published")
@@ -69,6 +70,7 @@ export async function controlTest(
     }
     const previousClose = test.fields.closesAt.timestampValue!;
     if (Date.parse(previousClose) <= Date.now()) {
+      if (await newlyExposed(env, test)) return fail(exposureMessage, 409);
       fields.closedThrough = { timestampValue: previousClose };
       if (await releasedBeforeReopening(env, id, test.fields)) {
         fields.resultsRound = nextResultsRound(test.fields);
@@ -89,6 +91,16 @@ export async function controlTest(
     Date.parse(newClose) < Date.parse(test.fields.closesAt.timestampValue!);
   const saved = await firestore(env, "commit", {
     writes: [
+      ...(action === "extend"
+        ? [
+            {
+              ...usageChange(root, teacherId),
+              currentDocument: gate
+                ? { updateTime: gate.updateTime }
+                : { exists: false },
+            },
+          ]
+        : []),
       {
         update: { name: test.name, fields },
         updateMask: { fieldPaths: Object.keys(fields) },

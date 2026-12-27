@@ -8,6 +8,8 @@ import {
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { TestControls } from "./TestControls";
 import { TestResults } from "./TestResults";
+import { kindLabels, type TestKind } from "../../shared/testKind";
+import { ReuseDialog, type Exposure } from "./QuestionUsage";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 
 interface Group {
@@ -15,6 +17,7 @@ interface Group {
   name: string;
 }
 interface Test {
+  testKind: TestKind;
   id: string;
   title: string;
   duration: number | null;
@@ -29,6 +32,7 @@ interface Test {
   revision: string;
 }
 interface Draft {
+  testKind: TestKind;
   revision: string;
   title: string;
   groupId: string;
@@ -77,6 +81,10 @@ export function TestManager() {
   const [tests, setTests] = useState<Test[] | null>(null);
   const [form, setForm] = useState<string | null>(null); // "new" yoki test ID
   const [shownId, setShownId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    test: Test;
+    exposure: Exposure;
+  } | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -88,11 +96,16 @@ export function TestManager() {
       .catch(() => setError("Testlarni yuklab bo'lmadi"));
   }, [version]);
 
-  async function act(test: Test, method: "POST" | "DELETE") {
+  async function act(
+    test: Test,
+    method: "POST" | "DELETE",
+    reuseRevision?: string,
+  ) {
     if (
+      !reuseRevision &&
       !confirm(
         method === "POST"
-          ? `Test e’lon qilinsinmi?\nYakuniy baholash tartibi — ${scoreLabels[test.scorePolicy]}.\nJavoblar tahlili — ${analysisLabels[test.analysisMode]}.\nE’lon qilingach, bu sozlamalarni o‘zgartirib bo‘lmaydi.`
+          ? `“${test.title}” testi e’lon qilinsinmi?\nTest turi — ${kindLabels[test.testKind]}.\nYakuniy baholash tartibi — ${scoreLabels[test.scorePolicy]}.\nJavoblar tahlili — ${analysisLabels[test.analysisMode]}.\nE’lon qilingach, bu sozlamalarni o‘zgartirib bo‘lmaydi.`
           : "Test o'chirilsinmi?",
       )
     )
@@ -102,10 +115,17 @@ export function TestManager() {
     try {
       const response = await api(`/api/teacher/test?id=${test.id}`, {
         method,
-        headers: { "X-Draft-Revision": test.revision },
+        headers: {
+          "X-Draft-Revision": test.revision,
+          ...(reuseRevision && { "X-Reuse-Revision": reuseRevision }),
+        },
       });
-      if (!response.ok)
-        setError(((await response.json()) as { error: string }).error);
+      if (!response.ok) {
+        const data = await response.json();
+        if (data.code === "REUSED_QUESTIONS")
+          setNotice({ test, exposure: data });
+        else setError(data.error);
+      }
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
     }
@@ -116,6 +136,20 @@ export function TestManager() {
   return (
     <div>
       <h2>Testlarim</h2>
+      {notice && (
+        <ReuseDialog
+          title={notice.test.title}
+          exposure={notice.exposure}
+          onCancel={() => {
+            setForm(notice.test.id);
+            setNotice(null);
+          }}
+          onPublish={() => {
+            setNotice(null);
+            void act(notice.test, "POST", notice.exposure.revision);
+          }}
+        />
+      )}
       {!form && (
         <button
           disabled={busy}
@@ -152,6 +186,7 @@ export function TestManager() {
               : ", qat'iy yakunlash"}{" "}
             ({statusLabels[test.status]}){" "}
             <div>Natija ko‘rinishi — {resultLabels[test.results]}</div>
+            <div>Test turi — {kindLabels[test.testKind]}</div>
             <div>
               Javoblar tahlili — {analysisLabels[test.analysisMode]}
               {test.analysisOpenedAt && " (ochilgan)"}
@@ -290,6 +325,7 @@ function TestForm({
             shuffleQuestions: form.has("shuffleQuestions"),
             shuffleOptions: form.has("shuffleOptions"),
             results: form.get("results"),
+            testKind: form.get("testKind"),
             analysisMode: form.get("analysisMode"),
             scorePolicy: form.get("scorePolicy"),
             questionIds: selected.map((q) => q.id),
@@ -328,6 +364,17 @@ function TestForm({
           defaultValue={draft?.title}
           required
         />
+        <label>
+          Test turi{" "}
+          <select name="testKind" defaultValue={draft?.testKind ?? "control"}>
+            <option value="control">Nazorat</option>
+            <option value="practice">Mashq</option>
+          </select>
+        </label>
+        <p>
+          Nazorat savollari test tugaguncha boshqa test tahlilida ochilmaydi.
+          Mashq testlari bir-birining tahlilini cheklamaydi.
+        </p>
         <select
           name="groupId"
           aria-label="Guruh"

@@ -1,6 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
+import { bankHistory, questionPrint, usageTests } from "./questionUsage";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -179,30 +180,41 @@ export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
     );
   }
 
-  const [questions, keys] = await Promise.all([
+  const [questions, keys, tests] = await Promise.all([
     query("questions"),
     query("answerKeys"),
+    usageTests(env, teacherId, "history"),
   ]);
   const keysById = new Map(keys.map((key) => [key.id, key]));
+  const history = bankHistory(tests);
 
   return Response.json(
-    questions.map((question) => {
-      const { id, fields } = question;
-      const key = keysById.get(id);
-      return {
-        id,
-        version: key ? questionVersion(question, key) : null,
-        topic: fields.topic.stringValue,
-        text: fields.text.stringValue,
-        type: fields.type.stringValue,
-        options: fields.options.arrayValue.values.map((v) => ({
-          id: v.mapValue.fields.id.stringValue,
-          text: v.mapValue.fields.text.stringValue,
-        })),
-        correct:
-          key?.fields.correct?.arrayValue?.values?.map((v) => v.stringValue) ??
-          [],
-      };
-    }),
+    await Promise.all(
+      questions.map(async (question) => {
+        const { id, fields } = question;
+        const key = keysById.get(id);
+        const version = key ? questionVersion(question, key) : null;
+        return {
+          id,
+          version,
+          usage: history({
+            id,
+            version,
+            print: await questionPrint(fields),
+          }),
+          topic: fields.topic.stringValue,
+          text: fields.text.stringValue,
+          type: fields.type.stringValue,
+          options: fields.options.arrayValue.values.map((v) => ({
+            id: v.mapValue.fields.id.stringValue,
+            text: v.mapValue.fields.text.stringValue,
+          })),
+          correct:
+            key?.fields.correct?.arrayValue?.values?.map(
+              (v) => v.stringValue,
+            ) ?? [],
+        };
+      }),
+    ),
   );
 }

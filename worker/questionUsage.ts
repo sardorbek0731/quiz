@@ -1,0 +1,308 @@
+import type { Env } from "./auth";
+import type { ServiceEnv } from "./google";
+import { firestore } from "./groups";
+import {
+  list,
+  type GradeDoc as Doc,
+  type GradeFields as Fields,
+} from "./grades";
+import { analysisModeOf } from "./analysisPolicy";
+
+type Database = Env & ServiceEnv;
+export type TestKind = "control" | "practice";
+export const testKindOf = (fields: Fields): TestKind =>
+  fields.testKind?.stringValue === "practice" ? "practice" : "control";
+export const usagePath = (teacher: string) => "questionUsageChanges/" + teacher;
+export const usageGate = (root: string, teacher: string) =>
+  root + "/" + usagePath(teacher);
+export const usageChange = (root: string, teacher: string) => ({
+  update: {
+    name: usageGate(root, teacher),
+    fields: { revision: { stringValue: crypto.randomUUID() } },
+  },
+});
+
+async function digest(value: unknown) {
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(value)),
+  );
+  return Array.from(new Uint8Array(hash), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+const normalize = (text?: string) =>
+  text?.normalize("NFKC").trim().replace(/\s+/gu, " ");
+// Mavzu, kalit yoki variantlar tartibini o‘zgartirish savolni yangilamaydi.
+export async function questionPrint(fields: Fields) {
+  const text = normalize(fields.text?.stringValue);
+  const choices = list(fields.options).map((o) =>
+    normalize(o.mapValue?.fields?.text?.stringValue),
+  );
+  if (!text || choices.length < 2 || choices.some((c) => !c)) return;
+  return digest([text, choices.sort()]);
+}
+
+type Question = { id: string; version?: string | null; print?: string };
+export function questionsOf(fields: Fields): Question[] {
+  const versions = fields.questionVersions?.mapValue?.fields;
+  const prints = fields.questionPrints?.mapValue?.fields;
+  return list(fields.questionIds).map((q) => ({
+    id: q.stringValue!,
+    version: versions?.[q.stringValue!]?.stringValue,
+    print: prints?.[q.stringValue!]?.stringValue,
+  }));
+}
+export async function savedQuestions(questions: Question[], content?: Fields) {
+  const values = list(content?.questions);
+  if (
+    !values.length ||
+    (questions.length && questions.length !== values.length)
+  )
+    throw new Error("Test savollarini tekshirib bo‘lmadi.");
+  return Promise.all(
+    values.map(async (value, i) => {
+      const f = value.mapValue?.fields;
+      const id = f?.id?.stringValue;
+      const current = questions[i];
+      if (!f || !id || (current && current.id !== id))
+        throw new Error("Test savollari o‘zgargan.");
+      const print = current?.print ?? (await questionPrint(f));
+      if (!print) throw new Error("Test savoli to‘liq emas.");
+      return { ...current, id, print, text: f.text?.stringValue };
+    }),
+  );
+}
+
+function indexOf(questions: Question[]) {
+  const byId = new Map(questions.map((q) => [q.id, q]));
+  const prints = new Set(questions.flatMap((q) => (q.print ? [q.print] : [])));
+  function match(q: Question) {
+    const other = byId.get(q.id);
+    if (other?.version && other.version === q.version) return "same";
+    if (q.print && prints.has(q.print)) return "identical";
+    if (!other) return;
+    if (other.print && q.print) return "different";
+    return other.version && q.version ? "different" : "unknown";
+  }
+  return { byId, prints, match };
+}
+
+const project = (env: Database) =>
+  `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+export async function readUsageDocs(
+  env: Database,
+  paths: string[],
+  fieldPaths: string[],
+  transaction?: string,
+  batch = 100,
+) {
+  const root = project(env);
+  const found = new Map<string, Fields>();
+  for (let start = 0; start < paths.length; start += batch) {
+    const response = await firestore(env, "batchGet", {
+      documents: paths.slice(start, start + batch).map((p) => root + "/" + p),
+      mask: { fieldPaths },
+      transaction,
+    });
+    if (!response.ok) throw new Error("Savol tarixini tekshirib bo‘lmadi.");
+    const rows = (await response.json()) as { found?: Doc }[];
+    for (const row of rows)
+      if (row.found)
+        found.set(row.found.name.slice(root.length + 1), row.found.fields);
+  }
+  return found;
+}
+
+// Faqat shu o‘qituvchining testlari. Javoblar va o‘quvchilar ro‘yxati olinmaydi.
+export async function usageTests(
+  env: Database,
+  teacherId: string,
+  include: "history" | ((doc: Doc) => boolean),
+  transaction?: string,
+) {
+  const response = await firestore(env, "runQuery", {
+    transaction,
+    structuredQuery: {
+      from: [{ collectionId: "tests" }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: "teacherId" },
+          op: "EQUAL",
+          value: { stringValue: teacherId },
+        },
+      },
+      select: {
+        fields: [
+          "teacherId",
+          "title",
+          "status",
+          "testKind",
+          "groupId",
+          "opensAt",
+          "closesAt",
+          "analysisMode",
+          "analysisOpenedAt",
+          "questionIds",
+          "questionVersions",
+          "questionPrints",
+        ].map((fieldPath) => ({ fieldPath })),
+      },
+    },
+  });
+  if (!response.ok) throw new Error("Savollar ishlatilgan testlar o‘qilmadi.");
+  const rows = (await response.json()) as { document?: Doc }[];
+  const docs = rows.flatMap(({ document: d }) =>
+    d &&
+    d.fields.teacherId?.stringValue === teacherId &&
+    (include === "history" || include(d))
+      ? [d]
+      : [],
+  );
+  const tests = docs.map((doc) => {
+    const f = doc.fields;
+    const id = doc.name.split("/").pop()!;
+    return {
+      testId: id,
+      title: f.title?.stringValue,
+      groupId: f.groupId?.stringValue,
+      kind: testKindOf(f),
+      status: f.status?.stringValue,
+      opensAt: f.opensAt?.timestampValue,
+      closesAt: f.closesAt?.timestampValue,
+      openedAt: f.analysisOpenedAt?.timestampValue,
+      mode: analysisModeOf(f),
+      questions: questionsOf(f),
+    };
+  });
+  // Avval e’lon qilingan testlarda bankdagi bugungi matnni emas, saqlangan nusxani o‘qiymiz.
+  const legacy = tests.filter(
+    (t) =>
+      t.status !== "draft" &&
+      (!t.questions.length || t.questions.some((q) => !q.print)),
+  );
+  for (let i = 0; i < legacy.length; i += 10) {
+    const part = legacy.slice(i, i + 10);
+    const snapshots = await readUsageDocs(
+      env,
+      part.map((t) => "testContent/" + t.testId),
+      ["questions"],
+      transaction,
+    );
+    for (const t of part) {
+      const content = snapshots.get("testContent/" + t.testId);
+      try {
+        t.questions = await savedQuestions(t.questions, content);
+      } catch (error) {
+        // Bank tarixida saqlangan ID bo‘yicha izlash mumkin. Ruxsat berish
+        // uchun esa nusxani to‘liq solishtirish shart.
+        if (include !== "history") throw error;
+      }
+    }
+  }
+  const paths = [
+    ...new Set(
+      tests.flatMap((t) => (t.groupId ? ["groups/" + t.groupId] : [])),
+    ),
+  ];
+  const groups = await readUsageDocs(
+    env,
+    paths,
+    ["teacherId", "name"],
+    transaction,
+  );
+  return tests.map(({ questions, groupId, ...test }) => {
+    const group = groups.get("groups/" + groupId);
+    return {
+      ...test,
+      group:
+        group?.teacherId?.stringValue === teacherId
+          ? group.name?.stringValue
+          : undefined,
+      index: indexOf(questions),
+    };
+  });
+}
+
+type UsageTest = Awaited<ReturnType<typeof usageTests>>[number];
+// Har bir bank savoli uchun o‘qituvchining barcha testlarini qayta aylanmaymiz.
+export function bankHistory(tests: UsageTest[]) {
+  const byId = new Map<string, UsageTest[]>(),
+    byPrint = new Map<string, UsageTest[]>();
+  function add(map: Map<string, UsageTest[]>, key: string, test: UsageTest) {
+    const entries = map.get(key);
+    if (entries) entries.push(test);
+    else map.set(key, [test]);
+  }
+  for (const test of tests) {
+    for (const id of test.index.byId.keys()) add(byId, id, test);
+    for (const print of test.index.prints) add(byPrint, print, test);
+  }
+  return (question: Question) => {
+    const found = new Set(byId.get(question.id));
+    if (question.print)
+      for (const test of byPrint.get(question.print) ?? []) found.add(test);
+    return Array.from(found, ({ index, ...test }) => ({
+      ...test,
+      relation: index.match(question),
+    }));
+  };
+}
+
+export function overlaps(tests: UsageTest[], questions: Question[]) {
+  return tests.flatMap(({ index, ...test }) => {
+    const numbers = questions.flatMap((q, i) => {
+      const relation = index.match(q);
+      return relation && relation !== "different" ? [i + 1] : [];
+    });
+    return numbers.length ? [{ ...test, numbers }] : [];
+  });
+}
+
+export async function priorExposure(
+  env: Database,
+  test: Doc,
+  transaction?: string,
+) {
+  const tests = await usageTests(
+    env,
+    test.fields.teacherId.stringValue!,
+    (doc) => doc.name !== test.name && !!doc.fields.analysisOpenedAt,
+    transaction,
+  );
+  // Bekor qilingan testning avval ochilgan tahlili ham ko‘rilgan bo‘lishi mumkin.
+  let questions = questionsOf(test.fields);
+  if (tests.length && (!questions.length || questions.some((q) => !q.print))) {
+    const path = "testContent/" + test.name.split("/").pop();
+    const content = await readUsageDocs(
+      env,
+      [path],
+      ["questions"],
+      transaction,
+    );
+    questions = await savedQuestions(questions, content.get(path));
+  }
+  const sources = overlaps(tests, questions).sort((a, b) =>
+    a.testId.localeCompare(b.testId),
+  );
+  const revision = sources.length
+    ? await digest([
+        test.name,
+        sources.map((s) => [s.testId, s.openedAt, s.mode, s.numbers]),
+      ])
+    : undefined;
+  return { sources, revision };
+}
+
+export const exposureMessage =
+  "Bu nazorat testidagi savollar boshqa test tahlilida ochilgan. Yangi test uchun savollarni qayta ko‘rib chiqing.";
+export async function newlyExposed(
+  env: Database,
+  test: Doc,
+  transaction?: string,
+) {
+  if (testKindOf(test.fields) === "practice") return false;
+  const { revision } = await priorExposure(env, test, transaction);
+  return !!revision && revision !== test.fields.acceptedExposure?.stringValue;
+}

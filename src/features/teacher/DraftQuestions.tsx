@@ -1,4 +1,7 @@
+import { QuestionUsage, type Usage } from "./QuestionUsage";
+
 export interface BankQuestion {
+  usage: Usage[];
   id: string;
   topic: string;
   text: string;
@@ -64,6 +67,7 @@ export function DraftQuestions({
             {question ? (
               <>
                 <strong>{question.topic}</strong> — {question.text}
+                <QuestionUsage usage={question.usage} />
                 {!usable ? (
                   <p>
                     Javob kaliti topilmadi. Savolni bankda tuzating yoki
@@ -157,6 +161,7 @@ export function DraftQuestions({
             Qo'shish
           </button>{" "}
           <strong>{q.topic}</strong> — {q.text}
+          <QuestionUsage usage={q.usage} />
           {(!q.version || !q.correct.length) && " (kalit topilmadi)"}
         </div>
       ))}

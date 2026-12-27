@@ -3,11 +3,7 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { attemptIdOf, staleAttempt } from "./attemptId";
 import { validTime } from "./draft";
-import {
-  analysisLocked,
-  analysisModeOf,
-  lockedMessage,
-} from "./analysisPolicy";
+import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import {
   currentGrade,
   versionOf,
@@ -15,6 +11,7 @@ import {
   type GradeFields as Fields,
 } from "./grades";
 import { hasGrade } from "./manualResults";
+import { usageGate, newlyExposed, exposureMessage } from "./questionUsage";
 
 const text = (stringValue: string) => ({ stringValue });
 const time = (ms: number) => ({ timestampValue: new Date(ms).toISOString() });
@@ -160,7 +157,13 @@ export async function changePermission(
   const attemptName = `${root}/attempts/${testId}_${uid}`;
   const name = `${root}/permissions/${testId}_${uid}`;
   const response = await firestore(env, "batchGet", {
-    documents: [test.name, memberName, attemptName, name],
+    documents: [
+      test.name,
+      memberName,
+      attemptName,
+      name,
+      usageGate(root, teacherId),
+    ],
     newTransaction: { readWrite: {} },
   });
   if (!response.ok) return fail("Ruxsatni tekshirib bo‘lmadi.", 503);
@@ -221,6 +224,8 @@ export async function changePermission(
       const end = deadline(body, now);
       if (!end || end <= now)
         return fail("Ruxsat tugashi uchun kelajakdagi vaqtni tanlang.");
+      if (await newlyExposed(env, test, transaction))
+        return fail(exposureMessage, 409);
       fields = {
         permissionId: text(crypto.randomUUID()),
         testId: text(testId),
@@ -250,13 +255,12 @@ export async function changePermission(
         : { exists: false },
     });
     // Tahlilni ochish tranzaksiyasi yangi ruxsat qo‘shilganini ham payqaydi.
-    if (analysisModeOf(test.fields) !== "closed")
-      writes.push({
-        update: {
-          name: root + "/permissionChanges/" + testId,
-          fields: { revision: text(crypto.randomUUID()) },
-        },
-      });
+    writes.push({
+      update: {
+        name: root + "/permissionChanges/" + testId,
+        fields: { revision: text(crypto.randomUUID()) },
+      },
+    });
     const saved = await firestore(env, "commit", { transaction, writes });
     committed = saved.ok;
     if (saved.status === 409 || saved.status === 400) return staleAttempt();
