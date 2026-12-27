@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-import { questionVersion } from "./questions";
+import { optionError, questionVersion } from "./questions";
 import { isId, parseDraft, publishError, type Draft } from "./draft";
 import { timingMode } from "./timing";
 import { analysisModeOf } from "./analysisPolicy";
@@ -319,6 +319,12 @@ export async function handleTest(
       return cancel("Savollarni tahrirlash oynasida tekshirib tasdiqlang.");
     }
     const { topic, text: body, type, options } = question.fields;
+    const invalid = optionError(
+      (options?.arrayValue?.values ?? []).map(
+        (o) => o.mapValue?.fields.text?.stringValue ?? "",
+      ),
+    );
+    if (invalid) return cancel(`${questions.length + 1}-savol. ${invalid}`);
     const signature = await questionPrint(question.fields);
     if (!signature) return cancel("Savol matni va variantlarini tekshiring.");
     prints[q] = text(signature);

@@ -75,6 +75,80 @@ async function setup(t) {
   return { db, body };
 }
 
+test("duplicate options are rejected before creating a question or replacing its key", async (t) => {
+  const { db, body } = await setup(t);
+  const id = body.questionIds[0];
+  const before = await versions();
+  for (const [method, type, options] of [
+    ["POST", "single", ["4", "4"]],
+    ["PUT", "multiple", ["A", "4  kg", "B", " 4\u00a0kg "]],
+    ["POST", "single", ["café", "cafe\u0301"]],
+    ["PUT", "single", ["4", "4\u200b"]],
+  ]) {
+    const response = await createQuestion(
+      request(method, id, {
+        topic: "T",
+        text: "Q",
+        type,
+        options,
+        correct: [0],
+      }),
+      env,
+      teacher,
+    );
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /bir xil/);
+  }
+  assert.deepEqual(await versions(), before);
+  assert.equal(
+    db.get("answerKeys/" + id).fields.correct.arrayValue.values[0].stringValue,
+    "b",
+  );
+  await ok(
+    await createQuestion(
+      request("POST", "", {
+        topic: "T",
+        text: "Symbols",
+        type: "multiple",
+        options: ["a", "A", "x²", "x2"],
+        correct: [0, 2],
+      }),
+      env,
+      teacher,
+    ),
+  );
+});
+
+test("a legacy duplicate blocks publication until the repaired question is reviewed", async (t) => {
+  const { db, body } = await setup(t);
+  const q = body.questionIds[1];
+  const values = db.get("questions/" + q).fields.options.arrayValue.values;
+  values[1].mapValue.fields.text = str(" A ");
+  const { id } = await ok(await save(body));
+  const blocked = await publish(id);
+  assert.equal(blocked.status, 409);
+  assert.match((await blocked.json()).error, /2-savol.*bir xil/);
+  assert.equal(db.get("tests/" + id).fields.status.stringValue, "draft");
+  assert.equal(db.get("testKeys/" + id), undefined);
+  assert.equal(db.get("testContent/" + id), undefined);
+  await ok(
+    await createQuestion(
+      request("PUT", q, {
+        topic: "Algebra",
+        text: "Q",
+        type: "single",
+        options: ["A", "C"],
+        correct: [1],
+      }),
+      env,
+      teacher,
+    ),
+  );
+  assert.equal((await publish(id)).status, 409);
+  await ok(await save({ ...body, questionVersions: await versions() }, id));
+  await ok(await publish(id));
+});
+
 test("a title alone survives listing and editing, but cannot be published", async (t) => {
   const db = mockFirestore(t);
   const { id } = await ok(await save({ title: " Algebra " }));

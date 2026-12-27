@@ -7,6 +7,25 @@ const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 const text = (value: string) => ({ stringValue: value });
 
+export function optionError(options: string[]) {
+  const invalid = "2 tadan 6 tagacha to'ldirilgan variant kerak";
+  if (options.length < 2 || options.length > 6) return invalid;
+  const seen = new Map<string, number>();
+  for (const [i, option] of options.entries()) {
+    // Katta-kichik harflar va daraja belgilari (x², x2) ma’noni o‘zgartiradi.
+    const label = option
+      .normalize("NFC")
+      .replace(/\u200b/gu, "")
+      .trim()
+      .replace(/\s+/gu, " ");
+    if (!label || option.length > 300) return invalid;
+    const first = seen.get(label);
+    if (first !== undefined)
+      return `${first + 1}- va ${i + 1}-variantlar bir xil. Turli javoblar kiriting.`;
+    seen.set(label, i);
+  }
+}
+
 async function isOwner(env: Env & ServiceEnv, id: string, teacherId: string) {
   if (!/^[0-9a-f-]{36}$/.test(id)) return false;
   const response = await firestore(env, "batchGet", {
@@ -54,7 +73,9 @@ export async function createQuestion(
   const question = String(body?.text ?? "").trim();
   const type = body?.type;
   const options = Array.isArray(body?.options)
-    ? body.options.map((option) => String(option).trim())
+    ? body.options.map((option) =>
+        typeof option === "string" ? option.trim() : "",
+      )
     : [];
   const correct = Array.isArray(body?.correct)
     ? [...new Set(body.correct.map(Number))]
@@ -64,13 +85,8 @@ export async function createQuestion(
     return fail("Mavzuni kiriting (60 belgigacha)");
   if (!question || question.length > 1000)
     return fail("Savol matnini kiriting");
-  if (
-    options.length < 2 ||
-    options.length > 6 ||
-    options.some((o) => !o || o.length > 300)
-  ) {
-    return fail("2 tadan 6 tagacha to'ldirilgan variant kerak");
-  }
+  const invalid = optionError(options);
+  if (invalid) return fail(invalid);
   if (type !== "single" && type !== "multiple")
     return fail("Savol turi noto'g'ri");
   if (
