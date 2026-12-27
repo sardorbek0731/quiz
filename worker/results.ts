@@ -122,13 +122,15 @@ export async function handleResults(
       analysisModeOf(test) !== "closed" && !analysisLocked(test)
         ? read("regradeJobs/" + testId, ["status"])
         : undefined,
-      groupKeyReady(env, testId, test, { readTime: testDoc.readTime }),
+      groupKeyReady(env, testId, test, { readTime: testDoc.readTime }).catch(
+        () => null,
+      ),
     ]);
   const permissions = slots.map(fieldsOf);
 
   const manual = test.results?.stringValue === "manual";
   let attempts = loaded;
-  if (test.status.stringValue === "published") {
+  if (test.status.stringValue === "published" && keyReady) {
     const expired = attempts.filter(
       ({ fields }) =>
         fields.status?.stringValue === "active" &&
@@ -189,7 +191,7 @@ export async function handleResults(
   const flagsOf = byStudent(flags);
   const now = Date.now();
   const allGraded =
-    keyReady && current.every((grade) => validGrade(test, grade));
+    keyReady === true && current.every((grade) => validGrade(test, grade));
   for (const member of [...approved, ...removed]) {
     const attempt = attemptsOf(member.uid)[0];
     let state = "notStarted";

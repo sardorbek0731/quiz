@@ -4,6 +4,8 @@ import { env } from "./firestore.mjs";
 import { setup, ok, req } from "./quiz.mjs";
 const { attemptHistory } = await import("../worker/attemptHistory.ts");
 const { runGrading } = await import("../worker/grading.ts");
+const { handleResults } = await import("../worker/results.ts");
+const { openAnalysis } = await import("../worker/analysisRelease.ts");
 
 test("history short-circuits on a live peer without accessing grade pages or the answer key", async (t) => {
   const f = await prepare(t);
@@ -156,12 +158,89 @@ test("a late start between the last batch check and commit invalidates both grad
   assert.equal(f.record().fields.cause.stringValue, "afterAll");
   assert.equal(f.record(2), undefined);
 });
+
+function interruptKey(t, id, failure) {
+  const send = globalThis.fetch;
+  return t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      url.endsWith(":batchGet") &&
+      JSON.parse(init.body).documents.some((name) =>
+        name.endsWith("/testKeys/" + id),
+      )
+    )
+      return failure();
+    return send(url, init);
+  });
+}
+
+test("teacher results stay available during a key outage without publishing another round", async (t) => {
+  const f = await prepare(t);
+  f.at("11:00");
+  assert.equal((await f.view()).score, 1);
+  await ok(await f.edit(f.id, "12:00"));
+  await f.submit("b");
+  f.at("12:00");
+  const preview = (await f.review(f.id)).analysis;
+  assert.ok(preview.revision);
+  const outage = interruptKey(t, f.id, () =>
+    Response.json({}, { status: 503 }),
+  );
+  const review = await f.review(f.id);
+  const a = review.students.find((s) => s.uid === "a");
+  const b = review.students.find((s) => s.uid === "b");
+  assert.equal(a.released, true);
+  assert.equal(a.finalResult.score, 1);
+  assert.equal(b.score, 1);
+  assert.equal(b.released, false);
+  assert.equal(b.finalResult, null);
+  assert.equal(review.analysis.revision, null);
+  assert.match(review.analysis.reason, /tekshirib bo‘lmadi/i);
+  assert.equal((await f.view()).score, 1);
+  assert.equal((await f.view("b")).score, null);
+  assert.equal((await f.history("b")).items[0].score, null);
+  const blocked = await openAnalysis(req(f.id, preview), env, "owner");
+  assert.equal(blocked.status, 503);
+  assert.equal((await blocked.json()).error, review.analysis.reason);
+  assert.equal(f.testFields().analysisOpenedAt, undefined);
+  assert.equal(f.db.get("auditLog/analysis_" + f.id), undefined);
+  assert.equal(f.record(2), undefined);
+  outage.mock.restore();
+  assert.equal((await f.view("b")).score, 1);
+  assert.equal(f.record(2).fields.resultsRound.integerValue, "2");
+  const fresh = (await f.review(f.id)).analysis;
+  assert.ok(fresh.revision);
+  await ok(await openAnalysis(req(f.id, fresh), env, "owner"));
+});
+
+test("the teacher summary defers expired attempts when the key is unreachable", async (t) => {
+  const f = await prepare(t);
+  await ok(await f.start(f.id, "b"));
+  f.at("11:00");
+  const summary = () =>
+    handleResults(req(f.id, undefined, "GET", "&summary=1"), env, "owner").then(
+      ok,
+    );
+  const outage = interruptKey(t, f.id, () => {
+    throw new TypeError("offline");
+  });
+  const before = await summary();
+  assert.equal(before.students.find((s) => s.uid === "b").state, "expired");
+  assert.equal(f.fields("b").status.stringValue, "active");
+  assert.equal(before.students.find((s) => s.uid === "a").released, false);
+  assert.equal(f.record(), undefined);
+  outage.mock.restore();
+  const recovered = await summary();
+  assert.equal(recovered.students.find((s) => s.uid === "b").score, 0);
+  assert.equal(recovered.students.find((s) => s.uid === "a").released, true);
+});
+
 test("a mismatched key blocks a new round even if every attempt is already submitted", async (t) => {
   const f = await prepare(t);
   const key = f.db.get("testKeys/" + f.id).fields;
   f.at("11:00");
   key.keyVersion.integerValue = "2";
   await f.hidden();
+  assert.match((await f.review(f.id)).analysis.reason, /mos emas/);
   assert.equal(f.record(), undefined);
   key.keyVersion.integerValue = "1";
   key.gradeSet = { stringValue: "different" };

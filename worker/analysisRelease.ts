@@ -21,6 +21,8 @@ const fail = (error: string, status = 409) =>
   Response.json({ error }, { status });
 const stale =
   "Test, urinishlar yoki ruxsatlar o‘zgardi. Natijalarni yangilab tekshiring.";
+const keyUnavailable =
+  "Javob kalitini tekshirib bo‘lmadi. Natijalarni yangilang.";
 type Database = Env & ServiceEnv;
 
 export async function analysisReview(
@@ -29,7 +31,7 @@ export async function analysisReview(
   attempts: Doc[],
   slots: Doc[],
   running: boolean,
-  keyReady: boolean,
+  keyReady: boolean | null,
   transaction?: string,
 ) {
   const fields = test.fields;
@@ -44,6 +46,7 @@ export async function analysisReview(
     if (!(Date.parse(fields.closesAt?.timestampValue ?? "") <= now))
       return "Testga kirish yopilishini kuting.";
     if (running) return "Kalit bo‘yicha qayta baholash tugashini kuting.";
+    if (keyReady === null) return keyUnavailable;
     if (!keyReady) return "Baholar va javob kaliti versiyasi mos emas.";
     const grades = attempts.map((doc) => currentGrade(fields, doc.fields));
     if (grades.some((f) => f.status?.stringValue === "active"))
@@ -139,6 +142,10 @@ export async function openAnalysis(
     )
       return fail(stale);
     const job = rows.find((row) => row.found?.name === paths[3])?.found;
+    const keyReady = await groupKeyReady(env, testId, test.fields, {
+      transaction,
+    }).catch(() => null);
+    if (keyReady === null) return fail(keyUnavailable, 503);
     const attempts = await testDocuments(env, testId, "attempts", transaction);
     const permissions = await testDocuments(
       env,
@@ -152,7 +159,7 @@ export async function openAnalysis(
       attempts,
       permissions,
       job?.fields.status?.stringValue === "running",
-      await groupKeyReady(env, testId, test.fields, { transaction }),
+      keyReady,
       transaction,
     );
     if (review.reason) return fail(review.reason);
