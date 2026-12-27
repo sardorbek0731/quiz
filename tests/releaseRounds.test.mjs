@@ -418,7 +418,11 @@ test("history-only publication never requires a write and an immutable journal e
   f.at("11:00");
   const send = globalThis.fetch;
   const reader = t.mock.method(globalThis, "fetch", async (url, init) => {
-    assert.ok(url.endsWith(":batchGet") || url.endsWith(":runQuery"));
+    assert.ok(
+      url.endsWith(":batchGet") ||
+        url.endsWith(":runQuery") ||
+        url.endsWith(":runAggregationQuery"),
+    );
     return send(url, init);
   });
   assert.equal((await f.history()).items[0].score, 1);

@@ -101,8 +101,11 @@ export function mockFirestore(t) {
         })),
       );
     }
-    if (url.endsWith(":runQuery")) {
-      const query = body.structuredQuery;
+    const aggregate = url.endsWith(":runAggregationQuery");
+    if (url.endsWith(":runQuery") || aggregate) {
+      const query = aggregate
+        ? body.structuredAggregationQuery.structuredQuery
+        : body.structuredQuery;
       const filters =
         query.where?.compositeFilter?.filters ??
         (query.where ? [query.where] : []);
@@ -110,11 +113,19 @@ export function mockFirestore(t) {
         assert.equal(query.where.compositeFilter.op, "AND");
       const rows = [];
       const matches = (doc, filter) => {
-        const value = doc.fields[filter.field.fieldPath];
+        const [top, ...path] = filter.field.fieldPath.split(".");
+        const value = path.reduce(
+          (v, key) => v?.mapValue?.fields?.[key],
+          doc.fields[top],
+        );
         if (filter.op === "IN") {
           const options = filter.value.arrayValue.values;
           assert.ok(options.length > 0 && options.length <= 30);
-          return options.some((v) => v.stringValue === value?.stringValue);
+          return options.some((v) =>
+            "integerValue" in v
+              ? v.integerValue === value?.integerValue
+              : v.stringValue === value?.stringValue,
+          );
         }
         if (filter.op === "LESS_THAN_OR_EQUAL")
           return (
@@ -176,6 +187,31 @@ export function mockFirestore(t) {
         }
       }
       if (query.limit) rows.splice(query.limit);
+      if (aggregate) {
+        assert.ok(body.transaction || body.readTime);
+        assert.ok(!(body.transaction && body.readTime));
+        const aggs = body.structuredAggregationQuery.aggregations;
+        assert.equal(aggs.length, 1);
+        assert.deepEqual(aggs[0].count, {});
+        const disjunctions =
+          filters.find((f) => f.fieldFilter.op === "IN")?.fieldFilter.value
+            .arrayValue.values.length ?? 1;
+        assert.ok(filters.length * disjunctions <= 100);
+        if (body.transaction) {
+          const reads = transactions.get(body.transaction);
+          assert.ok(reads);
+          reads.push(...rows.map(({ document }) => ({ found: document })));
+        }
+        return Response.json([
+          {
+            result: {
+              aggregateFields: {
+                [aggs[0].alias]: { integerValue: String(rows.length) },
+              },
+            },
+          },
+        ]);
+      }
       if (body.newTransaction) {
         assert.deepEqual(body.newTransaction, { readWrite: {} });
         const transaction = crypto.randomUUID();

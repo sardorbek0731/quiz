@@ -1,0 +1,550 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { env } from "./firestore.mjs";
+import { setup, ok, req } from "./quiz.mjs";
+const { attemptHistory } = await import("../worker/attemptHistory.ts");
+const { runGrading } = await import("../worker/grading.ts");
+
+test("history short-circuits on a live peer without accessing grade pages or the answer key", async (t) => {
+  const f = await prepare(t);
+  f.at("10:55");
+  await ok(await f.retake(f.id, "a"));
+  await ok(await f.start(f.id, "a"));
+  await f.submit("b");
+  f.at("11:00");
+  const send = globalThis.fetch;
+  const queries = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (
+      url.endsWith(":runAggregationQuery") ||
+      body.documents?.some((d) => d.includes("/testKeys/"))
+    )
+      queries.push("unexpected");
+    if (body.structuredQuery?.from[0].collectionId === "attempts")
+      queries.push(body.structuredQuery.limit);
+    return send(url, init);
+  });
+  assert.equal((await f.history("b")).items[0].score, null);
+  assert.deepEqual(queries, [1]);
+  assert.equal(f.record(), undefined);
+});
+
+test("a missing compound index needs a complete independent check at the same snapshot", async (t) => {
+  const f = await prepare(t);
+  await f.submit("b");
+  f.at("11:00");
+  const send = globalThis.fetch;
+  const snapshots = [];
+  const fallback = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    const q = body.structuredAggregationQuery?.structuredQuery;
+    if (q?.where.compositeFilter) {
+      snapshots.push(body.transaction ?? body.readTime);
+      return Response.json(
+        {
+          error: {
+            status: "FAILED_PRECONDITION",
+            message: "The query requires an index.",
+          },
+        },
+        { status: 400 },
+      );
+    }
+    if (
+      body.structuredQuery?.orderBy &&
+      body.structuredQuery?.from[0].collectionId === "attempts"
+    )
+      fallback.push(body.transaction ?? body.readTime);
+    return send(url, init);
+  });
+  delete f.fields("b").score;
+  assert.equal((await f.history()).items[0].score, null);
+  assert.equal((await f.view()).score, null);
+  assert.equal(f.record(), undefined);
+  f.fields("b").score = { integerValue: "0" };
+  assert.equal((await f.view()).score, 1);
+  assert.equal(snapshots.length, 3);
+  assert.deepEqual(fallback, snapshots);
+});
+
+async function prepare(t, mode = "afterAll") {
+  const f = await setup(t, mode, "best", "full");
+  const id = await f.make("fixed");
+  const path = (uid) => "attempts/" + id + "_" + uid;
+  const fields = (uid) => f.db.get(path(uid)).fields;
+  const testFields = () => f.db.get("tests/" + id).fields;
+  const record = (i = 1) => f.db.get("resultReleases/" + id + "_" + i);
+  const view = (uid = "a") => f.start(id, uid, "&result=1").then(ok);
+  const history = (uid = "a") =>
+    attemptHistory(
+      req(id, undefined, "GET", "", f.activeId(id, uid)),
+      env,
+      "student",
+      uid,
+    ).then(ok);
+  const submit = async (uid = "a") => {
+    await ok(await f.start(id, uid));
+    await ok(await f.answer(id, uid));
+    return ok(await f.finish(id, uid));
+  };
+  const hidden = async (uid = "a") => {
+    const h = await history(uid);
+    assert.equal(h.items[0].score, null, "history");
+    assert.equal(h.finalResult, null, "history final");
+    const student = await view(uid);
+    assert.equal(student.score, null, "result");
+    assert.equal(student.finalResult, null, "result final");
+    assert.equal(student.analysis, undefined);
+    const teacher = await f.review(id);
+    const row = teacher.students.find((s) => s.uid === uid);
+    assert.equal(row.released, false, "teacher");
+    assert.equal(row.finalResult, null, "teacher final");
+    assert.equal(teacher.analysis.revision, null);
+  };
+  f.at("10:40");
+  await submit();
+  return {
+    ...f,
+    id,
+    fields,
+    path,
+    testFields,
+    view,
+    history,
+    submit,
+    record,
+    hidden,
+  };
+}
+
+test("a late start between the last batch check and commit invalidates both grading and release", async (t) => {
+  const f = await prepare(t);
+  await ok(await f.start(f.id, "b"));
+  f.at("11:00");
+  await ok(await f.retake(f.id, "c"));
+  const send = globalThis.fetch;
+  let entered = false;
+  const intercept = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      !entered &&
+      url.endsWith(":commit") &&
+      JSON.parse(init.body).writes.some((w) =>
+        w.update?.name.endsWith("/resultReleases/" + f.id + "_1"),
+      )
+    ) {
+      entered = true;
+      assert.equal(f.fields("b").status.stringValue, "active");
+      await ok(await f.start(f.id, "c"));
+      assert.equal((await f.history()).items[0].score, null);
+    }
+    return send(url, init);
+  });
+  const during = await f.view();
+  intercept.mock.restore();
+  assert.ok(entered);
+  assert.equal(during.score, null);
+  assert.equal(f.fields("b").status.stringValue, "active");
+  assert.equal(f.fields("c").status.stringValue, "active");
+  assert.equal(f.record(), undefined);
+  await f.hidden();
+  assert.equal(f.fields("b").score.integerValue, "0");
+  const last = await ok(await f.finish(f.id, "c"));
+  assert.equal(last.score, 0);
+  assert.equal((await f.view()).score, 1);
+  assert.equal(f.record().fields.cause.stringValue, "afterAll");
+  assert.equal(f.record(2), undefined);
+});
+test("a mismatched key blocks a new round even if every attempt is already submitted", async (t) => {
+  const f = await prepare(t);
+  const key = f.db.get("testKeys/" + f.id).fields;
+  f.at("11:00");
+  key.keyVersion.integerValue = "2";
+  await f.hidden();
+  assert.equal(f.record(), undefined);
+  key.keyVersion.integerValue = "1";
+  key.gradeSet = { stringValue: "different" };
+  await f.hidden();
+  delete key.gradeSet;
+  assert.equal((await f.view()).score, 1);
+  key.keyVersion.integerValue = "2";
+  assert.equal((await f.history()).items[0].score, 1);
+  assert.equal((await f.view()).score, 1);
+});
+
+test("a stale grade after a partially completed batch blocks release without repeating completed work", async (t) => {
+  const f = await prepare(t);
+  await f.submit("b");
+  const original = structuredClone(f.fields("b"));
+  delete f.fields("b").score;
+  await ok(await f.start(f.id, "c"));
+  for (let i = 0; i < 100; i++) {
+    const uid = "active" + i;
+    f.db.put(f.path(uid), {
+      ...f.fields("c"),
+      studentId: { stringValue: uid },
+      attemptId: { stringValue: crypto.randomUUID() },
+    });
+  }
+  f.at("11:00");
+  assert.equal((await f.view()).score, null);
+  assert.equal(f.fields("c").score.integerValue, "0");
+  assert.equal(f.fields("active99").score.integerValue, "0");
+  assert.equal(f.record(), undefined);
+  const revision = f.db.get(f.path("c")).updateTime;
+  f.db.put(f.path("b"), original);
+  assert.equal((await f.view()).score, 1);
+  assert.equal(f.db.get(f.path("c")).updateTime, revision);
+  assert.equal(f.testFields().resultsRound.integerValue, "1");
+});
+
+test("a departed student's unfinished or malformed grade still blocks afterAll", async (t) => {
+  const f = await prepare(t);
+  await f.submit("b");
+  const g = f.testFields().groupId.stringValue;
+  f.db.get("groups/" + g + "/members/b").fields.status.stringValue = "removed";
+  delete f.fields("b").total;
+  f.at("11:01");
+  await f.hidden();
+  f.fields("b").total = { integerValue: "1" };
+  assert.equal((await f.view()).score, 1);
+  assert.equal((await f.start(f.id, "b", "&result=1")).status, 404);
+});
+
+test("teacher extension and retake roll back when verification cannot complete", async (t) => {
+  const f = await prepare(t);
+  f.at("11:01");
+  await ok(await f.retake(f.id, "a"));
+  const before = f.activeId(f.id);
+  const send = globalThis.fetch;
+  const fail = t.mock.method(globalThis, "fetch", async (url, init) =>
+    url.endsWith(":runAggregationQuery")
+      ? Response.json({}, { status: 503 })
+      : send(url, init),
+  );
+  assert.equal((await f.edit(f.id, "12:00")).status, 503);
+  assert.equal((await f.start(f.id)).status, 503);
+  assert.equal(f.record(), undefined);
+  assert.equal(f.activeId(f.id), before);
+  assert.equal(f.db.get("attemptHistory/" + before), undefined);
+  assert.equal(
+    f.db.get("permissions/" + f.id + "_a").fields.status.stringValue,
+    "available",
+  );
+  fail.mock.restore();
+  assert.equal((await ok(await f.start(f.id))).previousResult.score, 1);
+  assert.equal(f.record().fields.cause.stringValue, "entry");
+});
+test("a retake during release must not expose the superseded attempt after a fresh round is published", async (t) => {
+  const f = await prepare(t);
+  const old = f.activeId(f.id);
+  await ok(await f.retake(f.id, "a"));
+  await ok(await f.start(f.id, "b"));
+  f.at("11:00");
+  const send = globalThis.fetch;
+  let changed = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      !changed &&
+      url.endsWith(":commit") &&
+      JSON.parse(init.body).writes.some((w) =>
+        w.update?.name.endsWith("/resultReleases/" + f.id + "_1"),
+      )
+    ) {
+      changed = true;
+      await ok(await f.start(f.id, "a"));
+      const result = await ok(await f.finish(f.id, "a"));
+      assert.equal(result.score, 0);
+      assert.equal(
+        f.db.get("attemptHistory/" + old).fields.releasedAtArchive.booleanValue,
+        false,
+      );
+    }
+    return send(url, init);
+  });
+  const stale = await f.view();
+  assert.ok(changed);
+  assert.equal(stale.score, null);
+  assert.equal(stale.finalResult, null);
+  assert.equal((await f.view()).score, 0);
+  assert.equal((await f.history()).items[1].score, null);
+  assert.equal(f.record(2), undefined);
+});
+
+test("the last grade waits for the active key in both scheduled and on-demand grading", async (t) => {
+  const f = await prepare(t);
+  await ok(await f.start(f.id, "b"));
+  await ok(await f.answer(f.id, "b"));
+  f.at("11:00");
+  const key = f.db.get("testKeys/" + f.id).fields;
+  key.keyVersion.integerValue = "2";
+  t.mock.method(console, "warn", () => {});
+  await runGrading(env);
+  assert.equal(f.fields("b").status.stringValue, "active");
+  assert.equal((await f.view()).score, null);
+  assert.equal(f.record(), undefined);
+  key.keyVersion.integerValue = "1";
+  assert.equal((await f.view()).score, 1);
+  assert.equal(f.fields("b").score.integerValue, "1");
+  assert.equal(f.record().fields.keyVersion.integerValue, "1");
+});
+
+test("active staged grades replace earlier scores, pending corrections do not count", async (t) => {
+  const f = await prepare(t);
+  await f.submit("b");
+  f.at("11:00");
+  const test = f.testFields();
+  test.keyVersion = { integerValue: "2" };
+  test.gradeSet = { stringValue: "active" };
+  const key = f.db.get("testKeys/" + f.id).fields;
+  key.keyVersion = test.keyVersion;
+  key.gradeSet = test.gradeSet;
+  const next = (set, score) => ({
+    mapValue: {
+      fields: {
+        score: { integerValue: String(score) },
+        keyVersion: { integerValue: "2" },
+        gradeSet: { stringValue: set },
+      },
+    },
+  });
+  f.fields("a").stagedGrade = next("active", 0);
+  f.fields("b").stagedGrade = next("not-active", 0);
+  await f.hidden();
+  f.fields("b").keyVersion = { integerValue: "2" };
+  f.fields("b").stagedGrade = next("active", 2);
+  await f.hidden();
+  f.fields("b").stagedGrade = next("not-active", 2);
+  assert.equal((await f.history()).items[0].score, 0);
+  assert.equal((await f.view()).score, 0);
+  assert.equal((await f.view("b")).score, 1);
+  assert.equal(f.record().fields.keyVersion.integerValue, "2");
+});
+
+test("an overlapping staged and direct grade cannot mask a missing grade on another attempt", async (t) => {
+  const f = await prepare(t);
+  await f.submit("b");
+  f.at("11:00");
+  f.testFields().gradeSet = { stringValue: "same" };
+  f.db.get("testKeys/" + f.id).fields.gradeSet = f.testFields().gradeSet;
+  f.fields("a").stagedGrade = {
+    mapValue: {
+      fields: {
+        gradeSet: { stringValue: "same" },
+        score: { integerValue: "1" },
+        keyVersion: { integerValue: "1" },
+      },
+    },
+  };
+  delete f.fields("b").score;
+  await f.hidden();
+  assert.equal(f.record(), undefined);
+});
+
+for (const failure of ["offline", "truncated", "noCount", "duplicate"]) {
+  test(
+    "a " +
+      failure +
+      " readiness response cannot publish, and recovery uses the original submission",
+    async (t) => {
+      const f = await prepare(t);
+      await f.submit("b");
+      f.at("11:00");
+      const original = f.activeId(f.id);
+      const send = globalThis.fetch;
+      const broken = t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (url.endsWith(":runAggregationQuery")) {
+          if (failure === "offline") return Response.json({}, { status: 503 });
+          if (failure === "truncated") return new Response("[");
+          if (failure === "noCount")
+            return Response.json([{ readTime: "2032-10-05T11:00:00Z" }]);
+          const rows = await (await send(url, init)).json();
+          return Response.json([...rows, ...rows]);
+        }
+        return send(url, init);
+      });
+      const pending = await f.view();
+      assert.equal(pending.score, null);
+      assert.equal(pending.waitingFor, "retry");
+      assert.equal((await f.history()).items[0].score, null);
+      assert.equal(f.testFields().resultsRound, undefined);
+      assert.equal(f.record(), undefined);
+      broken.mock.restore();
+      assert.equal((await f.view()).score, 1);
+      assert.equal(f.activeId(f.id), original);
+      assert.equal(f.record(2), undefined);
+    },
+  );
+}
+
+test("one thousand grades across the entire 0 to 100 range stay in Firestore, one damaged sheet blocks the round", async (t) => {
+  const f = await prepare(t);
+  const test = f.testFields();
+  test.questionIds.arrayValue.values = Array.from({ length: 100 }, () => ({
+    stringValue: crypto.randomUUID(),
+  }));
+  f.fields("a").total.integerValue = "100";
+  for (let i = 1; i < 1000; i++) {
+    const uid = "s" + i;
+    f.db.put(f.path(uid), {
+      ...f.fields("a"),
+      attemptId: { stringValue: crypto.randomUUID() },
+      studentId: { stringValue: uid },
+      score: { integerValue: String(i % 101) },
+    });
+  }
+  f.at("11:00");
+  const send = globalThis.fetch;
+  let counts = 0,
+    downloaded = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    const response = await send(url, init);
+    if (url.endsWith(":runAggregationQuery")) counts++;
+    if (body.structuredQuery?.from[0].collectionId === "attempts") {
+      const rows = await response.clone().json();
+      downloaded += rows.filter((r) => r.document).length;
+    }
+    return response;
+  });
+  delete f.fields("s999").score;
+  assert.equal((await f.view()).score, null);
+  assert.equal(f.record(), undefined);
+  f.fields("s999").score = { integerValue: "100" };
+  const before = counts;
+  assert.equal((await f.view()).score, 1);
+  assert.ok(counts > before && counts - before <= 9);
+  const saved = counts;
+  assert.equal((await f.view()).score, 1);
+  assert.equal((await f.history()).items[0].score, 1);
+  assert.equal(counts, saved);
+  assert.equal(downloaded, 0);
+});
+
+test("legacy version-one sheets use narrow pages, incomplete pages keep the round closed", async (t) => {
+  const f = await prepare(t);
+  delete f.fields("a").keyVersion;
+  for (let i = 1; i <= 205; i++) {
+    const uid = "old" + String(i).padStart(3, "0");
+    f.db.put(f.path(uid), {
+      ...f.fields("a"),
+      studentId: { stringValue: uid },
+      attemptId: { stringValue: crypto.randomUUID() },
+    });
+  }
+  f.at("11:00");
+  const send = globalThis.fetch;
+  let pages = 0;
+  let truncated = true;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body),
+      q = body.structuredQuery;
+    if (q?.from[0].collectionId === "attempts" && q.orderBy) {
+      pages++;
+      assert.ok(q.limit <= 100);
+      assert.ok(
+        q.select.fields.every(
+          (c) =>
+            !["answers", "order", "teacherId", "studentId"].includes(
+              c.fieldPath,
+            ),
+        ),
+      );
+      if (truncated && q.startAt) return Response.json([]);
+    }
+    return send(url, init);
+  });
+  assert.equal((await f.view()).score, null);
+  assert.equal(pages, 2);
+  truncated = false;
+  delete f.fields("old205").score;
+  assert.equal((await f.history()).items[0].score, null);
+  assert.equal((await f.view()).score, null);
+  f.fields("old205").score = { integerValue: "0" };
+  assert.equal((await f.view()).score, 1);
+  assert.equal(f.record().fields.resultsRound.integerValue, "1");
+});
+
+for (const [label, damage] of [
+  ["score missing", (d) => delete d.score],
+  ["negative score", (d) => (d.score.integerValue = "-1")],
+  ["score greater than total", (d) => (d.score.integerValue = "2")],
+  ["fractional score", (d) => (d.score.integerValue = "0.5")],
+  ["missing total", (d) => delete d.total],
+  ["unexpected question count", (d) => (d.total.integerValue = "2")],
+  ["invalid status", (d) => (d.status.stringValue = "unknown")],
+  ["different key version", (d) => (d.keyVersion.integerValue = "2")],
+]) {
+  test(
+    "afterAll blocks every new result for " + label + " and recovers on repair",
+    async (t) => {
+      const f = await prepare(t);
+      await f.submit("b");
+      const original = structuredClone(f.fields("b"));
+      damage(f.fields("b"));
+      f.at("11:00");
+      await f.hidden();
+      assert.equal(f.record(), undefined);
+      assert.equal(f.testFields().resultsRound, undefined);
+      f.db.put(f.path("b"), original);
+      assert.equal((await f.history()).items[0].score, 1);
+      assert.equal((await f.view()).score, 1);
+      assert.equal((await f.view("b")).score, 1);
+      assert.equal(f.testFields().resultsRound.integerValue, "1");
+    },
+  );
+}
+test("the requester cannot release its own invalid score", async (t) => {
+  const f = await prepare(t);
+  f.fields("a").score.integerValue = "3";
+  f.at("11:00");
+  assert.equal((await f.start(f.id, "a", "&result=1")).status, 503);
+  assert.equal(f.record(), undefined);
+});
+for (const action of ["reopen", "retake", "makeup"]) {
+  test(
+    "a damaged peer grade cannot release a group via " + action,
+    async (t) => {
+      const f = await prepare(t);
+      await f.submit("b");
+      delete f.fields("b").score;
+      f.at("11:01");
+      if (action === "reopen") await ok(await f.edit(f.id, "12:00"));
+      else {
+        const who = action === "retake" ? "a" : "c";
+        const old = f.activeId(f.id, who);
+        await ok(await f.retake(f.id, who));
+        const started = await ok(await f.start(f.id, who));
+        assert.equal(started.previousResult, undefined);
+        if (old)
+          assert.equal(
+            f.db.get("attemptHistory/" + old).fields.releasedAtArchive
+              .booleanValue,
+            false,
+          );
+      }
+      assert.equal(f.record(), undefined);
+      assert.equal(f.testFields().resultsRound, undefined);
+      assert.equal((await f.history()).finalResult, null);
+    },
+  );
+}
+test("release before a late start is permanent, a damaged later grade only blocks the next round", async (t) => {
+  const f = await prepare(t);
+  f.at("11:00");
+  await ok(await f.retake(f.id, "c"));
+  assert.equal((await f.view()).score, 1);
+  const before = structuredClone(f.record());
+  await ok(await f.start(f.id, "c"));
+  await ok(await f.edit(f.id, "12:00"));
+  await ok(await f.finish(f.id, "c"));
+  await f.submit("b");
+  delete f.fields("c").score;
+  f.at("12:00");
+  await f.hidden("b");
+  assert.equal((await f.history()).items[0].score, 1);
+  assert.equal((await f.view()).score, 1);
+  assert.deepEqual(f.record(), before);
+  assert.equal(f.record(2), undefined);
+});

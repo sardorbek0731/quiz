@@ -1,4 +1,5 @@
 import { effectiveTest, snapshotTime } from "./releaseRounds";
+import { groupKeyReady } from "./gradeReadiness";
 import { attemptIdOf } from "./attemptId";
 import {
   changePermission,
@@ -16,9 +17,8 @@ import { isReleased } from "./resultRelease";
 import { finalScores } from "./finalScore";
 import { analysisReview } from "./analysisRelease";
 import { analysisLocked, analysisModeOf } from "./analysisPolicy";
-import { currentGrade, scorePolicyOf, versionOf } from "./grades";
+import { currentGrade, scorePolicyOf, validGrade, versionOf } from "./grades";
 import {
-  hasGrade,
   manualReview,
   publishManualResults,
   testDocuments,
@@ -62,7 +62,13 @@ export async function handleResults(
       found?: Doc;
       readTime?: string;
     }[];
-    return row.found && { ...row.found, readAt: snapshotTime(row.readTime) };
+    return (
+      row.found && {
+        ...row.found,
+        readAt: snapshotTime(row.readTime),
+        readTime: row.readTime,
+      }
+    );
   }
 
   const testDoc = effectiveTest(await read(`tests/${testId}`));
@@ -106,7 +112,7 @@ export async function handleResults(
   const readFields = async (
     collection: "attemptHistory" | "permissionHistory" | "attemptFlags",
   ) => (await testDocuments(env, testId, collection)).map(fieldsOf);
-  const [loaded, history, slots, archivedPermissions, flags, job] =
+  const [loaded, history, slots, archivedPermissions, flags, job, keyReady] =
     await Promise.all([
       testDocuments(env, testId, "attempts"),
       readFields("attemptHistory"),
@@ -116,6 +122,7 @@ export async function handleResults(
       analysisModeOf(test) !== "closed" && !analysisLocked(test)
         ? read("regradeJobs/" + testId, ["status"])
         : undefined,
+      groupKeyReady(env, testId, test, { readTime: testDoc.readTime }),
     ]);
   const permissions = slots.map(fieldsOf);
 
@@ -135,6 +142,7 @@ export async function handleResults(
   }
   const current = attempts.map(fieldsOf);
   if (
+    test.results?.stringValue !== "afterAll" &&
     [...current, ...history].some(
       (a) => a.score && versionOf(a) !== versionOf(test),
     )
@@ -180,14 +188,15 @@ export async function handleResults(
   const permissionHistoryOf = byStudent(archivedPermissions);
   const flagsOf = byStudent(flags);
   const now = Date.now();
-  const allGraded = current.every(hasGrade);
+  const allGraded =
+    keyReady && current.every((grade) => validGrade(test, grade));
   for (const member of [...approved, ...removed]) {
     const attempt = attemptsOf(member.uid)[0];
     let state = "notStarted";
     let score: number | null = null;
     let total: number | null = null;
 
-    if (attempt && hasGrade(attempt)) {
+    if (attempt && validGrade(test, attempt)) {
       state = "submitted";
       score = Number(attempt.score.integerValue);
       total = Number(attempt.total.integerValue);
@@ -207,7 +216,7 @@ export async function handleResults(
             ),
           )
           .map((f) =>
-            hasGrade(f)
+            validGrade(test, f)
               ? `${f.score.integerValue}/${f.total.integerValue}`
               : "—",
           );
@@ -281,6 +290,7 @@ export async function handleResults(
       attempts,
       slots,
       job?.fields.status?.stringValue === "running",
+      keyReady,
     ),
     manual: review,
     students,

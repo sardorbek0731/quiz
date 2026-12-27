@@ -37,7 +37,52 @@ export type GradeDoc = {
 };
 export const list = (value?: GradeValue) => value?.arrayValue?.values ?? [];
 export const versionOf = (fields: GradeFields) =>
-  Number(fields.keyVersion?.integerValue ?? 1);
+  fields.keyVersion === undefined ? 1 : Number(fields.keyVersion.integerValue);
+
+// E’lon, tarix va o‘qituvchi ro‘yxati bir xil mezon bilan tekshiriladi.
+export function hasGrade(fields: GradeFields) {
+  const score = Number(fields.score?.integerValue);
+  const total = Number(fields.total?.integerValue);
+  return (
+    fields.status?.stringValue === "submitted" &&
+    !!fields.score?.integerValue &&
+    Number.isSafeInteger(score) &&
+    Number.isSafeInteger(total) &&
+    total > 0 &&
+    score >= 0 &&
+    score <= total
+  );
+}
+
+export function gradeRequirements(test: GradeFields) {
+  const total = test.questionIds ? list(test.questionIds).length : undefined;
+  return { version: versionOf(test), total };
+}
+
+// Avval currentGrade orqali faollashgan baho olinadi. Eski testlarda
+// savollar ro‘yxati yoki 1-versiya belgisi bo‘lmasligi mumkin.
+export function validGrade(test: GradeFields, grade: GradeFields) {
+  const { version, total } = gradeRequirements(test);
+  return (
+    hasGrade(grade) &&
+    Number.isSafeInteger(version) &&
+    version > 0 &&
+    versionOf(grade) === version &&
+    (total === undefined || Number(grade.total.integerValue) === total)
+  );
+}
+
+export function keyMatches(test: GradeFields, key: GradeFields) {
+  return (
+    versionOf(key) === versionOf(test) &&
+    key.gradeSet?.stringValue === test.gradeSet?.stringValue
+  );
+}
+
+export function gradingKeys(test: GradeFields, key?: GradeFields) {
+  if (!key || !keyMatches(test, key)) return;
+  return key.answers?.mapValue?.fields;
+}
 
 // Joriy va tarixdagi baholar faqat test bilan birga faollashgan to'plamdan olinadi.
 // Keyingi hisoblash boshlanganda amaldagi baho asosiy maydonlarga ko'chiriladi.

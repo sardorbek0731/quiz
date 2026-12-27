@@ -6,7 +6,7 @@ import { answersClosed } from "./timing";
 import {
   currentGrade,
   historyGradeFields,
-  versionOf,
+  validGrade,
   type GradeDoc,
   type GradeFields,
 } from "./grades";
@@ -82,19 +82,6 @@ export async function testDocuments(
   return rows.flatMap(({ document }) => (document ? [document] : []));
 }
 
-export function hasGrade(fields: ResultFields) {
-  const score = Number(fields.score?.integerValue);
-  const total = Number(fields.total?.integerValue);
-  return (
-    fields.status?.stringValue === "submitted" &&
-    Number.isInteger(score) &&
-    Number.isInteger(total) &&
-    total > 0 &&
-    score >= 0 &&
-    score <= total
-  );
-}
-
 // Bir xil sondagi urinishlar almashishi yoki ball o'zgarishi ham tasdiqni eskirtiradi.
 export async function reviewRevision(
   test: ResultDoc,
@@ -129,7 +116,7 @@ export async function manualReview(test: ResultDoc, attempts: ResultDoc[]) {
     pending = 0;
   for (const doc of attempts) {
     const attempt = currentGrade(fields, doc.fields);
-    if (hasGrade(attempt) && versionOf(attempt) === versionOf(fields)) {
+    if (validGrade(fields, attempt)) {
       graded++;
       if (!resultReleased(fields, attempt)) pending++;
     } else if (

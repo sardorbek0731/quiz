@@ -306,6 +306,30 @@ Masalan, kirish 11:00 da yopiladi. O‘qituvchi muddatni 12:00 gacha uzaytirdi. 
 - Davrni saqlash sababi qo‘lda tasdiqlash, `afterAll` bo‘yicha guruh natijasini ochish, yopilgandan keyin yangi urinish boshlanishi yoki jadvalni qayta ochish bo‘lishi mumkin. Jurnal davr chegarasini qayd etadi. O‘quvchi aynan qachon ballini ko‘rganini bildirmaydi. `afterClose` rejimida jadval saqlanguncha baho paydo bo‘lishi mumkinligi uchun faol urinish bo‘lsa ham davr ajratiladi.
 - Guruhdagi barcha urinishlar qayta yozilmaydi. Jadvalni uzaytirishda faol urinishni va zarur bo‘lsa shu davrdagi bahoni qidirish uchun har bir so‘rovda ko‘pi bilan bittadan hujjatning holati olinadi.
 
+### 1.5.5.7.2. Barcha boshlangan urinishlarning bahosini tekshirish
+
+**Kelishildi (C varianti).** `afterAll` rejimida yangi davrni ochish uchun kirish yopilgan va shu testdagi har bir joriy urinish amaldagi kalit bilan baholangan bo‘lishi kerak. A’zolikdan chiqarilgan o‘quvchining boshlangan urinishi ham hisobga olinadi. Testni boshlamaganlar, ishlatilmagan ruxsatlar va arxivdagi oldingi urinishlar yangi davrni kechiktirmaydi.
+
+**Baho qachon tayyor hisoblanadi?**
+
+- `submitted` holatidagi urinishning bali butun son bo‘lib, 0 dan savollar sonigacha bo‘lishi kerak. Maksimal ball musbat va testdagi savollar soniga teng bo‘lishi kerak. Eski testda ro‘yxat saqlanmagan bo‘lsa, urinishdagi musbat maksimal ball ishlatiladi.
+- Yangi baholashda server javoblar va kalitdan ballni hisoblaydi. E’lon paytida saqlangan bahoning chegaralari, savollar soni, kalit versiyasi va faol qayta hisoblash natijasi tekshiriladi. Har safar barcha javoblar qaytadan hisoblanmaydi.
+- Test va kalitning `keyVersion` va `gradeSet` qiymatlari mos bo‘lishi kerak. Eski hujjatdagi versiyasiz baho 1-versiyaga tegishli. `stagedGrade` faqat testda aynan shu baholar to‘plami faollashganda ishlatiladi. Bitta urinish ikki marta sanalmaydi.
+- O‘qituvchi ro‘yxati, o‘quvchi natijasi, tarix, yakuniy ball, qayta kirish va jadval o‘zgarishi shu mezonlarga tayanadi. O‘qituvchi o‘ziga ko‘rinadigan ball bilan o‘quvchiga e’lon qilingan holatni alohida ko‘radi.
+
+**Bir vaqtdagi amallar**
+
+1. Server har bir avtomatik baholash paketida test versiyasi, tanlangan urinish va `attemptChanges/{testId}` ni bitta tranzaksiyada o‘qiydi. Oxirgi paketda muvaffaqiyatli hisoblangan yangi baholar va e’lon birga saqlanadi.
+2. Tekshiruv bilan e’lon orasida o‘quvchi maxsus ruxsat bilan ish boshlasa, avvalgi qaror bekor qilinadi. E’lon oldin saqlangan bo‘lsa, avvalgi ball ochiq qoladi. Yangi urinish keyingi davrga tegishli.
+3. Boshqa so‘rov natijalarni e’lon qilgan bo‘lsa, server so‘ralgan urinish hamon joriyligini, baho va kalit mosligini yana tekshiradi. Yangi davr ochilishi arxivdagi yashirin natijani ochmaydi.
+4. Tekshiruv uzilsa, o‘quvchining saqlangan javoblari va oldin e’lon qilingan ballari saqlanadi. Jadvalni o‘zgartirish yoki yangi ruxsatni ishlatishda avvalgi davrni tekshirib bo‘lmasa, server 503 qaytaradi. Bunda jadval, arxiv va ruxsat o‘zgarmaydi.
+
+**Tekshiruv hajmi**
+
+- Tarixni o‘qish bazaga yozmaydi. Ochiq davr uchun takroriy hisoblash kerak emas. Davom etayotgan urinish aniqlansa, tarix sahifasi umumiy hisoblashni boshlamaydi.
+- [Firestore hisoblash so‘rovlari](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents/runAggregationQuery) bir xil tranzaksiya yoki tarixning `readTime` vaqti bilan ishlaydi. Server shu testdagi jami urinishlar sonini yaroqli baholar va oxirgi paketda tekshirilgan urinishlar yig‘indisi bilan solishtiradi. Ball qiymatlari [so‘rov cheklovlari](https://firebase.google.com/docs/firestore/query-data/queries#query_limitations) doirasida 15 tadan guruhlanadi.
+- Eski hujjatlarda maydonlar yetishmasa, qayta hisoblangan va asosiy baho bir vaqtda joriy ko‘rinsa yoki murakkab indeks talab qilinsa, server faqat baho uchun kerakli maydonlarni 100 tadan tekshiradi. To‘liq o‘qilmagan sahifa e’lon uchun asos bo‘la olmaydi.
+
 ## Mahalliy tekshiruv
 
 Node.js 24 bilan loyiha papkasida `npm test` buyrug‘ini ishga tushiring. Sinovlar server funksiyalarini chaqiradi va Firestore javoblarini xotirada taqlid qiladi. Haqiqiy bazaga ulanilmaydi. Lint va build uchun `npm run lint` hamda `npm run build` buyruqlari ishlatiladi.

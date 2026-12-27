@@ -4,8 +4,7 @@ import { isId } from "./draft";
 import { readAttemptId, staleAttempt } from "./attemptId";
 import { historyStore } from "./historyStore";
 import { availableAnalysis } from "./analysisPolicy";
-import { currentGrade, versionOf } from "./grades";
-import { hasGrade } from "./manualResults";
+import { currentGrade, versionOf, hasGrade } from "./grades";
 import { isReleased } from "./resultRelease";
 import { reviewAnswers } from "./studentAnswers";
 

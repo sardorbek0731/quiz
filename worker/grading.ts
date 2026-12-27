@@ -5,6 +5,7 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { gradeAttempt, type GradingDoc as Doc } from "./resultRelease";
 import { gradingTime } from "./timing";
+import { gradingKeys } from "./grades";
 
 type WorkerEnv = Env & ServiceEnv;
 type Candidate = Pick<Doc, "name" | "fields">;
@@ -122,8 +123,8 @@ async function gradeBatch(
           writes.push(reschedule(doc, when));
         continue;
       }
-      const keys = docs.get(`${base}/testKeys/${id}`)?.fields.answers?.mapValue
-        ?.fields;
+      const keys =
+        test && gradingKeys(test, docs.get(`${base}/testKeys/${id}`)?.fields);
       const grade =
         Number.isFinite(when) && test && keys
           ? gradeAttempt(doc, keys, test)

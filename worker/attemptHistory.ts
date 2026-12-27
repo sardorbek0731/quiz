@@ -8,12 +8,12 @@ import {
   historyPageOf,
   historyPageSize,
   scorePolicyOf,
-  versionOf,
+  validGrade,
+  hasGrade,
   type GradeDoc as Doc,
   type GradeFields as Fields,
 } from "./grades";
-import { hasGrade } from "./manualResults";
-import { isReleased, allAttemptsFinished } from "./resultRelease";
+import { isReleased, readyAt } from "./resultRelease";
 import { snapshotTime } from "./releaseRounds";
 import { answersClosed } from "./timing";
 import { historyStore, type HistoryStore } from "./historyStore";
@@ -56,7 +56,13 @@ async function visibleNow(
   if (!current || !hasGrade(currentGrade(test, current.fields))) return false;
   if (isReleased(test, current.fields, now, false)) return true;
   if (!isReleased(test, current.fields, now, true)) return false;
-  return allAttemptsFinished(env, store.testId, store.readTime);
+  if (!store.readTime) return false;
+  try {
+    return await readyAt(env, store.testId, test, store.readTime);
+  } catch {
+    // Yangi davrni tasdiqlab bo‘lmadi. Eski ochiq baholar saqlanadi.
+    return false;
+  }
 }
 
 // Eski testlarda raqam yo‘q. Avval saqlangan bog‘lanish, keyin vaqtga tayanamiz.
@@ -228,7 +234,7 @@ export async function attemptHistory(
     const f = currentGrade(test, doc.fields);
     const attemptId = archived ? historyAttemptId(doc) : readAttemptId(f)!;
     const visible = archived ? f.releasedAtArchive?.booleanValue : released;
-    const graded = hasGrade(f) && versionOf(f) === versionOf(test);
+    const graded = validGrade(test, f);
     let state;
     if (!archived && f.status?.stringValue === "active")
       state = answersClosed(test, f, now) ? "expired" : "active";

@@ -12,6 +12,7 @@ import {
 import {
   isReleased,
   preserveRound,
+  retryRelease,
   resultWait,
   saveGrade,
 } from "./resultRelease";
@@ -20,7 +21,7 @@ import {
   historyPageOf,
   currentGrade,
   scorePolicyOf,
-  versionOf,
+  validGrade,
   list,
   type GradeDoc as Doc,
   type GradeFields as Fields,
@@ -75,11 +76,14 @@ async function createAttempt(
   test: Doc,
   revision: string,
   fields: Fields,
+  byPermission: boolean,
 ) {
   const memberName = `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
   const permissionName = `${root}/permissions/${testId}_${uid}`;
   const name = `${root}/attempts/${testId}_${uid}`;
   const documents = [test.name, memberName, permissionName, name];
+  if (byPermission && test.fields.results?.stringValue === "afterAll")
+    documents.push(root + "/attemptChanges/" + testId);
   // Kirish yopilishidan avval boshlangan so‘rov boshqa testning tahlili
   // ochilganidan so‘ng yangi urinishni saqlab qolmasin.
   const teacher = test.fields.teacherId?.stringValue;
@@ -134,6 +138,7 @@ async function createAttempt(
         closed &&
         mode === "afterAll" &&
         (await preserveRound(env, testId, test.fields, transaction));
+      if (releaseGroup === "retry") return fail(retryRelease, 503);
       if (releaseGroup)
         writes.push(...testWrites(test, {}, { cause: "entry" }));
       if (previous) {
@@ -370,6 +375,7 @@ export async function startAttempt(
       testDoc,
       revision,
       attempt,
+      !!permission,
     );
     if (error) return error;
   }
@@ -631,13 +637,15 @@ export async function finishAttempt(
   }
 
   submitted = currentGrade(testDoc.fields, submitted);
-  if (
-    versionOf(submitted) !== versionOf(testDoc.fields) ||
-    submitted.status.stringValue !== "submitted" ||
-    !submitted.score?.integerValue
-  )
+  if (!validGrade(testDoc.fields, submitted))
     return fail("Natija tayyor emas", 503);
-  const waitingFor = await resultWait(env, testId, testDoc, submitted, readAt);
+  const waitingFor = await resultWait(
+    env,
+    testId,
+    testDoc,
+    { name: attempt.name, fields: submitted },
+    readAt,
+  );
   return Response.json({
     finished: true,
     testId,

@@ -2,6 +2,7 @@ import { readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import type { Env } from "./auth";
 import { firestore } from "./groups";
+import { allGradesReady } from "./gradeReadiness";
 import { answersClosed, attemptDeadline } from "./timing";
 import {
   round,
@@ -12,6 +13,9 @@ import {
 } from "./releaseRounds";
 import {
   calculateScore,
+  currentGrade,
+  gradingKeys,
+  validGrade,
   versionOf,
   type GradeDoc as Doc,
   type GradeFields as Fields,
@@ -77,29 +81,45 @@ async function hasAttempt(
   return rows.some((row) => row.document);
 }
 
-export async function allAttemptsFinished(
+// Faol urinish bor paytda tarix uchun barcha baholarni tekshirish shart emas.
+export async function readyAt(
   env: Env & ServiceEnv,
   testId: string,
-  readTime?: string,
+  test: Fields,
+  readTime: string,
 ) {
-  return !(await hasAttempt(env, testId, { readTime }));
+  const snapshot = { readTime };
+  if (await hasAttempt(env, testId, snapshot)) return false;
+  return allGradesReady(env, testId, test, snapshot);
 }
 
 // Faqat ko‘rilgan natijalarni emas, ochilish sharti bajarilgan butun davrni
 // saqlaymiz. Yangi urinish yoki baho bo‘lmasa, yana raqam bermaymiz.
+export const retryRelease =
+  "Natijalarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.";
 export async function preserveRound(
   env: Env & ServiceEnv,
   testId: string,
   test: Fields,
   transaction: string,
-) {
+): Promise<boolean | "retry"> {
   const mode = test.results?.stringValue ?? "afterClose";
   if (mode !== "afterClose" && mode !== "afterAll") return false;
-  // afterClose da faol urinishlardan biri jadval saqlanguncha baholanishi
-  // mumkin. Keyin baholanganlar yangi davr raqamini oladi.
-  if (await hasAttempt(env, testId, { transaction }))
-    return mode === "afterClose";
-  return hasAttempt(env, testId, { transaction }, round(test));
+  try {
+    // afterClose da faol urinishlardan biri jadval saqlanguncha baholanishi
+    // mumkin. Keyin baholanganlar yangi davr raqamini oladi.
+    if (await hasAttempt(env, testId, { transaction }))
+      return mode === "afterClose";
+    if (!(await hasAttempt(env, testId, { transaction }, round(test))))
+      return false;
+    return (
+      mode === "afterClose" ||
+      (await allGradesReady(env, testId, test, { transaction }))
+    );
+  } catch {
+    // Tekshiruv uzilganda oldingi davr yopiq deb taxmin qilmaymiz.
+    return "retry";
+  }
 }
 
 // Yakka va guruh bo'yicha baholashda bir xil javob kaliti va jadval tekshiriladi.
@@ -122,8 +142,10 @@ async function gradingData(
     transaction?: string;
   }[];
   const current = rows.find((row) => row.found?.name === test.name)?.found;
-  const keys = rows.find((row) => row.found?.name === keyName)?.found?.fields
-    .answers?.mapValue?.fields;
+  const keys = gradingKeys(
+    test.fields,
+    rows.find((row) => row.found?.name === keyName)?.found?.fields,
+  );
   return {
     transaction: transaction ?? rows[0]?.transaction,
     unchanged: current?.updateTime === test.updateTime,
@@ -170,6 +192,7 @@ export function gradeAttempt(
     },
     resultsRound: { integerValue: String(round(test)) },
   };
+  if (!validGrade(test, fields)) return;
   return {
     update: { name: attempt.name, fields },
     updateMask: { fieldPaths: [...Object.keys(fields), "nextGradeAt"] },
@@ -205,15 +228,26 @@ export async function saveGrade(
   }
 }
 
+type Selected = Pick<Doc, "name" | "fields">;
+function sameSubmission(selected: Selected, rows: { found?: Doc }[]) {
+  const sheet = rows.find((row) => row.found?.name === selected.name)?.found
+    ?.fields;
+  return sheet?.status?.stringValue === "submitted" &&
+    readAttemptId(sheet) === readAttemptId(selected.fields)
+    ? sheet
+    : undefined;
+}
+
 // Bir marta ochilgan natijalar keyingi kirish va qayta urinishlardan mustaqil.
 export async function resultWait(
   env: Env & ServiceEnv,
   testId: string,
   test: Doc,
-  attempt: Fields,
+  selected: Selected,
   now: number,
 ): Promise<Waiting> {
   const fields = test.fields;
+  const attempt = selected.fields;
   const mode = fields.results?.stringValue ?? "afterClose";
   if (isReleased(fields, attempt, now, false)) return;
   if (mode !== "afterClose" && mode !== "afterAll") return "manual";
@@ -221,20 +255,32 @@ export async function resultWait(
   // Server bir so'rovda ko'pi bilan 300 ta qolgan urinishni tekshiradi.
   try {
     for (let i = 0; i < 3; i++) {
-      const state = await releaseNextBatch(env, testId, test);
+      const state = await releaseNextBatch(env, testId, test, selected);
       if (state === "released") return;
       if (state === "waiting") return "attempts";
       if (state === "retry") return "retry";
       if (state === "conflict") {
         // Boshqa o'quvchi ham xuddi shu paytda natijasini so'ragan bo'lishi mumkin.
         const latest = await firestore(env, "batchGet", {
-          documents: [test.name],
+          documents: [test.name, selected.name],
         });
         if (!latest.ok) return "retry";
-        const [row] = (await latest.json()) as { found?: Doc }[];
-        const current = effectiveTest(row.found)?.fields;
-        return current?.status.stringValue === "published" &&
-          round(current) > round(attempt)
+        const rows = (await latest.json()) as { found?: Doc }[];
+        const current = effectiveTest(
+          rows.find((row) => row.found?.name === test.name)?.found,
+        )?.fields;
+        const sheet = sameSubmission(selected, rows);
+        if (
+          !sheet ||
+          current?.status.stringValue !== "published" ||
+          current.gradeSet?.stringValue !== fields.gradeSet?.stringValue ||
+          !validGrade(current, attempt) ||
+          !resultReleased(current, sheet)
+        )
+          return "retry";
+        const latestGrade = currentGrade(current, sheet);
+        return validGrade(current, latestGrade) &&
+          latestGrade.score.integerValue === attempt.score.integerValue
           ? undefined
           : "retry";
       }
@@ -246,28 +292,59 @@ export async function resultWait(
   }
 }
 
-// Faqat boshlangan, hali baholanmagan urinishlarni o'qiymiz.
-// Yopilgan oynadan qolgan urinishlar ham o'sha baholash qoidasidan o'tadi.
+// So‘rov natijasida hali yo‘q urinishni ham kuzatamiz. Yangi urinish
+// boshlanishi attemptChanges ni o‘zgartirib, eski e’lonni bekor qiladi.
 const batchSize = 100;
 async function releaseNextBatch(
   env: Env & ServiceEnv,
   testId: string,
   test: Doc,
+  selected: Selected,
 ) {
-  const response = await firestore(env, "runQuery", {
+  const gate = test.name.replace(
+    "/documents/tests/",
+    "/documents/attemptChanges/",
+  );
+  const response = await firestore(env, "batchGet", {
     newTransaction: { readWrite: {} },
-    structuredQuery: attemptsQuery(testId, batchSize + 1),
+    documents: [test.name, gate, selected.name],
+    mask: {
+      fieldPaths: [
+        "status",
+        "revision",
+        "attemptId",
+        "startedAt",
+        "testId",
+        "studentId",
+      ],
+    },
   });
   if (!response.ok) return "retry";
   const rows = (await response.json()) as {
-    document?: Doc;
+    found?: Doc;
+    missing?: string;
     transaction?: string;
   }[];
   const transaction = rows[0]?.transaction;
   if (!transaction) return "retry";
-  const pending = rows.flatMap((row) => (row.document ? [row.document] : []));
   let committed = false;
   try {
+    const current = rows.find((r) => r.found?.name === test.name)?.found;
+    if (
+      current?.updateTime !== test.updateTime ||
+      current.fields.status?.stringValue !== "published"
+    )
+      return "conflict";
+    if (!rows.some((r) => r.found?.name === gate || r.missing === gate))
+      return "retry";
+    if (!sameSubmission(selected, rows)) return "retry";
+    const active = await firestore(env, "runQuery", {
+      transaction,
+      structuredQuery: attemptsQuery(testId, batchSize + 1),
+    });
+    if (!active.ok) return "retry";
+    const attempts = (await active.json()) as { document?: Doc }[];
+    const pending = attempts.flatMap((r) => (r.document ? [r.document] : []));
     const now = Date.now();
     const expired = pending.filter((doc) =>
       answersClosed(test.fields, doc.fields, now),
@@ -286,14 +363,25 @@ async function releaseNextBatch(
       }
     }
     const complete = !waiting && pending.length <= batchSize;
-    if (complete) {
+    const ready =
+      complete &&
+      (await allGradesReady(
+        env,
+        testId,
+        test.fields,
+        { transaction },
+        new Set(expired.map((doc) => doc.name)),
+      ));
+    if (ready) {
       writes.push(...testWrites(test, {}, { cause: "afterAll" }));
     }
+    if (!writes.length) return "retry";
     const saved = await firestore(env, "commit", { transaction, writes });
     committed = saved.ok;
     if (!committed) return "conflict";
     if (waiting) return "waiting";
-    return complete ? "released" : "more";
+    if (!complete) return "more";
+    return ready ? "released" : "retry";
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });
   }

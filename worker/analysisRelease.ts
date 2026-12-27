@@ -1,10 +1,16 @@
 import { effectiveTest, testWrites } from "./releaseRounds";
+import { groupKeyReady } from "./gradeReadiness";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { isId } from "./draft";
-import { currentGrade, versionOf, type GradeDoc as Doc } from "./grades";
-import { hasGrade, reviewRevision, testDocuments } from "./manualResults";
+import {
+  currentGrade,
+  validGrade,
+  versionOf,
+  type GradeDoc as Doc,
+} from "./grades";
+import { reviewRevision, testDocuments } from "./manualResults";
 import { isReleased } from "./resultRelease";
 import { permissionState } from "./permissions";
 import { analysisLocked, analysisModeOf } from "./analysisPolicy";
@@ -23,6 +29,7 @@ export async function analysisReview(
   attempts: Doc[],
   slots: Doc[],
   running: boolean,
+  keyReady: boolean,
   transaction?: string,
 ) {
   const fields = test.fields;
@@ -37,10 +44,11 @@ export async function analysisReview(
     if (!(Date.parse(fields.closesAt?.timestampValue ?? "") <= now))
       return "Testga kirish yopilishini kuting.";
     if (running) return "Kalit bo‘yicha qayta baholash tugashini kuting.";
+    if (!keyReady) return "Baholar va javob kaliti versiyasi mos emas.";
     const grades = attempts.map((doc) => currentGrade(fields, doc.fields));
     if (grades.some((f) => f.status?.stringValue === "active"))
       return "Barcha urinishlar yakunlanishini kuting.";
-    if (grades.some((f) => !hasGrade(f) || versionOf(f) !== versionOf(fields)))
+    if (grades.some((f) => !validGrade(fields, f)))
       return "Baholanmagan urinishlar bor.";
     const byStudent = new Map(grades.map((f) => [f.studentId?.stringValue, f]));
     for (const { fields: slot } of slots) {
@@ -144,6 +152,7 @@ export async function openAnalysis(
       attempts,
       permissions,
       job?.fields.status?.stringValue === "running",
+      await groupKeyReady(env, testId, test.fields, { transaction }),
       transaction,
     );
     if (review.reason) return fail(review.reason);

@@ -2,12 +2,12 @@ import type { Env } from "./auth";
 import { attemptIdOf, historyAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
-import { hasGrade } from "./manualResults";
 import { effectiveTest, resultReleased, testWrites } from "./releaseRounds";
 import {
   attemptChange,
   calculateScore,
   currentGrade,
+  hasGrade,
   list,
   versionOf,
   type GradeDoc as Doc,

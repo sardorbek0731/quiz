@@ -6,11 +6,10 @@ import { validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import {
   currentGrade,
-  versionOf,
+  validGrade,
   type GradeDoc as Doc,
   type GradeFields as Fields,
 } from "./grades";
-import { hasGrade } from "./manualResults";
 import { usageGate, newlyExposed, exposureMessage } from "./questionUsage";
 
 const text = (stringValue: string) => ({ stringValue });
@@ -34,7 +33,7 @@ export function permissionType(
       ? "makeup"
       : undefined;
   const grade = currentGrade(test, attempt);
-  if (hasGrade(grade) && versionOf(grade) === versionOf(test)) return "retake";
+  if (validGrade(test, grade)) return "retake";
 }
 
 // Eski ruxsat boshlangandan keyin o‘chirilmagan. Uni ikkinchi marta ishlatmaymiz.

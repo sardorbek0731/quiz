@@ -2,9 +2,9 @@ import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { attemptIdOf } from "./attemptId";
-import { hasGrade } from "./manualResults";
 import {
   currentGrade,
+  validGrade,
   historyGradeFields,
   scorePolicyOf,
   versionOf,
@@ -30,7 +30,7 @@ export function gradeDetails(fields: Fields) {
 
 function publicGrade(test: Fields, sheet: Fields) {
   const grade = currentGrade(test, sheet);
-  if (!hasGrade(grade) || versionOf(grade) !== versionOf(test)) return;
+  if (!validGrade(test, grade)) return;
   return {
     attemptId: attemptIdOf(grade),
     total: Number(grade.total.integerValue),

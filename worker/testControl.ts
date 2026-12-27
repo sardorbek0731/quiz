@@ -11,7 +11,7 @@ import {
   exposureMessage,
 } from "./questionUsage";
 import type { GradeDoc } from "./grades";
-import { preserveRound } from "./resultRelease";
+import { preserveRound, retryRelease } from "./resultRelease";
 import {
   effectiveTest,
   testWrites,
@@ -103,6 +103,7 @@ export async function controlTest(
           test.fields,
           transaction!,
         );
+        if (eligible === "retry") return fail(retryRelease, 503);
         if (reopening) {
           fields.closedThrough = { timestampValue: previousClose };
           release = eligible;

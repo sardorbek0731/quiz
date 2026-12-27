@@ -105,7 +105,11 @@ test("list and detail each pin all subsequent database reads to the first server
     snapshot;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const body = JSON.parse(init.body);
-    assert.ok(url.endsWith(":batchGet") || url.endsWith(":runQuery"));
+    assert.ok(
+      url.endsWith(":batchGet") ||
+        url.endsWith(":runQuery") ||
+        url.endsWith(":runAggregationQuery"),
+    );
     const response = await send(url, init);
     if (body.documents?.[0].endsWith("/tests/" + id)) {
       assert.equal(body.readTime, undefined);
