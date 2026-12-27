@@ -24,6 +24,25 @@ const round = (fields: Fields) =>
   );
 export const resultReleased = (test: Fields, attempt: Fields) =>
   round(attempt) < round(test);
+
+// Joriy natija ochiqligini guruh ro‘yxati, arxiv va o‘quvchi uchun bir xil aniqlaymiz.
+export function isReleased(
+  test: Fields,
+  attempt: Fields,
+  now: number,
+  allGraded: boolean,
+) {
+  const mode = test.results?.stringValue ?? "afterClose";
+  if (mode === "instant") return true;
+  if (mode === "manual") return resultReleased(test, attempt);
+  if (mode !== "afterClose" && mode !== "afterAll") return false;
+  return (
+    resultReleased(test, attempt) ||
+    (now >= Date.parse(test.closesAt.timestampValue!) &&
+      (mode === "afterClose" || allGraded))
+  );
+}
+
 export const nextResultsRound = (fields: Fields) => ({
   integerValue: String(round(fields) + 1),
 });
@@ -171,13 +190,10 @@ export async function resultWait(
 ): Promise<Waiting> {
   const fields = test.fields;
   const mode = fields.results?.stringValue ?? "afterClose";
-  if (mode === "instant") return;
-  if (mode === "manual")
-    return resultReleased(fields, attempt) ? undefined : "manual";
+  const now = Date.now();
+  if (isReleased(fields, attempt, now, false)) return;
   if (mode !== "afterClose" && mode !== "afterAll") return "manual";
-  if (resultReleased(fields, attempt)) return;
-  if (Date.now() < Date.parse(fields.closesAt.timestampValue!)) return "close";
-  if (mode === "afterClose") return;
+  if (!(now >= Date.parse(fields.closesAt.timestampValue!))) return "close";
   // Server bir so'rovda ko'pi bilan 300 ta qolgan urinishni tekshiradi.
   try {
     for (let i = 0; i < 3; i++) {

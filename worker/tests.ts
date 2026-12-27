@@ -4,6 +4,7 @@ import type { Env } from "./auth";
 import { questionVersion } from "./questions";
 import { isId, parseDraft, publishError, type Draft } from "./draft";
 import { timingMode } from "./timing";
+import { scorePolicyOf } from "./grades";
 
 const rootOf = (env: Env) =>
   `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -53,6 +54,7 @@ function summary(f: Doc["fields"]) {
     closesAt: f.closesAt?.timestampValue ?? "",
     timingMode: timingMode(f),
     results: f.results?.stringValue ?? "afterClose",
+    scorePolicy: scorePolicyOf(f),
   };
 }
 
@@ -147,6 +149,11 @@ export async function createTest(
             ...(opensAt && { opensAt: { timestampValue: opensAt } }),
             ...(closesAt && { closesAt: { timestampValue: closesAt } }),
             timingMode: text(draft.timingMode),
+            scorePolicy: text(
+              body.scorePolicy === undefined && previous
+                ? previous.scorePolicy
+                : draft.scorePolicy,
+            ),
             shuffleQuestions: { booleanValue: draft.shuffleQuestions },
             shuffleOptions: { booleanValue: draft.shuffleOptions },
             results: text(
@@ -240,7 +247,10 @@ export async function handleTest(
 
   if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
 
-  const draft = parseDraft({ ...readDraft(test.fields) });
+  const draft = parseDraft({
+    ...readDraft(test.fields),
+    scorePolicy: test.fields.scorePolicy?.stringValue ?? "latest",
+  });
   if (typeof draft === "string") return fail(draft);
   const error = publishError(draft);
   if (error) return fail(error);
@@ -314,10 +324,11 @@ export async function handleTest(
           name: test.name,
           fields: {
             status: text("published"),
+            scorePolicy: text(draft.scorePolicy),
             keyVersion: { integerValue: "1" },
           },
         },
-        updateMask: { fieldPaths: ["status", "keyVersion"] },
+        updateMask: { fieldPaths: ["status", "scorePolicy", "keyVersion"] },
         currentDocument: unchanged,
       },
     ],

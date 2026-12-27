@@ -122,8 +122,8 @@ test("same-sized replacement after preview and a late retake after staging inval
   assert.deepEqual((await f.results(f.id))[0].previous, ["0/1", "0/1"]);
 });
 
-async function prepare(t, mode = "instant", submit = true) {
-  const f = await setup(t, mode);
+async function prepare(t, mode = "instant", submit = true, scorePolicy) {
+  const f = await setup(t, mode, scorePolicy);
   const id = await f.make("full");
   const get = (uid = "owner") => handleKey(req(id, undefined, "GET"), env, uid);
   const read = async () => ok(await get());
@@ -356,6 +356,7 @@ test("manual release never leaks hidden scores or a correction notice for unpubl
   await f.run(job);
   const hidden = await f.view("b");
   assert.equal(hidden.score, null);
+  assert.equal(hidden.finalResult, null);
   assert.equal(hidden.correction, undefined);
   assert.equal(hidden.keyVersion, undefined);
   assert.equal((await f.view()).correction.after, 0);
@@ -392,6 +393,7 @@ test("an unused grant keeps the reviewed grade valid, the released archive follo
   const result = await f.view();
   assert.equal(result.score, null);
   assert.equal(result.correction, undefined);
+  assert.deepEqual(result.finalResult, result.previousResult);
   assert.equal(result.previousResult.score, 1);
   assert.equal(result.previousResult.keyVersion, 3);
   assert.equal(result.previousResult.correction.before, 0);
@@ -399,7 +401,51 @@ test("an unused grant keeps the reviewed grade valid, the released archive follo
   await ok(await f.release(f.id));
   assert.equal((await f.view()).score, 0);
   assert.equal((await f.view()).previousResult, undefined);
+  assert.deepEqual((await f.view()).finalResult, result.finalResult);
 });
+
+for (const policy of ["best", "latest"]) {
+  test(
+    policy +
+      " switches final grades only when regrading activates, including a new winner from history",
+    async (t) => {
+      const f = await prepare(t, "instant", true, policy);
+      const first = f.activeId(f.id);
+      await ok(await f.retake(f.id, "a"));
+      const second = await f.answer("a", "a");
+      const check = async (keyVersion, attemptId, score) => {
+        const current = await f.view();
+        const row = (await f.results(f.id))[0];
+        assert.equal(current.finalResult.keyVersion, keyVersion);
+        assert.equal(current.finalResult.score, score);
+        assert.equal(current.finalResult.attemptId, attemptId);
+        assert.equal(current.attemptId, second.attemptId);
+        assert.deepEqual(row.finalResult, current.finalResult);
+        assert.equal(row.score, current.score);
+      };
+      const expected = policy === "best" ? first : second.attemptId;
+      const job = await f.preview();
+      await ok(await f.confirm(job));
+      await ok(await f.advance(job));
+      await check(1, expected, policy === "best" ? 1 : 0);
+      await ok(await f.advance(job));
+      await check(2, second.attemptId, 1);
+      const restore = await f.preview({
+        revision: (await f.read()).revision,
+        correct: ["b"],
+      });
+      await f.run(restore);
+      await check(3, expected, policy === "best" ? 1 : 0);
+      const updated = await f.view();
+      assert.equal(
+        updated.finalResult.correction.after,
+        updated.finalResult.score,
+      );
+      assert.equal(updated.correction.after, 0);
+      assert.equal(updated.finalResult.correction.version, 3);
+    },
+  );
+}
 
 test("retakes, archived grades, future grading and multiple successive versions stay consistent", async (t) => {
   const f = await prepare(t);

@@ -1,4 +1,5 @@
 import type { TimingMode } from "./timing";
+import type { ScorePolicy } from "./grades";
 
 export const isId = (id: string) => /^[0-9a-f-]{36}$/.test(id);
 
@@ -23,6 +24,7 @@ export interface Draft {
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   results: string;
+  scorePolicy: ScorePolicy;
   questionIds: string[];
   questionVersions: Record<string, string>;
 }
@@ -35,6 +37,8 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   const closesAt = body.closesAt ?? "";
   const timingMode = body.timingMode ?? "fixed";
   const results = body.results ?? "afterAll";
+  const scorePolicy =
+    body.scorePolicy === undefined ? "best" : body.scorePolicy;
   const questionIds = body.questionIds ?? [];
 
   if (!title || title.length > 100)
@@ -62,6 +66,9 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   }
   if (timingMode !== "fixed" && timingMode !== "full") {
     return "Vaqt rejimini tekshiring";
+  }
+  if (scorePolicy !== "best" && scorePolicy !== "latest") {
+    return "Yakuniy ballni hisoblash tartibini tanlang.";
   }
   if (
     typeof results !== "string" ||
@@ -107,6 +114,7 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
     shuffleQuestions,
     shuffleOptions,
     results,
+    scorePolicy,
     questionIds: [...new Set(questionIds)],
     questionVersions,
   };

@@ -4,7 +4,7 @@ import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
 import { StudentTests } from "./StudentTests";
-import { PreviousScore, TakeTest, type Attempt, type Result } from "./TakeTest";
+import { FinalScore, TakeTest, type Attempt, type Result } from "./TakeTest";
 import { ChangePassword } from "../auth/ChangePassword";
 
 const waitingMessages = {
@@ -102,20 +102,18 @@ export function StudentPage() {
     return (
       <div>
         <h2>{result.title}</h2>
+        <FinalScore data={result} />
         <p>
           {result.score === null
             ? "Test yakunlandi. " +
               (result.waitingFor
                 ? waitingMessages[result.waitingFor]
                 : "Natija hali e'lon qilinmagan.")
-            : `Natija: ${result.score} / ${result.total}`}
+            : `Oxirgi urinishingiz — ${result.score} / ${result.total}`}
         </p>
-        {result.score === null && (
-          <PreviousScore result={result.previousResult} />
-        )}
         {result.score !== null && result.correction && (
           <section aria-label="Natijadagi o‘zgarish">
-            <h3>Natijangiz qayta hisoblandi</h3>
+            <h3>Oxirgi urinishingiz qayta hisoblandi</h3>
             <p>
               Avvalgi ball — {result.correction.before}/{result.total}. Yangi
               ball — {result.correction.after}/{result.total} (

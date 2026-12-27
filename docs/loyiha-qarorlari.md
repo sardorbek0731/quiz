@@ -179,12 +179,28 @@ Joriy urinish `attempts/{testId}_{studentId}` manzilida saqlanadi. Ruxsat bilan 
 1. Ruxsat berish, boshlash oynasini ko‘rish, bekor qilish yoki muddat tugashi joriy urinishni o‘zgartirmaydi. Avvalgi natijani ko‘rish uchun alohida tugma bor. O‘qituvchi avvalgi bahoni hali ham e’lon qila oladi.
 2. Boshlash tranzaksiyasi test, a’zolik, urinish, ruxsat va muddatni qayta tekshiradi. Avvalgi urinish bo‘lsa, u `attemptHistory/{attemptId}` ga ko‘chadi. Yangi urinish va ruxsatdagi `usedAt`, `attemptId` birga yoziladi. Ikki qurilma ustma-ust boshlaganda ham bitta urinish yaratiladi.
 3. Avvalgi natija o‘sha paytda ochiq bo‘lganligi `releasedAtArchive` da saqlanadi. `afterAll` rejimida kirish yopilib, barcha urinishlar baholangan bo‘lsa, yangi urinish boshlanishida butun guruhning e’lon bosqichi saqlanadi. Natijani oldindan ochib ko‘rish shart emas.
-4. Yangi urinish paytida va uning bali e’lon qilinmaguncha o‘quvchi `previousReleasedId` orqali oxirgi ochiq natijani ko‘radi. Bir necha yashirin urinish avvalgi ochiq natijani almashtirmaydi. Server arxivdagi test, o‘quvchi, urinish, e’lon holati va amaldagi kalit versiyasini tekshiradi. Qayta hisoblangan ball va tegishli izoh ko‘rinadi. Yangi natija e’lon qilinishi bilan oxirgi e’lon qilingan ball ko‘rsatiladi.
+4. Yangi urinish paytida va uning bali e’lon qilinmaguncha o‘quvchi `previousReleasedId` orqali oxirgi ochiq natijani ko‘radi. Bir necha yashirin urinish avvalgi ochiq natijani almashtirmaydi. Server arxivdagi test, o‘quvchi, urinish, e’lon holati va amaldagi kalit versiyasini tekshiradi. Qayta hisoblangan ball va tegishli izoh ko‘rinadi. Yangi natija e’lon qilingach, oxirgi urinish bali va 1.5.5.3 bo‘yicha yakuniy ball alohida ko‘rsatiladi.
 
 **Saqlash va eski ma’lumotlar**
 
 - `permissions/{testId}_{studentId}` oxirgi ruxsatni saqlaydi. Ruxsat holati `available`, `used`, `expired` yoki `revoked` bo‘ladi. Server har safar o‘qiganda `expiresAt` bo‘yicha muddatni tekshiradi. Fon vazifasini kutish shart emas. Keyingi ruxsat berilganda avvalgisi yakuniy holati, sabablari, vaqtlar va mualliflar bilan `permissionHistory/{permissionId}` ga ko‘chadi.
 - Eski tur va holat belgisisiz ruxsat yonida joriy urinish bo‘lsa, ruxsat ishlatilgan deb olinadi. Joriy urinishsiz eski ruxsat dastlabki ochilishdan keyin o‘z muddatigacha bir marta amal qiladi. Eski arxivlarda o‘sha paytdagi e’lon holati qayd etilmagan. Ularning ballari avtomatik ravishda ochilmaydi.
+
+### 1.5.5.3. Yakuniy ballni hisoblash tartibi
+
+**Kelishildi (C varianti).** O‘qituvchi test qoralamasida yakuniy ballni hisoblash tartibini tanlaydi. Test e’lon qilinganda tanlov saqlanadi va keyin o‘zgarmaydi. Testni qayta ochish, muddatni uzaytirish, ruxsat berish yoki kalitni tuzatish bu qoidani almashtirmaydi. O‘quvchi qoidani testlar ro‘yxatida, boshlashni tasdiqlashda va natija oynasida ko‘radi.
+
+| `scorePolicy` | Hisoblash qoidasi | Ketma-ket 25, 28, 19 ball e’lon qilinsa |
+|---|---|---|
+| `best` | E’lon qilingan urinishlar orasidagi eng yuqori ball. Tenglikda shu ballni birinchi olgan urinish tanlanadi. | Yakuniy 28/30, oxirgi 19/30 |
+| `latest` | Eng so‘nggi e’lon qilingan urinish bali | Yakuniy 19/30, oxirgi 19/30 |
+
+- Yangi qoralamalarda standart qiymat `best`. Sozlamasi yo‘q eski test va qoralamalarda `latest` saqlanadi. Tahrirlash so‘rovida maydon tushirib qoldirilsa, mavjud tanlov saqlanadi.
+- Test natijasini qachon e’lon qilish qoidasi alohida ishlaydi. Yakuniy ballga faqat e’lon qilingan urinishlar kiradi. E’lon qilingan 0 ball ham hisoblanadi. Hali ochiq baho bo‘lmasa, yakuniy ball yo‘q.
+- O‘qituvchi joriy urinish bali, e’lon holati va yakuniy ballni alohida ko‘radi. O‘quvchining yangi bali yashirin bo‘lsa, server uning balini, kalit versiyasini va izohini uzatmaydi. Avvalgi ochiq natijalar o‘z kuchida qoladi. E’lon qilinmay tarixga o‘tgan urinish keyingi tasdiq bilan ochilmaydi.
+- Har bir urinishning `previousReleasedId` maydoni avvalgi e’lon qilingan urinishga olib boradi. Server shu tartibda hisoblaydi. Bir millisekundda topshirilgan urinishlar ham adashmaydi. `latest` uchun birinchi ochiq baho yetarli. `best` uchun kerakli arxiv baholari shu o‘quvchi va test bo‘yicha guruhlab o‘qiladi.
+- `score` joriy urinishga tegishli. `finalResult` yakuniy ball, jami, tanlangan urinish ID si, kalit versiyasi va tegishli tuzatish izohini qaytaradi. Baholar faqat faol kalit versiyasidan olinadi. Kalit tuzatilganda eng yuqori ball boshqa urinishga o‘tishi mumkin. Alohida eskirib qoladigan yakuniy ball nusxasi saqlanmaydi.
+- Arxiv o‘qilmasa, bog‘lanish uzilsa yoki versiyalar mos kelmasa, taxminiy yakuniy ball ko‘rsatilmaydi. `finalUnavailable` orqali natijani yangilash tavsiya qilinadi. Urinish va uning javoblari saqlanadi.
 
 ## Mahalliy tekshiruv
 

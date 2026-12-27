@@ -2,10 +2,10 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { usablePermission } from "./permissions";
-import { hasGrade } from "./manualResults";
+import { gradeDetails, studentScores } from "./finalScore";
 import {
   nextResultsRound,
-  resultReleased,
+  isReleased,
   releasedBeforeReopening,
   resultWait,
   saveGrade,
@@ -13,6 +13,7 @@ import {
 import {
   attemptChange,
   currentGrade,
+  scorePolicyOf,
   versionOf,
   list,
   type GradeDoc as Doc,
@@ -123,11 +124,7 @@ async function createAttempt(
       if (previous) {
         const old = previous.fields;
         const id = attemptIdOf(old);
-        const released =
-          mode === "instant" ||
-          resultReleased(test.fields, old) ||
-          (closed && mode === "afterClose") ||
-          releaseGroup;
+        const released = isReleased(test.fields, old, now, releaseGroup);
         writes.push({
           update: {
             name: root + "/attemptHistory/" + id,
@@ -196,82 +193,6 @@ async function createAttempt(
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });
   }
-}
-
-function gradeDetails(fields: Fields) {
-  const correction = fields.correction?.mapValue?.fields;
-  return {
-    score: Number(fields.score.integerValue),
-    keyVersion: versionOf(fields),
-    ...(correction && {
-      correction: {
-        before: Number(correction.before.integerValue),
-        after: Number(correction.after.integerValue),
-        reason: correction.reason.stringValue,
-        version: versionOf(correction),
-      },
-    }),
-  };
-}
-
-async function previousResult(
-  env: Env & ServiceEnv,
-  root: string,
-  test: Fields,
-  attempt: Fields,
-  justArchived?: Fields,
-) {
-  const id = attempt.previousReleasedId?.stringValue;
-  if (!id) return;
-  // Yangi urinish uchun havolani hozirgina tranzaksiyada o‘zimiz yozdik.
-  // Boshqa holatlarda arxivdagi e’lon belgisini ham tekshiramiz.
-  let old: Fields | undefined;
-  if (justArchived && attemptIdOf(justArchived) === id) {
-    old = justArchived;
-  } else {
-    try {
-      const response = await firestore(env, "batchGet", {
-        documents: [root + "/attemptHistory/" + id],
-        mask: {
-          fieldPaths: [
-            "releasedAtArchive",
-            "attemptId",
-            "testId",
-            "studentId",
-            "status",
-            "score",
-            "total",
-            "stagedGrade",
-            "keyVersion",
-            "correction",
-          ],
-        },
-      });
-      if (!response.ok) return;
-      const [row] = (await response.json()) as { found?: Doc }[];
-      old = row.found?.fields;
-    } catch {
-      // Arxivni o‘qishdagi uzilish boshlangan test yoki saqlangan javobni to‘smasin.
-      return;
-    }
-    if (
-      !old?.releasedAtArchive?.booleanValue ||
-      old.attemptId?.stringValue !== id
-    )
-      return;
-  }
-  if (
-    old.testId?.stringValue !== attempt.testId.stringValue ||
-    old.studentId?.stringValue !== attempt.studentId.stringValue
-  )
-    return;
-  const grade = currentGrade(test, old);
-  if (!hasGrade(grade) || versionOf(grade) !== versionOf(test)) return;
-  return {
-    attemptId: id,
-    total: Number(grade.total.integerValue),
-    ...gradeDetails(grade),
-  };
 }
 
 function shuffled<T>(items: T[]) {
@@ -364,6 +285,7 @@ export async function startAttempt(
     if (preview) {
       return Response.json({
         startRevision: revision,
+        scorePolicy: scorePolicyOf(test),
         availableMs: deadline - now,
         timingMode: mode,
         closesAt: test.closesAt.timestampValue,
@@ -460,15 +382,16 @@ export async function startAttempt(
   return Response.json({
     testId,
     attemptId,
-    previousResult: params.has("sync")
-      ? undefined
-      : await previousResult(
-          env,
-          root,
-          test,
-          attempt,
-          creating ? existing?.fields : undefined,
-        ),
+    scorePolicy: scorePolicyOf(test),
+    ...(!params.has("sync") &&
+      (await studentScores(
+        env,
+        root,
+        test,
+        attempt,
+        false,
+        creating ? existing?.fields : undefined,
+      ))),
     answers: Object.fromEntries(
       Object.entries(attempt.answers?.mapValue?.fields ?? {}).map(
         ([id, value]) => [id, list(value).map((v) => v.stringValue)],
@@ -651,7 +574,7 @@ export async function finishAttempt(
       attempt,
       expired ? undefined : now,
     );
-    if (saved) submitted = saved;
+    if (saved) submitted = { ...attempt.fields, ...saved };
     else {
       // Boshqa so'rov aynan shu urinishni baholab ulgurgan bo'lishi mumkin.
       const latest = await readResult();
@@ -683,17 +606,9 @@ export async function finishAttempt(
     total: Number(
       submitted.total?.integerValue ?? list(attempt.fields.order).length,
     ),
-    ...(waitingFor
-      ? {
-          score: null,
-          previousResult: await previousResult(
-            env,
-            root,
-            testDoc.fields,
-            attempt.fields,
-          ),
-        }
-      : gradeDetails(submitted)),
+    scorePolicy: scorePolicyOf(testDoc.fields),
+    ...(waitingFor ? { score: null } : gradeDetails(submitted)),
+    ...(await studentScores(env, root, testDoc.fields, submitted, !waitingFor)),
     waitingFor,
   });
 }

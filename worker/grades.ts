@@ -7,6 +7,26 @@ export type GradeValue = {
   mapValue?: { fields?: GradeFields };
 };
 export type GradeFields = Record<string, GradeValue>;
+export type ScorePolicy = "best" | "latest";
+
+// Sozlamasiz eski testlarda avvalgi tartib saqlanadi.
+export const scorePolicyOf = (test: GradeFields): ScorePolicy =>
+  test.scorePolicy?.stringValue === "best" ? "best" : "latest";
+
+export const historyGradeFields = [
+  "testId",
+  "studentId",
+  "attemptId",
+  "startedAt",
+  "status",
+  "releasedAtArchive",
+  "previousReleasedId",
+  "score",
+  "total",
+  "keyVersion",
+  "stagedGrade",
+  "correction",
+];
 export type GradeDoc = {
   name: string;
   updateTime: string;

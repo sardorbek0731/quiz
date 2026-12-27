@@ -11,8 +11,9 @@ import { handleMembers } from "./members";
 import { gradeExpired } from "./grading";
 import type { Env } from "./auth";
 import { answersClosed } from "./timing";
-import { resultReleased } from "./resultRelease";
-import { currentGrade, versionOf } from "./grades";
+import { isReleased } from "./resultRelease";
+import { finalScores } from "./finalScore";
+import { currentGrade, scorePolicyOf, versionOf } from "./grades";
 import {
   hasGrade,
   manualReview,
@@ -172,6 +173,7 @@ export async function handleResults(
   const permissionHistoryOf = byStudent(archivedPermissions);
   const flagsOf = byStudent(flags);
   const now = Date.now();
+  const allGraded = current.every(hasGrade);
   for (const member of [...approved, ...removed]) {
     const attempt = attemptsOf(member.uid)[0];
     let state = "notStarted";
@@ -188,7 +190,8 @@ export async function handleResults(
       state = "ungraded";
     }
 
-    const previous = historyOf(member.uid)
+    const archived = historyOf(member.uid);
+    const previous = archived
       .sort((a, b) =>
         a.startedAt.timestampValue!.localeCompare(b.startedAt.timestampValue!),
       )
@@ -214,6 +217,13 @@ export async function handleResults(
     );
     const leaves = Number(flag?.leaves.integerValue ?? 0);
 
+    const released =
+      state === "submitted"
+        ? isReleased(test, attempt, now, allGraded)
+        : undefined;
+    const scores = attempt
+      ? finalScores(test, attempt, released === true, archived)
+      : undefined;
     students.push({
       uid: member.uid,
       attemptId,
@@ -221,10 +231,9 @@ export async function handleResults(
       state,
       score,
       total,
-      released:
-        manual && state === "submitted"
-          ? resultReleased(test, attempt)
-          : undefined,
+      released,
+      finalResult: scores?.finalResult ?? null,
+      finalUnavailable: scores?.finalUnavailable,
       previous,
       permission,
       permissionHistory,
@@ -249,6 +258,7 @@ export async function handleResults(
   return Response.json({
     cancelled: test.status.stringValue === "cancelled",
     canPublish: Boolean(review?.revision),
+    scorePolicy: scorePolicyOf(test),
     manual: review,
     students,
   });

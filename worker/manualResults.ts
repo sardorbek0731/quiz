@@ -5,6 +5,7 @@ import { nextResultsRound, resultReleased } from "./resultRelease";
 import { answersClosed } from "./timing";
 import {
   currentGrade,
+  historyGradeFields,
   versionOf,
   type GradeDoc,
   type GradeFields,
@@ -45,16 +46,10 @@ const resultFields = {
     "keyVersion",
     "total",
     "resultsRound",
+    "previousReleasedId",
+    "correction",
   ],
-  attemptHistory: [
-    "attemptId",
-    "studentId",
-    "startedAt",
-    "score",
-    "total",
-    "keyVersion",
-    "stagedGrade",
-  ],
+  attemptHistory: historyGradeFields,
   permissions: permissionFields,
   permissionHistory: permissionFields,
   attemptFlags: ["studentId", "startedAt", "attemptId", "leaves"],

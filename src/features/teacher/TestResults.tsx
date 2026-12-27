@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { api } from "../../shared/api";
 import { PermissionControls, type Permission } from "./PermissionControls";
+import {
+  scoreLabels,
+  type ScorePolicy,
+  type PublishedGrade,
+} from "../../shared/scorePolicy";
 import { AnswerKey } from "./AnswerKey";
 import { StudentAnswers } from "./StudentAnswers";
 
@@ -17,6 +22,7 @@ interface ManualReview {
 }
 
 interface Results {
+  scorePolicy: ScorePolicy;
   canPublish: boolean;
   cancelled: boolean;
   manual?: ManualReview;
@@ -29,6 +35,8 @@ interface Results {
     score: number | null;
     total: number | null;
     previous: string[];
+    finalResult: PublishedGrade | null;
+    finalUnavailable?: boolean;
     permission?: Permission;
     permissionHistory: Permission[];
     canGrant?: Permission["type"];
@@ -181,6 +189,12 @@ export function TestResults({
       <button disabled={busy} onClick={reload}>
         Yangilash
       </button>
+      {data && (
+        <p>
+          Yakuniy ball — {scoreLabels[data.scorePolicy]}. Faqat e’lon qilingan
+          urinishlar hisobga olinadi.
+        </p>
+      )}
       {data?.manual && (
         <ManualRelease
           title={title}
@@ -199,12 +213,29 @@ export function TestResults({
             {s.name}
             {s.removed && " (guruhdan chiqarilgan)"}:{" "}
             {s.state === "submitted"
-              ? `${s.score} / ${s.total}`
+              ? `Oxirgi urinish — ${s.score} / ${s.total}`
               : labels[s.state]}
             {s.released !== undefined &&
               (s.released ? " (e’lon qilingan)" : " (e’lon qilinmagan)")}
             {s.previous.length > 0 && ` (oldingi: ${s.previous.join(", ")})`}
             {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
+            {s.finalUnavailable ? (
+              <div role="status">
+                Yakuniy ballni tekshirib bo‘lmadi. Natijalarni yangilang.
+              </div>
+            ) : s.finalResult ? (
+              <div>
+                <strong>
+                  Yakuniy ball — {s.finalResult.score} / {s.finalResult.total}
+                </strong>
+                {s.finalResult.attemptId !== s.attemptId &&
+                  " (avvalgi urinish)"}
+              </div>
+            ) : (
+              s.state === "submitted" && (
+                <div>Yakuniy ball hali e’lon qilinmagan.</div>
+              )
+            )}
             <PermissionControls
               permission={s.permission}
               history={s.permissionHistory}

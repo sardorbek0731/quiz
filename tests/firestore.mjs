@@ -102,6 +102,8 @@ export function mockFirestore(t) {
             Date.parse(filter.value.timestampValue)
           );
         assert.equal(filter.op, "EQUAL");
+        if ("booleanValue" in filter.value)
+          return value?.booleanValue === filter.value.booleanValue;
         return value?.stringValue === filter.value.stringValue;
       };
       for (const [path, document] of docs) {

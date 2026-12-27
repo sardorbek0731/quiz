@@ -5,6 +5,7 @@ import {
   type BankQuestion,
   type Selection,
 } from "./DraftQuestions";
+import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { TestControls } from "./TestControls";
 import { TestResults } from "./TestResults";
 
@@ -20,6 +21,7 @@ interface Test {
   closesAt: string;
   timingMode: "fixed" | "full";
   results: string;
+  scorePolicy: ScorePolicy;
   status: string;
   revision: string;
 }
@@ -34,6 +36,7 @@ interface Draft {
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   results: string;
+  scorePolicy: ScorePolicy;
   questionIds: string[];
   questionVersions: Record<string, string>;
 }
@@ -84,7 +87,9 @@ export function TestManager() {
   async function act(test: Test, method: "POST" | "DELETE") {
     if (
       !confirm(
-        method === "POST" ? "Test e'lon qilinsinmi?" : "Test o'chirilsinmi?",
+        method === "POST"
+          ? `Test e’lon qilinsinmi?\nYakuniy baholash tartibi — ${scoreLabels[test.scorePolicy]}. E’lon qilingach, bu tartibni o‘zgartirib bo‘lmaydi.`
+          : "Test o'chirilsinmi?",
       )
     )
       return;
@@ -143,6 +148,9 @@ export function TestManager() {
               : ", qat'iy yakunlash"}{" "}
             ({statusLabels[test.status]}){" "}
             <div>Natija ko‘rinishi — {resultLabels[test.results]}</div>
+            <div>
+              Yakuniy baholash tartibi — {scoreLabels[test.scorePolicy]}
+            </div>
             {test.status === "draft" ? (
               <>
                 <button
@@ -272,6 +280,7 @@ function TestForm({
             shuffleQuestions: form.has("shuffleQuestions"),
             shuffleOptions: form.has("shuffleOptions"),
             results: form.get("results"),
+            scorePolicy: form.get("scorePolicy"),
             questionIds: selected.map((q) => q.id),
             questionVersions: Object.fromEntries(
               selected.map((q) => [q.id, q.version]),
@@ -402,6 +411,32 @@ function TestForm({
             ))}
           </select>
         </label>
+
+        <fieldset>
+          <legend>Yakuniy ballni hisoblash tartibi</legend>
+          <label>
+            <input
+              type="radio"
+              name="scorePolicy"
+              value="best"
+              defaultChecked={!draft || draft.scorePolicy === "best"}
+            />{" "}
+            {scoreLabels.best}. E’lon qilingan eng yuqori ball olinadi.
+            Tenglikda birinchi olingan ball hisoblanadi.
+          </label>
+          <br />
+          <label>
+            <input
+              type="radio"
+              name="scorePolicy"
+              value="latest"
+              defaultChecked={draft?.scorePolicy === "latest"}
+            />{" "}
+            {scoreLabels.latest}. Har bir yangi e’lon qilingan ball oldingisini
+            almashtiradi.
+          </label>
+          <p>Test e’lon qilingach, bu tartibni o‘zgartirib bo‘lmaydi.</p>
+        </fieldset>
 
         <DraftQuestions
           questions={questions}

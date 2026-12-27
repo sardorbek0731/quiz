@@ -402,10 +402,13 @@ test("a broken archive lookup never stops the current attempt or reveals another
   let failures = 0;
   const offline = t.mock.method(globalThis, "fetch", async (url, init) => {
     if (
-      url.endsWith(":batchGet") &&
-      JSON.parse(init.body).documents.some((path) =>
-        path.includes("/attemptHistory/"),
-      )
+      (url.endsWith(":batchGet") &&
+        JSON.parse(init.body).documents.some((path) =>
+          path.includes("/attemptHistory/"),
+        )) ||
+      (url.endsWith(":runQuery") &&
+        JSON.parse(init.body).structuredQuery.from[0].collectionId ===
+          "attemptHistory")
     ) {
       failures++;
       throw new Error("offline");

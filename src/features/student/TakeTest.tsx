@@ -1,33 +1,63 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
+import {
+  scoreLabels,
+  type ScorePolicy,
+  type PublishedGrade,
+} from "../../shared/scorePolicy";
 
-interface PreviousResult {
-  attemptId: string;
-  score: number;
-  total: number;
-  correction?: Result["correction"];
+interface Scores {
+  scorePolicy: ScorePolicy;
+  finalResult: PublishedGrade | null;
+  finalUnavailable?: boolean;
+  previousResult?: PublishedGrade;
 }
 
-export function PreviousScore({ result }: { result?: PreviousResult }) {
-  if (!result) return null;
+export function FinalScore({ data }: { data: Scores & { attemptId: string } }) {
+  const { finalResult: final, previousResult: previous } = data;
+  const other = previous && previous.attemptId !== final?.attemptId;
   return (
-    <div>
-      <p>
-        Oxirgi e’lon qilingan natija — {result.score} / {result.total}
-      </p>
-      {result.correction && (
-        <p>
-          Qayta hisoblashda ball {result.correction.before} dan{" "}
-          {result.correction.after} ga o‘zgardi. O‘qituvchi izohi —{" "}
-          {result.correction.reason}
+    <section aria-label="Yakuniy natija">
+      {data.finalUnavailable && (
+        <p role="status">
+          Yakuniy ballni hozir hisoblab bo‘lmadi. Natijani keyinroq yangilang.
         </p>
       )}
-    </div>
+      {final && (
+        <p>
+          <strong>
+            Yakuniy natijangiz — {final.score} / {final.total}
+          </strong>
+          {final.attemptId !== data.attemptId &&
+            " (avvalgi e’lon qilingan urinish)"}
+        </p>
+      )}
+      <p>Yakuniy baholash tartibi — {scoreLabels[data.scorePolicy]}</p>
+      {other && (
+        <p>
+          Oxirgi e’lon qilingan natija — {previous.score} / {previous.total}
+        </p>
+      )}
+      {final?.attemptId !== data.attemptId && final?.correction && (
+        <p>
+          Yakuniy ball uchun tanlangan urinish qayta hisoblandi. Avvalgi ball —{" "}
+          {final.correction.before}/{final.total}. Yangi ball —{" "}
+          {final.correction.after}/{final.total}. O‘qituvchi izohi —{" "}
+          {final.correction.reason}
+        </p>
+      )}
+      {other && previous.correction && (
+        <p>
+          Oxirgi e’lon qilingan ball {previous.correction.before} dan{" "}
+          {previous.correction.after} ga o‘zgardi. O‘qituvchi izohi —{" "}
+          {previous.correction.reason}
+        </p>
+      )}
+    </section>
   );
 }
 
-export interface Attempt {
-  previousResult?: PreviousResult;
+export interface Attempt extends Scores {
   attemptId: string;
   testId: string;
   title: string;
@@ -41,8 +71,7 @@ export interface Attempt {
   }[];
 }
 
-export interface Result {
-  previousResult?: PreviousResult;
+export interface Result extends Scores {
   attemptId: string;
   finished: true;
   testId: string;
@@ -50,12 +79,7 @@ export interface Result {
   total: number;
   score: number | null;
   keyVersion?: number;
-  correction?: {
-    before: number;
-    after: number;
-    version: number;
-    reason: string;
-  };
+  correction?: PublishedGrade["correction"];
   waitingFor?: "close" | "attempts" | "manual" | "retry";
 }
 
@@ -260,7 +284,7 @@ export function TakeTest({
       onContextMenu={(e) => e.preventDefault()}
     >
       <h2>{attempt.title}</h2>
-      <PreviousScore result={attempt.previousResult} />
+      <FinalScore data={attempt} />
       <p>Diqqat: boshqa oynaga o'tishlar o'qituvchiga ko'rinadi.</p>
       <p>
         Qolgan vaqt: {Math.floor(seconds / 60)}:

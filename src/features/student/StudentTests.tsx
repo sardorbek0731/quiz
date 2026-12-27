@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
+import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import type { Attempt, Result } from "./TakeTest";
 
 interface Test {
@@ -11,6 +12,7 @@ interface Test {
   opensAt: string;
   closesAt: string;
   timingMode: "fixed" | "full";
+  scorePolicy: ScorePolicy;
   permissionType?: "makeup" | "retake";
   permissionId?: string;
   expiresAt?: string;
@@ -35,6 +37,7 @@ interface Preview {
   availableMs: number;
   closesAt: string;
   timingMode: Test["timingMode"];
+  scorePolicy: ScorePolicy;
   permissionType?: Test["permissionType"];
   expiresAt?: string;
 }
@@ -49,7 +52,7 @@ function startMessage(title: string, preview: Preview) {
       : preview.timingMode === "full"
         ? "Kirish yopilgandan keyin ham davom eta olasiz."
         : `Test eng kechi ${new Date(preview.closesAt).toLocaleString()} da tugaydi. Kechroq boshlasangiz, vaqt qisqarishi mumkin.`;
-  return `"${title}" boshlansinmi?\nHozir boshlasangiz, taxminan ${time.join(" ")} vaqtingiz bo'ladi.\n${note}`;
+  return `"${title}" boshlansinmi?\nHozir boshlasangiz, taxminan ${time.join(" ")} vaqtingiz bo'ladi.\n${note}\nYakuniy baholash tartibi — ${scoreLabels[preview.scorePolicy]}.`;
 }
 
 export function StudentTests({
@@ -159,7 +162,9 @@ export function StudentTests({
           <li key={test.id}>
             <strong>{test.title}</strong> ({test.groupName}),{" "}
             {labels[test.state]}
-            <br />
+            <div>
+              Yakuniy baholash tartibi — {scoreLabels[test.scorePolicy]}
+            </div>
             {test.permissionType && test.expiresAt
               ? `${permissionLabel[test.permissionType]} uchun ${new Date(test.expiresAt).toLocaleString()} gacha boshlang. To‘liq vaqt`
               : test.timingMode === "full"
