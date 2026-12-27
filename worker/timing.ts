@@ -1,24 +1,42 @@
-export type TimingMode = "fixed" | "full";
+import type { GradeFields as Fields, GradeValue } from "./grades";
 
-type Fields = Record<
-  string,
-  {
-    stringValue?: string;
-    timestampValue?: string;
-    integerValue?: string;
-  }
->;
+export type TimingMode = "fixed" | "full";
 
 export function timingMode(test: Fields): TimingMode {
   return test.timingMode?.stringValue === "full" ? "full" : "fixed";
 }
 
-// Yopilgan testni qayta ochish tugagan urinishga vaqt qo'shmaydi.
+// Qayta ochilganda hali baholanmagan urinishlar ham o'z muddatini saqlaydi.
+// Kech saqlangan jadvalni o'qishda va mustahkamlashda bir xil chegara keladi.
+export function reopeningFields(
+  test: Fields,
+  closedThrough: GradeValue,
+): Fields {
+  const previous = test.closedThrough;
+  if (!previous || timingMode(test) === "full") return { closedThrough };
+  const earlier = test.earlierClosings?.arrayValue?.values ?? [];
+  const values =
+    Date.parse(previous.timestampValue!) <
+    Date.parse(closedThrough.timestampValue!)
+      ? [...earlier, previous]
+      : earlier;
+  return {
+    closedThrough,
+    ...(values.length && { earlierClosings: { arrayValue: { values } } }),
+  };
+}
+
+// Urinishga boshlanganidan keyingi birinchi yopilish tegishli.
 function cutoff(test: Fields, start: number) {
   const lastClose = Date.parse(test.closedThrough?.timestampValue ?? "");
-  return start < lastClose
-    ? lastClose
-    : Date.parse(test.closesAt.timestampValue!);
+  if (start < lastClose) {
+    for (const close of test.earlierClosings?.arrayValue?.values ?? []) {
+      const time = Date.parse(close.timestampValue!);
+      if (start < time) return time;
+    }
+    return lastClose;
+  }
+  return Date.parse(test.closesAt.timestampValue!);
 }
 
 export function initialDeadline(test: Fields, mode: TimingMode, start: number) {

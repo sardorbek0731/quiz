@@ -4,6 +4,8 @@ import { env } from "./firestore.mjs";
 import { iso, minute, req, ok, setup } from "./quiz.mjs";
 
 const { finishAttempt } = await import("../worker/attempts.ts");
+const { runGrading } = await import("../worker/grading.ts");
+const { attemptHistory } = await import("../worker/attemptHistory.ts");
 
 test("automatic grading rechecks the deadline if the teacher just added time", async (t) => {
   const f = await setup(t);
@@ -159,6 +161,125 @@ test("extension restores only the unused duration and reopening does not revive 
   assert.equal((await f.answer(id)).ok, true);
   f.at("11:25", 5001);
   assert.equal((await ok(await f.start(id))).finished, true);
+});
+
+test("delayed grading keeps each closing time and elapsed duration across repeated reopenings", async (t) => {
+  const f = await setup(t, "afterAll", "best");
+  const id = await f.make("fixed");
+  f.at("10:55");
+  await ok(await f.start(id));
+  await ok(await f.answer(id));
+  f.at("11:00");
+  await ok(await f.edit(id, "11:02"));
+  await ok(await f.start(id, "b"));
+  f.at("11:02");
+  await ok(await f.edit(id, "11:10"));
+  f.at("11:03");
+  await ok(await f.start(id, "c"));
+  f.at("11:10");
+  await ok(await f.edit(id, "12:00"));
+  assert.equal((await f.answer(id)).status, 410);
+  await runGrading(env);
+  for (const [uid, close, minutes] of [
+    ["a", "11:00", 5],
+    ["b", "11:02", 2],
+    ["c", "11:10", 7],
+  ]) {
+    const attempt = f.db.get("attempts/" + id + "_" + uid).fields;
+    assert.equal(attempt.deadline.timestampValue, iso(close));
+    const history = await ok(
+      await attemptHistory(
+        req(id, undefined, "GET", "&studentId=" + uid),
+        env,
+        "teacher",
+        "owner",
+      ),
+    );
+    const [row] = history.items;
+    assert.equal(row.submittedAt, iso(close));
+    assert.equal(row.elapsedMs, minutes * minute);
+    assert.equal(row.finishReason, "expired");
+    assert.equal(row.score, uid === "a" ? 1 : 0);
+    assert.equal((await ok(await f.start(id, uid, "&result=1"))).score, null);
+  }
+  f.at("12:00");
+  assert.equal((await ok(await f.start(id, "a", "&result=1"))).score, 1);
+});
+
+test("timely extensions still count, while later reopenings cannot move a manual cutoff", async (t) => {
+  const f = await setup(t);
+  const id = await f.make("fixed");
+  f.at("10:55");
+  await ok(await f.start(id));
+  f.at("10:59");
+  await ok(await f.edit(id, "11:30"));
+  f.at("11:04");
+  await ok(await f.answer(id));
+  await ok(await f.edit(id));
+  f.at("11:05");
+  await ok(await f.edit(id, "11:10"));
+  f.at("11:10");
+  await ok(await f.edit(id, "12:00"));
+  assert.equal((await f.results(id)).find((row) => row.uid === "a").score, 1);
+  const attempt = f.db.get("attempts/" + id + "_a").fields;
+  assert.equal(attempt.submittedAt.timestampValue, iso("11:04"));
+});
+
+test("later reopenings do not replace extra time or truncate full-duration attempts", async (t) => {
+  const f = await setup(t);
+  const fixed = await f.make("fixed");
+  const full = await f.make("full");
+  f.at("10:55");
+  for (const id of [fixed, full]) await ok(await f.start(id));
+  await ok(await f.extra(fixed, 10));
+  f.at("11:00");
+  for (const id of [fixed, full]) await ok(await f.edit(id, "11:15"));
+  f.at("11:09");
+  await ok(await f.answer(fixed));
+  f.at("11:15");
+  for (const id of [fixed, full]) await ok(await f.edit(id, "12:00"));
+  assert.equal((await ok(await f.start(full))).remaining, 10 * minute);
+  assert.equal((await ok(await f.start(fixed))).finished, true);
+  assert.equal(
+    f.db.get("attempts/" + fixed + "_a").fields.submittedAt.timestampValue,
+    iso("11:10"),
+  );
+});
+
+test("a second reopening committed across the cutoff survives interrupted settlement and a later edit", async (t) => {
+  const f = await setup(t);
+  const id = await f.make("fixed");
+  f.at("10:55");
+  await ok(await f.start(id));
+  f.at("11:00");
+  await ok(await f.edit(id, "11:02"));
+  await ok(await f.start(id, "b"));
+  f.at("11:02", -1);
+  const send = globalThis.fetch;
+  let commits = 0;
+  const interrupted = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":commit")) {
+      if (++commits === 1) f.at("11:02", 1);
+      else return Response.json({}, { status: 503 });
+    }
+    return send(url, init);
+  });
+  t.mock.method(console, "warn", () => {});
+  await ok(await f.edit(id, "11:10"));
+  interrupted.mock.restore();
+  assert.equal(commits, 2);
+  assert.equal((await f.answer(id, "b")).status, 410);
+  await ok(await f.edit(id, "11:30"));
+  await runGrading(env);
+  for (const [uid, close] of [
+    ["a", "11:00"],
+    ["b", "11:02"],
+  ]) {
+    assert.equal(
+      f.db.get("attempts/" + id + "_" + uid).fields.submittedAt.timestampValue,
+      iso(close),
+    );
+  }
 });
 
 test("individual minutes and explicit retakes remain exceptions to the fixed cutoff", async (t) => {

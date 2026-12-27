@@ -1,4 +1,5 @@
 import type { GradeDoc as Doc, GradeFields as Fields } from "./grades";
+import { reopeningFields } from "./timing";
 
 export const round = (fields: Fields) =>
   Number(
@@ -41,7 +42,7 @@ function boundaryFields(test: Doc): Fields {
     throw new Error("Jadval saqlangan vaqtni tekshirib bo‘lmadi.");
   if (at < cutoff) return {};
   return {
-    closedThrough: boundary.closesAt,
+    ...reopeningFields(test.fields, boundary.closesAt),
     ...(boundary.nextRound && { resultsRound: boundary.nextRound }),
   };
 }

@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-import { timingMode } from "./timing";
+import { reopeningFields, timingMode } from "./timing";
 import { validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import {
@@ -105,7 +105,10 @@ export async function controlTest(
         );
         if (eligible === "retry") return fail(retryRelease, 503);
         if (reopening) {
-          fields.closedThrough = { timestampValue: previousClose };
+          Object.assign(
+            fields,
+            reopeningFields(test.fields, test.fields.closesAt),
+          );
           release = eligible;
         } else {
           fields.scheduleBoundary = {
