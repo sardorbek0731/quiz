@@ -8,6 +8,9 @@ export type GradeValue = {
 };
 export type GradeFields = Record<string, GradeValue>;
 export type ScorePolicy = "best" | "latest";
+export const historyPageSize = 10;
+export const historyPageOf = (number: number, size: number) =>
+  Math.floor((number - 1) / size);
 
 // Sozlamasiz eski testlarda avvalgi tartib saqlanadi.
 export const scorePolicyOf = (test: GradeFields): ScorePolicy =>
@@ -58,6 +61,15 @@ export function currentGrade(
 }
 
 // Birinchi baho va qayta hisoblash uchun yagona qoida.
+export function isCorrect(
+  correct: (string | undefined)[],
+  given: (string | undefined)[],
+) {
+  return (
+    correct.length === given.length && correct.every((id) => given.includes(id))
+  );
+}
+
 export function calculateScore(sheet: GradeFields, keys: GradeFields) {
   const questions = list(sheet.order);
   const answers = sheet.answers?.mapValue?.fields ?? {};
@@ -71,11 +83,7 @@ export function calculateScore(sheet: GradeFields, keys: GradeFields) {
     const correct = list(keys[id]).map((v) => v.stringValue);
     if (!correct.length || correct.some((c) => !c)) return;
     const given = list(answers[id]).map((v) => v.stringValue);
-    if (
-      correct.length === given.length &&
-      correct.every((c) => given.includes(c))
-    )
-      score++;
+    if (isCorrect(correct, given)) score++;
   }
   return { score, total: questions.length };
 }

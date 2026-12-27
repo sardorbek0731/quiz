@@ -1,0 +1,242 @@
+import { Fragment, useState } from "react";
+import { api } from "./api";
+import { scoreLabels, type ScorePolicy } from "./scorePolicy";
+import { AttemptReview } from "../features/teacher/AttemptReview";
+
+const labels = {
+  active: "Davom etmoqda",
+  expired: "Vaqt tugagan, tekshirilmoqda",
+  ungraded: "Bahosi aniqlanmagan",
+  released: "E’lon qilingan",
+  pending: "E’lon qilinishi kutilmoqda",
+  unreleased: "E’lon qilinmay arxivlangan",
+  unknown: "E’lon holati noma’lum",
+};
+interface Row {
+  attemptId: string;
+  number: number | null;
+  state: keyof typeof labels;
+  score: number | null;
+  total?: number;
+  archiveId?: string;
+  canReview?: boolean;
+  startedAt?: string;
+  submittedAt?: string;
+  elapsedMs?: number | null;
+  finishReason?: "manual" | "expired" | null;
+}
+interface History {
+  items: Row[];
+  count: number;
+  scorePolicy: ScorePolicy;
+  finalResult: { attemptId: string; score: number; total: number } | null;
+  finalUnavailable?: boolean;
+  revision: string;
+  nextCursor: string | null;
+}
+function duration(ms?: number | null) {
+  if (ms == null) return "—";
+  const seconds = Math.floor(ms / 1000);
+  return Math.floor(seconds / 60) + " daq " + (seconds % 60) + " son";
+}
+function date(value?: string) {
+  return value && Number.isFinite(Date.parse(value))
+    ? new Date(value).toLocaleString()
+    : "qayd yo‘q";
+}
+
+export function AttemptHistory({
+  testId,
+  studentId,
+  attemptId,
+}: {
+  testId: string;
+  studentId?: string;
+  attemptId: string;
+}) {
+  const [data, setData] = useState<History | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const url = studentId
+    ? `/api/teacher/history?testId=${testId}&studentId=${studentId}`
+    : `/api/student/history?testId=${testId}`;
+  async function load(previous?: History) {
+    setBusy(true);
+    setError("");
+    setSelected(null);
+    const page = previous
+      ? "&" +
+        new URLSearchParams({
+          cursor: previous.nextCursor!,
+          revision: previous.revision,
+        })
+      : "";
+    try {
+      const response = await api(url + page, {
+        headers: { "X-Attempt-Id": attemptId },
+      });
+      const value = await response.json();
+      if (!response.ok) {
+        setData(null);
+        setError(value.error || "Tarixni yuklab bo‘lmadi.");
+      } else if (previous) {
+        setData({
+          ...previous,
+          nextCursor: value.nextCursor,
+          items: [...previous.items, ...value.items],
+        });
+      } else setData(value);
+    } catch {
+      setError("Tarixni yuklab bo‘lmadi. Qayta urinib ko‘ring.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const final = data?.finalResult;
+  return (
+    <>
+      <button
+        type="button"
+        disabled={busy}
+        aria-expanded={!!data}
+        onClick={() => {
+          if (data) {
+            setData(null);
+            setSelected(null);
+            setError("");
+          } else void load();
+        }}
+      >
+        {data ? "Tarixni yopish" : "Urinishlar tarixi"}
+      </button>
+      {busy && <span role="status"> Tarix yuklanmoqda…</span>}
+      {error && <p role="alert">{error}</p>}
+      {data && (
+        <section aria-label="Urinishlar tarixi">
+          <h4>Urinishlar tarixi · {data.count} ta</h4>
+          <p>Baholash tartibi — {scoreLabels[data.scorePolicy]}</p>
+          {data.finalUnavailable ? (
+            <p role="status">
+              Yakuniy ballni tekshirib bo‘lmadi. Tarixni yangilang.
+            </p>
+          ) : final ? (
+            <strong>
+              Yakuniy natija — {final.score} / {final.total}
+            </strong>
+          ) : (
+            <p>Yakuniy ball hali e’lon qilinmagan.</p>
+          )}
+          <div style={{ overflowX: "auto" }}>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Urinish</th>
+                  <th scope="col">Ball</th>
+                  {studentId && (
+                    <>
+                      <th scope="col">Sarflangan vaqt</th>
+                      <th scope="col">Yakunlanishi</th>
+                    </>
+                  )}
+                  <th scope="col">Holati</th>
+                  {studentId && <th scope="col">Tafsilotlar</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {data.items.map((item) => {
+                  const title =
+                    item.number === null
+                      ? "Raqami noma’lum"
+                      : item.number + "-urinish";
+                  const open = item.attemptId === selected;
+                  return (
+                    <Fragment key={item.attemptId}>
+                      <tr>
+                        <th scope="row">{title}</th>
+                        <td>
+                          {item.score === null
+                            ? "—"
+                            : item.score + " / " + item.total}
+                        </td>
+                        {studentId && (
+                          <>
+                            <td>{duration(item.elapsedMs)}</td>
+                            <td>
+                              {item.finishReason === "manual"
+                                ? "O‘zi topshirgan"
+                                : item.finishReason === "expired"
+                                  ? "Vaqt tugagan"
+                                  : "—"}
+                            </td>
+                          </>
+                        )}
+                        <td>
+                          {labels[item.state]}
+                          {item.attemptId === final?.attemptId && (
+                            <strong> 🏆 Yakuniy natija</strong>
+                          )}
+                        </td>
+                        {studentId && (
+                          <td>
+                            {item.canReview && (
+                              <button
+                                type="button"
+                                aria-expanded={open}
+                                onClick={() =>
+                                  setSelected(open ? null : item.attemptId)
+                                }
+                              >
+                                {open
+                                  ? "Yopish"
+                                  : item.number === null
+                                    ? "Urinishni ochish"
+                                    : title + "ni ochish"}
+                              </button>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                      {studentId && open && (
+                        <tr>
+                          <td colSpan={6}>
+                            <p>
+                              Boshlangan — {date(item.startedAt)}. Yakunlangan —{" "}
+                              {date(item.submittedAt)}.
+                            </p>
+                            <AttemptReview
+                              attemptId={item.attemptId}
+                              url={
+                                url +
+                                "&" +
+                                new URLSearchParams({
+                                  detail: "1",
+                                  revision: data.revision,
+                                  ...(item.archiveId && {
+                                    archiveId: item.archiveId,
+                                  }),
+                                })
+                              }
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {data.nextCursor !== null && (
+            <button type="button" disabled={busy} onClick={() => load(data)}>
+              Oldingi urinishlarni yuklash
+            </button>
+          )}
+          <button type="button" disabled={busy} onClick={() => load()}>
+            Tarixni yangilash
+          </button>
+        </section>
+      )}
+    </>
+  );
+}

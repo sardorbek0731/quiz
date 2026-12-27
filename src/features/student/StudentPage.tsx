@@ -1,5 +1,6 @@
 import { useActionState, useEffect, useState } from "react";
 import { signOut } from "firebase/auth";
+import { AttemptHistory } from "../../shared/AttemptHistory";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
@@ -124,6 +125,17 @@ export function StudentPage() {
             <p>Javoblar kalitining {result.correction.version}-versiyasi</p>
           </section>
         )}
+        <AttemptHistory
+          key={[
+            result.attemptId,
+            result.keyVersion,
+            result.score,
+            result.finalResult?.attemptId,
+            result.finalResult?.keyVersion,
+          ].join("-")}
+          testId={result.testId}
+          attemptId={result.attemptId}
+        />
         <RefreshResult
           testId={result.testId}
           attemptId={result.attemptId}

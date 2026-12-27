@@ -7,6 +7,7 @@ import {
   type PublishedGrade,
 } from "../../shared/scorePolicy";
 import { AnswerKey } from "./AnswerKey";
+import { AttemptHistory } from "../../shared/AttemptHistory";
 import { StudentAnswers } from "./StudentAnswers";
 
 interface ManualReview {
@@ -34,7 +35,7 @@ interface Results {
     released?: boolean;
     score: number | null;
     total: number | null;
-    previous: string[];
+    historyCount: number;
     finalResult: PublishedGrade | null;
     finalUnavailable?: boolean;
     permission?: Permission;
@@ -143,7 +144,7 @@ export function TestResults({
 
   useEffect(() => {
     let active = true;
-    api(url)
+    api(url + "&summary=1")
       .then(async (response) => {
         if (!response.ok) throw new Error();
         const result = await response.json();
@@ -217,7 +218,6 @@ export function TestResults({
               : labels[s.state]}
             {s.released !== undefined &&
               (s.released ? " (e’lon qilingan)" : " (e’lon qilinmagan)")}
-            {s.previous.length > 0 && ` (oldingi: ${s.previous.join(", ")})`}
             {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
             {s.finalUnavailable ? (
               <div role="status">
@@ -259,6 +259,14 @@ export function TestResults({
                   }
                 />
               )}
+            {s.historyCount > 0 && (
+              <AttemptHistory
+                key={s.attemptId ?? "none"}
+                testId={testId}
+                attemptId={s.attemptId ?? "none"}
+                studentId={s.uid}
+              />
+            )}
             {s.state === "submitted" && (
               <button
                 onClick={() =>

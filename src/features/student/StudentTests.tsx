@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AttemptHistory } from "../../shared/AttemptHistory";
 import { api } from "../../shared/api";
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import type { Attempt, Result } from "./TakeTest";
@@ -190,6 +191,13 @@ export function StudentTests({
               <button disabled={busy} onClick={() => start(test, true)}>
                 Natija
               </button>
+            )}
+            {test.attemptId && (
+              <AttemptHistory
+                key={version + "-" + test.attemptId}
+                testId={test.id}
+                attemptId={test.attemptId}
+              />
             )}
           </li>
         ))}

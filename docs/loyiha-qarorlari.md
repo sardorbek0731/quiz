@@ -202,6 +202,26 @@ Joriy urinish `attempts/{testId}_{studentId}` manzilida saqlanadi. Ruxsat bilan 
 - `score` joriy urinishga tegishli. `finalResult` yakuniy ball, jami, tanlangan urinish ID si, kalit versiyasi va tegishli tuzatish izohini qaytaradi. Baholar faqat faol kalit versiyasidan olinadi. Kalit tuzatilganda eng yuqori ball boshqa urinishga o‘tishi mumkin. Alohida eskirib qoladigan yakuniy ball nusxasi saqlanmaydi.
 - Arxiv o‘qilmasa, bog‘lanish uzilsa yoki versiyalar mos kelmasa, taxminiy yakuniy ball ko‘rsatilmaydi. `finalUnavailable` orqali natijani yangilash tavsiya qilinadi. Urinish va uning javoblari saqlanadi.
 
+### 1.5.5.4. O‘quvchi va o‘qituvchi uchun urinishlar tarixi
+
+**Kelishildi (C varianti).** Har bir testda urinishlar eng yangisidan boshlab ko‘rsatiladi. Yakuniy ball va tanlangan urinish 1.5.5.3 dagi qoida bo‘yicha aniqlanadi. Yakuniy urinish boshqa sahifada bo‘lsa ham, uning bali birinchi sahifada ko‘rinadi.
+
+| Kim | Qayerdan ochadi | Ko‘rinadigan ma’lumot |
+|---|---|---|
+| O‘quvchi | Testlar ro‘yxati yoki natija oynasi | Faqat o‘z urinishlari, holati, e’lon qilingan ballari, baholash tartibi va yakuniy natija |
+| Test egasi | Natijalar ro‘yxatidagi har bir o‘quvchi, jumladan sobiq a’zolar | Har bir urinishning bali, sarflangan vaqti, yakunlanish sababi, e’lon holati va yakuniy ballga tanlangan urinish |
+
+- O‘quvchi hozir ham guruhning tasdiqlangan a’zosi bo‘lishi kerak. Server uning ID sini hisobidan oladi. Bekor qilingan testga o‘quvchi kira olmaydi. Joriy natijaga testning e’lon qoidasi, arxivga esa aynan arxivlangan paytdagi `releasedAtArchive` qo‘llanadi. Yashirin ball, jami, tuzatish, ruxsat sababi, javoblar, kalit va kuzatuv ma’lumotlari o‘quvchining tarixiga uzatilmaydi.
+- Test egasi yakunlangan urinishni alohida ochadi. Server `X-Attempt-Id`, tanlangan arxiv hujjati, test, o‘quvchi va egalikni tekshiradi. Javoblar saqlangan savol va variantlar tartibida amaldagi kalit bilan solishtiriladi. Baholash bilan bir xil qoida ishlatiladi. To‘g‘ri, noto‘g‘ri va javobsiz savollar alohida sanaladi.
+- Sarflangan vaqt `submittedAt − startedAt` bo‘yicha hisoblanadi. Vaqti tugagan urinishda server baholagan vaqt davomiylikka qo‘shilmaydi. Qo‘shimcha daqiqalar, oynadan chiqishlar, aynan shu urinishni boshlash uchun ishlatilgan ruxsat sababi hamda tugallangan qayta baholashlar urinish ID si orqali topiladi. Ma’lumot saqlanmagan bo‘lsa, nol yoki taxminiy qiymat berilmaydi.
+- `GET /api/student/history` va `GET /api/teacher/history` faqat o‘qiydi. Tarixni ochishdan urinish boshlanmaydi, baholanmaydi va e’lon qilinmaydi. Arxivga javob yozish yoki uni qayta topshirish mumkin emas.
+
+**Sahifalash va eski testlar**
+
+- Yangi test e’lon qilinganda sahifa sig‘imi 10 ta qilib belgilanadi. Har boshlashda `attemptNumber` yoziladi. Qayta boshlashda arxivning `historyPage` maydoni, yangi urinishning `previousAttemptId` havolasi va ruxsat bir tranzaksiyada saqlanadi. 12 ta urinish bo‘lsa, dastlab 12 va 11, keyin 10 dan 1 gacha ko‘rinadi.
+- Har so‘rov ichida ma’lumotlar Firestore qaytargan bir xil `readTime` bilan o‘qiladi. Keyingi sahifa uchun `cursor` va `revision` yuboriladi. Test, joriy urinish yoki e’lon holati o‘zgarsa, server eskirgan sahifani rad etadi. Tafsilotlar faqat tanlangan urinishga yuklanadi.
+- `best` uchun birinchi sahifada zarur bo‘lsa shu o‘quvchining e’lon qilingan arxiv baholari ham o‘qiladi. Keyingi sahifalarda yakuniy ball qayta hisoblanmaydi. Eski testlarda sahifa raqami yo‘qligi sababli server shu test va o‘quvchi arxivining qisqa yozuvlarini o‘qib, bog‘lanish va vaqt bo‘yicha tartiblaydi. Tartib aniq bo‘lmasa raqam noma’lum qoladi. Eski hujjatlar qayta yozilmaydi.
+
 ## Mahalliy tekshiruv
 
 Node.js 24 bilan loyiha papkasida `npm test` buyrug‘ini ishga tushiring. Sinovlar server funksiyalarini chaqiradi va Firestore javoblarini xotirada taqlid qiladi. Haqiqiy bazaga ulanilmaydi. Lint va build uchun `npm run lint` hamda `npm run build` buyruqlari ishlatiladi.

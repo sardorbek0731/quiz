@@ -12,6 +12,7 @@ import {
 } from "./resultRelease";
 import {
   attemptChange,
+  historyPageOf,
   currentGrade,
   scorePolicyOf,
   versionOf,
@@ -104,6 +105,14 @@ async function createAttempt(
     )
       return staleAttempt();
     const writes: unknown[] = [];
+    // Faqat raqamlash joriy qilingandan keyin e’lon qilingan testlar.
+    // Raqam arxiv va ruxsat bilan bir tranzaksiyada yoziladi.
+    const pageSize = Number(test.fields.historyPageSize?.integerValue);
+    const previousNumber = previous
+      ? Number(previous.fields.attemptNumber?.integerValue)
+      : 0;
+    if (pageSize && Number.isSafeInteger(previousNumber))
+      fields.attemptNumber = { integerValue: String(previousNumber + 1) };
     if (permission && slot) {
       // Kirish yopilgach barcha baholar tayyor bo‘lgan bo‘lsa, birinchi
       // yangi urinishdan avval butun guruhning ochiq natijalarini saqlaymiz.
@@ -124,12 +133,18 @@ async function createAttempt(
       if (previous) {
         const old = previous.fields;
         const id = attemptIdOf(old);
+        fields.previousAttemptId = text(id);
         const released = isReleased(test.fields, old, now, releaseGroup);
         writes.push({
           update: {
             name: root + "/attemptHistory/" + id,
             fields: {
               ...old,
+              ...(fields.attemptNumber && {
+                historyPage: text(
+                  String(historyPageOf(previousNumber, pageSize)),
+                ),
+              }),
               attemptId: text(id),
               releasedAtArchive: { booleanValue: released },
               archivedAt: fields.startedAt,

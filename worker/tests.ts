@@ -4,7 +4,7 @@ import type { Env } from "./auth";
 import { questionVersion } from "./questions";
 import { isId, parseDraft, publishError, type Draft } from "./draft";
 import { timingMode } from "./timing";
-import { scorePolicyOf } from "./grades";
+import { scorePolicyOf, historyPageSize } from "./grades";
 
 const rootOf = (env: Env) =>
   `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -325,10 +325,18 @@ export async function handleTest(
           fields: {
             status: text("published"),
             scorePolicy: text(draft.scorePolicy),
+            historyPageSize: { integerValue: String(historyPageSize) },
             keyVersion: { integerValue: "1" },
           },
         },
-        updateMask: { fieldPaths: ["status", "scorePolicy", "keyVersion"] },
+        updateMask: {
+          fieldPaths: [
+            "status",
+            "scorePolicy",
+            "historyPageSize",
+            "keyVersion",
+          ],
+        },
         currentDocument: unchanged,
       },
     ],

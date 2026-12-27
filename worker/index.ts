@@ -16,6 +16,7 @@ import { handleKey } from "./answerKey";
 import { addTime } from "./extraTime";
 import { controlTest } from "./testControl";
 import { studentAnswers } from "./studentAnswers";
+import { attemptHistory } from "./attemptHistory";
 import { runGrading } from "./grading";
 import { resumeRegrading } from "./regrading";
 
@@ -139,6 +140,16 @@ async function route(
     if (request.method === "PUT") return saveAnswer(request, env, student.uid);
     if (request.method === "PATCH")
       return finishAttempt(request, env, student.uid);
+  }
+
+  if (
+    request.method === "GET" &&
+    (pathname === "/api/teacher/history" || pathname === "/api/student/history")
+  ) {
+    const role = pathname === "/api/teacher/history" ? "teacher" : "student";
+    const user = await getUser(request, env, role);
+    if (!user) return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    return attemptHistory(request, env, role, user.uid);
   }
 
   if (pathname === "/api/teacher/results") {

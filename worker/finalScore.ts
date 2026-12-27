@@ -90,6 +90,7 @@ async function releasedHistory(
   test: Fields,
   attempt: Fields,
   justArchived?: Fields,
+  readTime?: string,
 ) {
   const id = attempt.previousReleasedId?.stringValue;
   if (!id) return [];
@@ -111,6 +112,7 @@ async function releasedHistory(
   if (latest) {
     const response = await firestore(env, "batchGet", {
       documents: [root + "/attemptHistory/" + id],
+      readTime,
       mask: { fieldPaths: historyGradeFields },
     });
     if (!response.ok) throw new Error("Arxiv o‘qilmadi");
@@ -121,6 +123,7 @@ async function releasedHistory(
     fieldFilter: { field: { fieldPath }, op: "EQUAL", value },
   });
   const response = await firestore(env, "runQuery", {
+    readTime,
     structuredQuery: {
       from: [{ collectionId: "attemptHistory" }],
       select: {
@@ -150,6 +153,7 @@ export async function studentScores(
   attempt: Fields,
   released: boolean,
   justArchived?: Fields,
+  readTime?: string,
 ) {
   let history: Fields[] = [];
   if (
@@ -157,7 +161,14 @@ export async function studentScores(
     !(released && scorePolicyOf(test) === "latest")
   ) {
     try {
-      history = await releasedHistory(env, root, test, attempt, justArchived);
+      history = await releasedHistory(
+        env,
+        root,
+        test,
+        attempt,
+        justArchived,
+        readTime,
+      );
     } catch {
       // Arxiv vaqtincha ishlamasa, joriy ballni eng yuqori deb ko‘rsatmaymiz.
       return unavailable;

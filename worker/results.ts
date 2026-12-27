@@ -191,11 +191,19 @@ export async function handleResults(
     }
 
     const archived = historyOf(member.uid);
-    const previous = archived
-      .sort((a, b) =>
-        a.startedAt.timestampValue!.localeCompare(b.startedAt.timestampValue!),
-      )
-      .map((f) => `${f.score.integerValue}/${f.total.integerValue}`);
+    const previous = params.has("summary")
+      ? undefined
+      : archived
+          .sort((a, b) =>
+            (a.startedAt?.timestampValue ?? "").localeCompare(
+              b.startedAt?.timestampValue ?? "",
+            ),
+          )
+          .map((f) =>
+            hasGrade(f)
+              ? `${f.score.integerValue}/${f.total.integerValue}`
+              : "—",
+          );
     const slot = permissionsOf(member.uid)[0];
     const permission =
       slot &&
@@ -234,6 +242,7 @@ export async function handleResults(
       released,
       finalResult: scores?.finalResult ?? null,
       finalUnavailable: scores?.finalUnavailable,
+      historyCount: archived.length + (attempt ? 1 : 0),
       previous,
       permission,
       permissionHistory,
@@ -248,7 +257,7 @@ export async function handleResults(
         ...(await manualReview(testDoc, attempts)),
         groupSize: approved.length,
         absent: students.filter(
-          (s) => !s.removed && s.state === "notStarted" && !s.previous.length,
+          (s) => !s.removed && s.state === "notStarted" && !s.historyCount,
         ).length,
         removed: current.filter((f) =>
           removedIds.includes(f.studentId.stringValue!),

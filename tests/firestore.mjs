@@ -71,6 +71,14 @@ export function mockFirestore(t) {
       const rows = body.documents
         .map((name) => {
           const found = get(pathOf(name));
+          if (found && body.mask) {
+            const fields = Object.fromEntries(
+              body.mask.fieldPaths
+                .filter((key) => key in found.fields)
+                .map((key) => [key, found.fields[key]]),
+            );
+            return { found: { ...found, fields } };
+          }
           return found ? { found } : { missing: name };
         })
         .reverse();

@@ -4,6 +4,7 @@ import { env } from "./firestore.mjs";
 import { ok, setup, req } from "./quiz.mjs";
 const { handleKey } = await import("../worker/answerKey.ts");
 const { studentAnswers } = await import("../worker/studentAnswers.ts");
+const { attemptHistory } = await import("../worker/attemptHistory.ts");
 const { saveAnswer } = await import("../worker/attempts.ts");
 const { default: worker } = await import("../worker/index.ts");
 const tick = () =>
@@ -446,6 +447,67 @@ for (const policy of ["best", "latest"]) {
     },
   );
 }
+
+test("history joins only completed corrections by attempt ID before and after archival, including unpublished grades", async (t) => {
+  const f = await prepare(t, "manual");
+  const { id } = f;
+  const old = f.activeId(id);
+  const history = async (role = "teacher", query = "", attemptId) =>
+    ok(
+      await attemptHistory(
+        req(
+          id,
+          undefined,
+          "GET",
+          (role === "teacher" ? "&studentId=a" : "") + query,
+          attemptId,
+        ),
+        env,
+        role,
+        role === "teacher" ? "owner" : "a",
+      ),
+    );
+  const job = await f.preview();
+  await ok(await f.confirm(job));
+  await ok(await f.advance(job));
+  const staged = await history("teacher", "&detail=1", old);
+  assert.deepEqual(staged.regrades, []);
+  assert.equal(staged.answers[0].state, "correct");
+  await ok(await f.advance(job));
+  assert.equal((await history()).items[0].score, 0);
+  await ok(await f.retake(id, "a"));
+  await f.answer("a", "a");
+  const archived = () => history("teacher", "&detail=1&archiveId=" + old, old);
+  assert.equal((await archived()).answers[0].state, "wrong");
+  await f.run(
+    await f.preview({ revision: (await f.read()).revision, correct: ["b"] }),
+  );
+  const review = await archived();
+  assert.equal(review.keyVersion, 3);
+  assert.equal(review.answers[0].state, "correct");
+  assert.deepEqual(
+    review.regrades.map((c) => [c.version, c.before, c.after, c.reason]),
+    [
+      [2, 1, 0, reason],
+      [3, 0, 1, reason],
+    ],
+  );
+  const latest = await history("teacher", "&detail=1", f.activeId(id));
+  assert.deepEqual(
+    latest.regrades.map((c) => [c.version, c.before, c.after]),
+    [[3, 1, 0]],
+  );
+  const studentPage = await history("student");
+  assert.deepEqual(
+    studentPage.items.map((row) => row.score),
+    [null, null],
+  );
+  assert.equal(studentPage.finalResult, null);
+  assert.doesNotMatch(
+    JSON.stringify(studentPage),
+    /tuzatdik|regrades|correct|answers|keyVersion|correction/,
+  );
+});
 
 test("retakes, archived grades, future grading and multiple successive versions stay consistent", async (t) => {
   const f = await prepare(t);

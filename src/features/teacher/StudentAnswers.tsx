@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
 
-interface Answer {
+export interface Answer {
+  state: "correct" | "wrong" | "blank";
   id: string;
   text: string;
   chosen: string[];
@@ -36,23 +37,35 @@ export function StudentAnswers({
 
   if (!answers) return <p>{error || "Yuklanmoqda..."}</p>;
 
+  return <AnswerList answers={answers} />;
+}
+
+const states = { correct: "To‘g‘ri", wrong: "Noto‘g‘ri", blank: "Javobsiz" };
+export function AnswerList({ answers }: { answers: Answer[] }) {
   return (
-    <ol>
-      {answers.map((answer) => (
-        <li key={answer.id}>
-          {answer.text}
-          <ul>
-            {answer.options.map((option) => (
-              <li key={option.id}>
-                {option.text}
-                {answer.chosen.includes(option.id) && " (belgilagan)"}
-                {answer.correct.includes(option.id) && " ✅"}
-              </li>
-            ))}
-          </ul>
-          {answer.chosen.length === 0 && "Javob berilmagan"}
-        </li>
-      ))}
-    </ol>
+    <>
+      <p>
+        To‘g‘ri — {answers.filter((a) => a.state === "correct").length}.
+        Noto‘g‘ri — {answers.filter((a) => a.state === "wrong").length}.
+        Javobsiz — {answers.filter((a) => a.state === "blank").length}.
+      </p>
+      <ol>
+        {answers.map((answer) => (
+          <li key={answer.id}>
+            {answer.text}
+            <ul>
+              {answer.options.map((option) => (
+                <li key={option.id}>
+                  {option.text}
+                  {answer.chosen.includes(option.id) && " (belgilagan)"}
+                  {answer.correct.includes(option.id) && " ✅"}
+                </li>
+              ))}
+            </ul>
+            {states[answer.state]}
+          </li>
+        ))}
+      </ol>
+    </>
   );
 }

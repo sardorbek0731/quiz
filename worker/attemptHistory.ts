@@ -1,0 +1,298 @@
+import type { Env } from "./auth";
+import type { ServiceEnv } from "./google";
+import { historyAttemptId, readAttemptId, staleAttempt } from "./attemptId";
+import { finalScores, studentScores } from "./finalScore";
+import {
+  currentGrade,
+  historyGradeFields,
+  historyPageOf,
+  historyPageSize,
+  scorePolicyOf,
+  versionOf,
+  type GradeDoc as Doc,
+  type GradeFields as Fields,
+} from "./grades";
+import { hasGrade } from "./manualResults";
+import { isReleased, releasedBeforeReopening } from "./resultRelease";
+import { answersClosed } from "./timing";
+import { historyStore, type HistoryStore } from "./historyStore";
+import { reviewAttempt } from "./reviewAttempt";
+
+const missing = () =>
+  Response.json({ error: "Urinish topilmadi" }, { status: 404 });
+const summary = [
+  ...historyGradeFields,
+  "teacherId",
+  "attemptNumber",
+  "previousAttemptId",
+  "submittedAt",
+  "finishReason",
+];
+const numberOf = (doc: Doc) => Number(doc.fields.attemptNumber?.integerValue);
+const archiveId = (doc: Doc) => doc.name.split("/").pop()!;
+
+function timingDetails(f: Fields) {
+  const startedAt = f.startedAt?.timestampValue;
+  const submittedAt = f.submittedAt?.timestampValue;
+  const elapsed = Date.parse(submittedAt ?? "") - Date.parse(startedAt ?? "");
+  const reason = f.finishReason?.stringValue;
+  return {
+    startedAt,
+    submittedAt,
+    elapsedMs: elapsed >= 0 ? elapsed : null,
+    finishReason: reason === "manual" || reason === "expired" ? reason : null,
+  };
+}
+
+async function visibleNow(
+  env: Env & ServiceEnv,
+  store: HistoryStore,
+  test: Fields,
+  current: Doc | undefined,
+  now: number,
+) {
+  if (!current || !hasGrade(currentGrade(test, current.fields))) return false;
+  if (isReleased(test, current.fields, now, false)) return true;
+  if (!isReleased(test, current.fields, now, true)) return false;
+  return releasedBeforeReopening(
+    env,
+    store.testId,
+    test,
+    undefined,
+    store.readTime,
+  );
+}
+
+// Eski testlarda raqam yo‘q. Avval saqlangan bog‘lanish, keyin vaqtga tayanamiz.
+// Bir xil yoki noma’lum vaqtdan tartib raqamini taxmin qilmaymiz.
+function legacyRows(docs: Doc[], current?: Doc) {
+  const remaining = new Map(docs.map((doc) => [historyAttemptId(doc), doc]));
+  const ordered: Doc[] = [];
+  let next = current?.fields.previousAttemptId?.stringValue;
+  while (next && remaining.has(next)) {
+    const doc = remaining.get(next)!;
+    ordered.push(doc);
+    remaining.delete(next);
+    next = doc.fields.previousAttemptId?.stringValue;
+  }
+  const start = (doc: Doc) =>
+    Date.parse(doc.fields.startedAt?.timestampValue ?? "");
+  const older = [...remaining.values()].sort(
+    (a, b) => (start(b) || 0) - (start(a) || 0) || a.name.localeCompare(b.name),
+  );
+  const known = older.every(
+    (doc, i) =>
+      Number.isFinite(start(doc)) && (!i || start(older[i - 1]) !== start(doc)),
+  );
+  return [...ordered, ...older].map((doc, i) => ({
+    doc,
+    number: known || i < ordered.length ? docs.length - i : null,
+  }));
+}
+
+async function loadPage(
+  store: HistoryStore,
+  test: Fields,
+  current: Doc | undefined,
+  requested?: number,
+) {
+  const size = Number(test.historyPageSize?.integerValue);
+  const numbered =
+    current &&
+    Number.isSafeInteger(numberOf(current)) &&
+    numberOf(current) > 0 &&
+    Number.isSafeInteger(size) &&
+    size > 0;
+  if (!numbered) {
+    const docs = await store.query("attemptHistory", {}, summary);
+    const rows = legacyRows(docs, current);
+    const count = rows.length + Number(!!current);
+    const first = Math.max(0, historyPageOf(count, historyPageSize));
+    const page = requested ?? first;
+    if (page < 0 || (requested !== undefined && page >= first)) return;
+    const start = Math.max(0, rows.length - (page + 1) * historyPageSize);
+    return {
+      count,
+      page,
+      rows: rows.slice(start, rows.length - page * historyPageSize),
+      all: docs,
+    };
+  }
+  const count = numberOf(current);
+  const first = historyPageOf(count, size);
+  const page = requested ?? first;
+  if (page < 0 || (requested !== undefined && page >= first)) return;
+  const expected = Math.min(size, count - 1 - page * size);
+  const docs = expected
+    ? await store.query(
+        "attemptHistory",
+        { historyPage: String(page) },
+        summary,
+        size + 1,
+      )
+    : [];
+  docs.sort((a, b) => numberOf(b) - numberOf(a));
+  if (
+    docs.length !== expected ||
+    docs.some((doc, i) => numberOf(doc) !== page * size + expected - i)
+  )
+    return;
+  return {
+    count,
+    page,
+    rows: docs.map((doc) => ({ doc, number: numberOf(doc) })),
+    all: first === 0 ? docs : undefined,
+  };
+}
+
+export async function attemptHistory(
+  request: Request,
+  env: Env & ServiceEnv,
+  role: "teacher" | "student",
+  uid: string,
+) {
+  const params = new URL(request.url).searchParams;
+  const teacher = role === "teacher";
+  const testId = params.get("testId") ?? "";
+  const studentId = teacher ? (params.get("studentId") ?? "") : uid;
+  if (
+    request.method !== "GET" ||
+    !/^[0-9a-f-]{36}$/.test(testId) ||
+    !/^[A-Za-z0-9]{1,128}$/.test(studentId)
+  )
+    return missing();
+  if (
+    !teacher &&
+    (params.has("studentId") || params.has("detail") || params.has("archiveId"))
+  )
+    return missing();
+  const store = await historyStore(env, testId, studentId);
+  const { testDoc, currentPath } = store;
+  if (!testDoc) return missing();
+  const test = testDoc.fields;
+  if (teacher) {
+    if (
+      test.teacherId?.stringValue !== uid ||
+      test.status?.stringValue === "draft"
+    )
+      return missing();
+  } else {
+    if (test.status?.stringValue !== "published") return missing();
+    const path = `groups/${test.groupId.stringValue}/members/${uid}`;
+    const membership = await store.readOne(path, ["status"]);
+    if (membership?.fields.status?.stringValue !== "approved") return missing();
+  }
+  const current = await store.readOne(currentPath, [
+    ...summary,
+    "resultsRound",
+    "timingMode",
+    "deadline",
+    "extraUntil",
+  ]);
+  if (
+    current &&
+    (!store.belongs(current.fields) || !readAttemptId(current.fields))
+  )
+    return missing();
+  const now = Date.now();
+  const released = await visibleNow(env, store, test, current, now);
+  const revision = [
+    testId,
+    studentId,
+    testDoc.updateTime,
+    current?.updateTime ?? "none",
+    Number(released),
+  ].join("|");
+  if (params.has("revision") && params.get("revision") !== revision)
+    return staleAttempt();
+  if (teacher && params.has("detail"))
+    return reviewAttempt(request, store, test);
+  const selected = request.headers.get("X-Attempt-Id");
+  if (
+    selected &&
+    selected !== (current ? readAttemptId(current.fields) : "none")
+  )
+    return staleAttempt();
+  const cursor = params.get("cursor");
+  if (cursor !== null && (!params.has("revision") || !/^\d{1,9}$/.test(cursor)))
+    return staleAttempt();
+  const loaded = await loadPage(
+    store,
+    test,
+    current,
+    cursor === null ? undefined : Number(cursor),
+  );
+  if (!loaded || loaded.rows.some(({ doc }) => !store.belongs(doc.fields)))
+    return staleAttempt();
+  const { count, page, rows, all } = loaded;
+  if (!count) return missing();
+  if (cursor === null && current) rows.unshift({ doc: current, number: count });
+  const items = rows.map(({ doc, number }) => {
+    const archived = doc !== current;
+    const f = currentGrade(test, doc.fields);
+    const attemptId = archived ? historyAttemptId(doc) : readAttemptId(f)!;
+    const visible = archived ? f.releasedAtArchive?.booleanValue : released;
+    const graded = hasGrade(f) && versionOf(f) === versionOf(test);
+    let state;
+    if (!archived && f.status?.stringValue === "active")
+      state = answersClosed(test, f, now) ? "expired" : "active";
+    else if (!graded) state = "ungraded";
+    else if (visible) state = "released";
+    else if (!archived) state = "pending";
+    else state = visible === false ? "unreleased" : "unknown";
+    // O‘quvchi uchun faqat ochiq maydonlarni ajratamiz. Ichki hujjat tarqatilmaydi.
+    const show = graded && (teacher || visible === true);
+    return {
+      attemptId,
+      number,
+      state,
+      score: show ? Number(f.score.integerValue) : null,
+      ...(show && { total: Number(f.total.integerValue) }),
+      ...(teacher && {
+        ...(archived && { archiveId: archiveId(doc) }),
+        ...timingDetails(f),
+        canReview: f.status?.stringValue === "submitted",
+      }),
+    };
+  });
+  let scores;
+  if (cursor === null && current) {
+    scores = all
+      ? finalScores(
+          test,
+          current.fields,
+          released,
+          all.map((doc) => doc.fields),
+        )
+      : await studentScores(
+          env,
+          store.root,
+          test,
+          current.fields,
+          released,
+          undefined,
+          store.readTime,
+        );
+  }
+  const final = scores?.finalResult;
+  return Response.json(
+    {
+      items,
+      count,
+      revision,
+      nextCursor: page > 0 ? String(page - 1) : null,
+      ...(cursor === null && {
+        scorePolicy: scorePolicyOf(test),
+        finalResult: final
+          ? {
+              attemptId: final.attemptId,
+              score: final.score,
+              total: final.total,
+            }
+          : null,
+        finalUnavailable: scores?.finalUnavailable,
+      }),
+    },
+    { headers: { "Cache-Control": "private, no-store" } },
+  );
+}
