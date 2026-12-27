@@ -17,9 +17,10 @@ const teacher = "teacher1";
 const student = "student1";
 const groupId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const str = (stringValue) => ({ stringValue });
-const request = (method, id, body) =>
+const request = (method, id, body, revision) =>
   new Request("https://quiz.invalid/?id=" + id, {
     method,
+    headers: revision ? { "X-Question-Revision": revision } : {},
     body: JSON.stringify(body),
   });
 const save = (body, id) =>
@@ -74,6 +75,114 @@ async function setup(t) {
   };
   return { db, body };
 }
+
+const edit = (id, revision, text = "Updated", owner = teacher) =>
+  createQuestion(
+    request(
+      "PUT",
+      id,
+      {
+        text,
+        topic: "Algebra",
+        type: "single",
+        options: ["A", "B"],
+        correct: [0],
+      },
+      revision,
+    ),
+    env,
+    owner,
+  );
+const remove = (id, revision, owner = teacher) =>
+  deleteQuestion(request("DELETE", id, undefined, revision), env, owner);
+
+test("old tabs cannot overwrite or delete a saved question, or recreate a deleted one", async (t) => {
+  const { body } = await setup(t);
+  const [id] = body.questionIds;
+  const before = body.questionVersions[id];
+  await ok(await edit(id, before));
+  for (const revision of [before, undefined]) {
+    assert.equal((await edit(id, revision, "Stale")).status, 409);
+    assert.equal((await remove(id, revision)).status, 409);
+  }
+  const current = (await ok(await listQuestions(env, teacher))).find(
+    (q) => q.id === id,
+  );
+  assert.equal(current.text, "Updated");
+  assert.deepEqual(current.correct, ["a"]);
+  assert.notEqual(current.revision, before);
+  assert.equal(
+    (await edit(id, current.revision, "Other", "other")).status,
+    404,
+  );
+  assert.equal((await remove(id, current.revision, "other")).status, 404);
+  await ok(await remove(id, current.revision));
+  assert.equal((await edit(id, current.revision)).status, 404);
+  assert.equal((await versions())[id], undefined);
+});
+
+for (const method of ["PUT", "DELETE"]) {
+  for (const target of ["answerKeys", "questions"]) {
+    test(
+      method +
+        " cannot race a change to " +
+        target +
+        " between reading and committing",
+      async (t) => {
+        const { db, body } = await setup(t);
+        const [id] = body.questionIds;
+        const path = target + "/" + id;
+        const changed = {
+          ...db.get(path).fields,
+          ...(target === "questions"
+            ? { text: str("Newer") }
+            : { correct: { arrayValue: { values: [str("a")] } } }),
+        };
+        const send = globalThis.fetch;
+        let raced = false;
+        t.mock.method(globalThis, "fetch", async (url, init) => {
+          if (!raced && url.endsWith(":commit")) {
+            raced = true;
+            db.put(path, changed);
+          }
+          return send(url, init);
+        });
+        const action = method === "PUT" ? edit : remove;
+        const before = body.questionVersions[id];
+        assert.equal((await action(id, before)).status, 409);
+        assert.ok(raced);
+        const after = (await versions())[id];
+        assert.notEqual(before, after);
+        assert.equal((await action(id, before)).status, 409);
+        assert.deepEqual(db.get(path).fields, changed);
+        assert.equal(
+          db.get("questions/" + id).fields.text.stringValue,
+          target === "questions" ? "Newer" : "Birinchi",
+        );
+        assert.equal(
+          db.get("answerKeys/" + id).fields.correct.arrayValue.values[0]
+            .stringValue,
+          target === "answerKeys" ? "a" : "b",
+        );
+      },
+    );
+  }
+}
+
+test("a missing key can be repaired only from a fresh bank view", async (t) => {
+  const { db, body } = await setup(t);
+  const id = crypto.randomUUID();
+  db.put("questions/" + id, db.get("questions/" + body.questionIds[0]).fields);
+  const row = (await ok(await listQuestions(env, teacher))).find(
+    (q) => q.id === id,
+  );
+  assert.equal(row.version, null);
+  assert.ok(row.revision);
+  assert.equal((await edit(id, undefined)).status, 409);
+  await ok(await edit(id, row.revision));
+  assert.ok((await versions())[id]);
+  assert.equal((await remove(id, row.revision)).status, 409);
+});
 
 test("duplicate options are rejected before creating a question or replacing its key", async (t) => {
   const { db, body } = await setup(t);
@@ -133,13 +242,18 @@ test("a legacy duplicate blocks publication until the repaired question is revie
   assert.equal(db.get("testContent/" + id), undefined);
   await ok(
     await createQuestion(
-      request("PUT", q, {
-        topic: "Algebra",
-        text: "Q",
-        type: "single",
-        options: ["A", "C"],
-        correct: [1],
-      }),
+      request(
+        "PUT",
+        q,
+        {
+          topic: "Algebra",
+          text: "Q",
+          type: "single",
+          options: ["A", "C"],
+          correct: [1],
+        },
+        body.questionVersions[q],
+      ),
       env,
       teacher,
     ),
@@ -324,7 +438,10 @@ test("deleted questions keep their slot until the teacher removes them", async (
   const { body } = await setup(t);
   const { id } = await ok(await save(body));
   await ok(
-    await deleteQuestion(request("DELETE", body.questionIds[0]), env, teacher),
+    await remove(
+      body.questionIds[0],
+      body.questionVersions[body.questionIds[0]],
+    ),
   );
   await ok(await save({ ...body, title: "Renamed" }, id));
   const pending = await ok(await draft(id));

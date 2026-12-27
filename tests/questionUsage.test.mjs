@@ -42,17 +42,16 @@ async function fixture(t, kind = "control", mode = "full") {
     key = qid,
     correct = [1],
   ) => {
-    const result = await ok(
-      await createQuestion(
-        req(
-          key,
-          { text, topic: "More", options, type: "single", correct },
-          key ? "PUT" : "POST",
-        ),
-        env,
-        teacher,
-      ),
+    const request = req(
+      key,
+      { text, topic: "More", options, type: "single", correct },
+      key ? "PUT" : "POST",
     );
+    if (key) {
+      const current = (await bank()).find((q) => q.id === key);
+      request.headers.set("X-Question-Revision", current.revision);
+    }
+    const result = await ok(await createQuestion(request, env, teacher));
     const q = (await bank()).find((q) => q.id === result.id);
     return { questionIds: [q.id], questionVersions: { [q.id]: q.version } };
   };

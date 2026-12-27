@@ -1,6 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
+import { isId } from "./draft";
 import { bankHistory, questionPrint, usageTests } from "./questionUsage";
 
 const fail = (error: string, status = 400) =>
@@ -26,18 +27,71 @@ export function optionError(options: string[]) {
   }
 }
 
-async function isOwner(env: Env & ServiceEnv, id: string, teacherId: string) {
-  if (!/^[0-9a-f-]{36}$/.test(id)) return false;
+const conflict = () =>
+  fail(
+    "Savol yoki javob kaliti o'zgargan. Ro'yxatdan yangilangan savolni tekshiring.",
+    409,
+  );
+
+async function writeTarget(
+  request: Request,
+  env: Env & ServiceEnv,
+  teacherId: string,
+) {
+  const creating = request.method === "POST";
+  const id = creating
+    ? crypto.randomUUID()
+    : (new URL(request.url).searchParams.get("id") ?? "");
+  if (!isId(id)) return fail("Savol topilmadi", 404);
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const questionPath = `${root}/questions/${id}`;
+  const keyPath = `${root}/answerKeys/${id}`;
+  const target = { id, questionPath, keyPath };
+  if (creating)
+    return { ...target, question: { exists: false }, key: { exists: false } };
+
   const response = await firestore(env, "batchGet", {
-    documents: [
-      `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/questions/${id}`,
-    ],
+    documents: [questionPath, keyPath],
+    mask: { fieldPaths: ["teacherId"] },
   });
   if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const [row] = (await response.json()) as {
-    found?: { fields: { teacherId: { stringValue: string } } };
+  const rows = (await response.json()) as {
+    found?: { name: string; updateTime: string; fields: Fields };
   }[];
-  return row.found?.fields.teacherId.stringValue === teacherId;
+  const question = rows.find((row) => row.found?.name === questionPath)?.found;
+  const key = rows.find((row) => row.found?.name === keyPath)?.found;
+  if (
+    question?.fields?.teacherId?.stringValue !== teacherId ||
+    (key && key.fields?.teacherId?.stringValue !== teacherId)
+  )
+    return fail("Savol topilmadi", 404);
+  if (
+    request.headers.get("X-Question-Revision") !==
+    questionVersion(question, key)
+  )
+    return conflict();
+
+  // Tekshiruvdan keyin ham ikkala hujjat o'zgarmagan bo'lishi kerak.
+  return {
+    ...target,
+    question: { updateTime: question.updateTime },
+    key: key ? { updateTime: key.updateTime } : { exists: false },
+  };
+}
+
+async function writeError(response: Response, message: string) {
+  if (response.status === 409) return conflict();
+  if (response.status === 400 || response.status === 404) {
+    const data = (await response.json().catch(() => null)) as {
+      error?: { status?: string };
+    } | null;
+    if (
+      data?.error?.status === "FAILED_PRECONDITION" ||
+      data?.error?.status === "NOT_FOUND"
+    )
+      return conflict();
+  }
+  return fail(message, 500);
 }
 
 export async function deleteQuestion(
@@ -45,17 +99,15 @@ export async function deleteQuestion(
   env: Env & ServiceEnv,
   teacherId: string,
 ) {
-  const id = new URL(request.url).searchParams.get("id") ?? "";
-  if (!(await isOwner(env, id, teacherId))) return fail("Savol topilmadi", 404);
-
-  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const target = await writeTarget(request, env, teacherId);
+  if (target instanceof Response) return target;
   const response = await firestore(env, "commit", {
     writes: [
-      { delete: `${root}/questions/${id}` },
-      { delete: `${root}/answerKeys/${id}` },
+      { delete: target.questionPath, currentDocument: target.question },
+      { delete: target.keyPath, currentDocument: target.key },
     ],
   });
-  if (!response.ok) return fail("Savol o'chirilmadi", 500);
+  if (!response.ok) return writeError(response, "Savol o'chirilmadi");
   return Response.json({ ok: true });
 }
 
@@ -98,22 +150,16 @@ export async function createQuestion(
   if (type === "single" && correct.length !== 1)
     return fail("Bitta to'g'ri javob belgilang");
 
-  const existingId = new URL(request.url).searchParams.get("id");
-  if (
-    request.method === "PUT" &&
-    !(await isOwner(env, existingId ?? "", teacherId))
-  ) {
-    return fail("Savol topilmadi", 404);
-  }
-  const id = request.method === "PUT" ? existingId! : crypto.randomUUID();
-  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const target = await writeTarget(request, env, teacherId);
+  if (target instanceof Response) return target;
   const optionId = (index: number) => "abcdef"[index];
 
   const response = await firestore(env, "commit", {
     writes: [
       {
+        currentDocument: target.question,
         update: {
-          name: `${root}/questions/${id}`,
+          name: target.questionPath,
           fields: {
             teacherId: text(teacherId),
             topic: text(topic),
@@ -132,8 +178,9 @@ export async function createQuestion(
         },
       },
       {
+        currentDocument: target.key,
         update: {
-          name: `${root}/answerKeys/${id}`,
+          name: target.keyPath,
           fields: {
             teacherId: text(teacherId),
             correct: {
@@ -144,9 +191,9 @@ export async function createQuestion(
       },
     ],
   });
-  if (!response.ok) return fail("Savol saqlanmadi", 500);
+  if (!response.ok) return writeError(response, "Savol saqlanmadi");
 
-  return Response.json({ id }, { status: 201 });
+  return Response.json({ id: target.id }, { status: 201 });
 }
 
 type Value = {
@@ -159,9 +206,9 @@ type Fields = Record<string, Value>;
 // Savol va kalit alohida hujjatlar. Ikkalasining ham versiyasi muhim.
 export function questionVersion(
   question: { updateTime: string },
-  key: { updateTime: string },
+  key?: { updateTime: string },
 ) {
-  return `${question.updateTime}|${key.updateTime}`;
+  return `${question.updateTime}|${key?.updateTime ?? "missing"}`;
 }
 
 export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
@@ -209,9 +256,11 @@ export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
       questions.map(async (question) => {
         const { id, fields } = question;
         const key = keysById.get(id);
-        const version = key ? questionVersion(question, key) : null;
+        const revision = questionVersion(question, key);
+        const version = key ? revision : null;
         return {
           id,
+          revision,
           version,
           usage: history({
             id,

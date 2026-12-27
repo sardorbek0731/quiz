@@ -5,6 +5,7 @@ import { QuestionUsage, type Usage } from "./QuestionUsage";
 interface Question {
   usage: Usage[];
   id: string;
+  revision: string;
   topic: string;
   text: string;
   type: "single" | "multiple";
@@ -15,7 +16,7 @@ interface Question {
 export function QuestionBank() {
   const [questions, setQuestions] = useState<Question[] | null>(null);
   const [version, setVersion] = useState(0);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Question | null>(null);
   const [topic, setTopic] = useState("");
   const [text, setText] = useState("");
   const [type, setType] = useState<Question["type"]>("single");
@@ -25,23 +26,30 @@ export function QuestionBank() {
   const [message, setMessage] = useState("");
 
   useEffect(() => {
+    let active = true;
     api("/api/teacher/questions")
       .then(async (response) => {
         if (!response.ok) throw new Error();
-        setQuestions(await response.json());
+        const rows = await response.json();
+        if (active) setQuestions(rows);
       })
-      .catch(() => setMessage("Savollarni yuklab bo'lmadi"));
+      .catch(() => {
+        if (active) setMessage("Savollarni yuklab bo'lmadi");
+      });
+    return () => {
+      active = false;
+    };
   }, [version]);
 
   function resetForm() {
-    setEditingId(null);
+    setEditing(null);
     setText("");
     setOptions(["", ""]);
     setCorrect([]);
   }
 
   function startEdit(question: Question) {
-    setEditingId(question.id);
+    setEditing(question);
     setTopic(question.topic);
     setText(question.text);
     setType(question.type);
@@ -71,18 +79,29 @@ export function QuestionBank() {
     );
   }
 
+  async function showError(response: Response) {
+    const data = (await response.json()) as { error: string };
+    setMessage(data.error);
+    // Ro'yxat yangilansa ham, tahrirdagi matn o'z versiyasida qoladi.
+    if (response.status === 409 || response.status === 404)
+      setVersion((v) => v + 1);
+  }
+
   async function save() {
     if (!correct.length) return setMessage("To'g'ri javobni belgilang");
     setBusy(true);
     setMessage("");
     try {
       const response = await api(
-        editingId
-          ? `/api/teacher/questions?id=${editingId}`
+        editing
+          ? `/api/teacher/questions?id=${editing.id}`
           : "/api/teacher/questions",
         {
-          method: editingId ? "PUT" : "POST",
-          headers: { "Content-Type": "application/json" },
+          method: editing ? "PUT" : "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(editing && { "X-Question-Revision": editing.revision }),
+          },
           body: JSON.stringify({ topic, text, type, options, correct }),
         },
       );
@@ -91,8 +110,7 @@ export function QuestionBank() {
         setMessage("Savol saqlandi ✅");
         setVersion((v) => v + 1);
       } else {
-        const data = (await response.json()) as { error: string };
-        setMessage(data.error);
+        await showError(response);
       }
     } catch {
       setMessage("Server bilan bog'lanib bo'lmadi");
@@ -100,17 +118,21 @@ export function QuestionBank() {
     setBusy(false);
   }
 
-  async function remove(id: string) {
+  async function remove({ id, revision }: Question) {
     if (!confirm("Savol o'chirilsinmi?")) return;
     setBusy(true);
     try {
       const response = await api(`/api/teacher/questions?id=${id}`, {
         method: "DELETE",
+        headers: { "X-Question-Revision": revision },
       });
-      if (!response.ok) throw new Error();
-      if (editingId === id) resetForm();
-      setMessage("Savol o'chirildi");
-      setVersion((v) => v + 1);
+      if (response.ok) {
+        if (editing?.id === id) resetForm();
+        setMessage("Savol o'chirildi");
+        setVersion((v) => v + 1);
+      } else {
+        await showError(response);
+      }
     } catch {
       setMessage("Savol o'chirilmadi");
     }
@@ -119,8 +141,9 @@ export function QuestionBank() {
 
   return (
     <div>
-      <h2>{editingId ? "Savolni tahrirlash" : "Yangi savol"}</h2>
+      <h2>{editing ? "Savolni tahrirlash" : "Yangi savol"}</h2>
       <input
+        disabled={busy}
         placeholder="Mavzu"
         value={topic}
         maxLength={60}
@@ -128,6 +151,7 @@ export function QuestionBank() {
       />
       <br />
       <textarea
+        disabled={busy}
         placeholder="Savol matni"
         value={text}
         maxLength={1000}
@@ -135,6 +159,7 @@ export function QuestionBank() {
       />
       <br />
       <select
+        disabled={busy}
         value={type}
         onChange={(e) => {
           setType(e.target.value as Question["type"]);
@@ -148,11 +173,13 @@ export function QuestionBank() {
       {options.map((option, index) => (
         <div key={index}>
           <input
+            disabled={busy}
             type={type === "single" ? "radio" : "checkbox"}
             checked={correct.includes(index)}
             onChange={() => toggle(index)}
           />
           <input
+            disabled={busy}
             placeholder={`${index + 1}-variant`}
             value={option}
             maxLength={300}
@@ -163,13 +190,15 @@ export function QuestionBank() {
             }
           />
           {options.length > 2 && (
-            <button onClick={() => removeOption(index)}>✕</button>
+            <button disabled={busy} onClick={() => removeOption(index)}>
+              ✕
+            </button>
           )}
         </div>
       ))}
 
       <button
-        disabled={options.length >= 6}
+        disabled={busy || options.length >= 6}
         onClick={() => setOptions([...options, ""])}
       >
         Variant qo'shish
@@ -177,7 +206,11 @@ export function QuestionBank() {
       <button disabled={busy} onClick={save}>
         {busy ? "Kutilmoqda..." : "Savolni saqlash"}
       </button>
-      {editingId && <button onClick={resetForm}>Bekor qilish</button>}
+      {editing && (
+        <button disabled={busy} onClick={resetForm}>
+          Bekor qilish
+        </button>
+      )}
       {message && <p>{message}</p>}
 
       <h2>Savollar banki ({questions?.length ?? "..."})</h2>
@@ -189,7 +222,7 @@ export function QuestionBank() {
             <button disabled={busy} onClick={() => startEdit(question)}>
               Tahrirlash
             </button>
-            <button disabled={busy} onClick={() => remove(question.id)}>
+            <button disabled={busy} onClick={() => remove(question)}>
               O'chirish
             </button>
             <ul>
