@@ -14,9 +14,43 @@ async function receive(
   return { response, data };
 }
 
+type AnswerSave = { changeId: string; remaining: number };
+
+// Oxirgi soniyalarda tasdiq kechiksa, ayni tanlovni bir marta takrorlaymiz.
+// Birinchi yozuv hali serverda saqlanayotgan bo‘lishi mumkin.
+async function saveNearDeadline(
+  send: () => ReturnType<typeof receive>,
+  { changeId, remaining }: AnswerSave,
+) {
+  const first = send();
+  if (remaining <= 0 || remaining > 5000) return first;
+  let timer: ReturnType<typeof setTimeout>;
+  const delay = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, Math.min(1000, remaining / 2));
+  });
+  const early = await Promise.race([first, delay]).finally(() =>
+    clearTimeout(timer),
+  );
+  if (early) return early;
+
+  const retry = send();
+  const confirmed = async (request: typeof first) => {
+    const result = await request;
+    if (!result.response.ok || result.data?.revision !== changeId)
+      throw new Error("Javob tasdiqlanmadi");
+    return result;
+  };
+  // Bitta xato ikkinchi so‘rovning tasdig‘ini yo‘qotmasin. Ikkalasi ham
+  // tasdiqlanmasa, odatdagi xato va ziddiyat tekshiruvlari ishlaydi.
+  return Promise.any([confirmed(first), confirmed(retry)]).catch(() =>
+    first.catch(() => retry),
+  );
+}
+
 export type ReadAttempt = (
   path: string,
   init: RequestInit,
+  answer?: AnswerSave,
 ) => ReturnType<typeof receive>;
 
 export function attemptRequests(send: Send) {
@@ -52,17 +86,19 @@ export function attemptRequests(send: Send) {
         () => controller.abort(new DOMException("Timeout", "TimeoutError")),
         timeout,
       );
-      const cancelled = new Promise<never>((_, reject) =>
-        signal.addEventListener("abort", () => reject(signal.reason), {
-          once: true,
-        }),
-      );
       try {
-        await task(async (path, init) => {
-          const result = await Promise.race([
-            receive(send, signal, path, init),
-            cancelled,
-          ]);
+        await task(async (path, init, answer) => {
+          const cancelled = new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            }),
+          );
+          const once = () =>
+            Promise.race([receive(send, signal, path, init), cancelled]);
+          const result =
+            answer && init.method === "PUT"
+              ? await saveNearDeadline(once, answer)
+              : await once();
           signal.throwIfAborted();
           return result;
         });
@@ -71,6 +107,8 @@ export function attemptRequests(send: Send) {
           throw error;
       } finally {
         clearTimeout(timer);
+        // Tasdiq olingach hali kutilayotgan ikkinchi so‘rovni to‘xtatamiz.
+        controller.abort();
         if (active.get(key) === controller) active.delete(key);
       }
     },

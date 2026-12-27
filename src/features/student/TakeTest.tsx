@@ -287,6 +287,10 @@ export function TakeTest({
                   },
                   body: JSON.stringify(change),
                 },
+                {
+                  changeId: change.changeId,
+                  remaining: end.current - performance.now(),
+                },
               );
               if (response.status === 412) return setStale(true);
               if (response.status === 404) return setCancelled(true);
