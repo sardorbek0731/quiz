@@ -1,7 +1,7 @@
 import { isCurrentAttempt, readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import type { Env } from "./auth";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 import { allGradesReady } from "./gradeReadiness";
 import { evaluateAnswers, gradingKey, type GradingKey } from "./evaluation";
 import { attemptDeadline, gradingDue } from "./timing";
@@ -75,8 +75,7 @@ async function hasAttempt(
       select: { fields: [{ fieldPath: "status" }] },
     },
   });
-  if (!response.ok) throw new Error("Urinishlarni tekshirib bo'lmadi");
-  const rows = (await response.json()) as { document?: Doc }[];
+  const rows = await firestoreRows<{ document?: Doc }>(response);
   return rows.some((row) => row.document);
 }
 
@@ -396,15 +395,18 @@ async function releaseNextBatch(
     if (!rows.some((r) => r.found?.name === gate || r.missing === gate))
       return "retry";
     if (!sameSubmission(selected, rows, test)) return "retry";
-    const active = await firestore(env, "runQuery", {
-      transaction,
-      structuredQuery: attemptsQuery(testId, batchSize + 1),
-    });
-    if (!active.ok) return "retry";
-    const attempts = (await active.json()) as { document?: Doc }[];
-    const pending = attempts.flatMap((r) => (r.document ? [r.document] : []));
-    // Tarix va hisobot tayyor baholarni mustahkamlaydi, urinishlarni tugatmaydi.
-    if (!allowGrading && pending.length) return "waiting";
+    // Tarix va hisobotga bitta faol urinishning holati kifoya.
+    let pending: Doc[] = [];
+    if (!allowGrading) {
+      if (await hasAttempt(env, testId, { transaction })) return "waiting";
+    } else {
+      const active = await firestore(env, "runQuery", {
+        transaction,
+        structuredQuery: attemptsQuery(testId, batchSize + 1),
+      });
+      const attempts = await firestoreRows<{ document?: Doc }>(active);
+      pending = attempts.flatMap((r) => r.document ?? []);
+    }
     const now = Date.now();
     const expired = pending.filter((doc) =>
       gradingDue(test.fields, doc.fields, now),

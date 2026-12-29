@@ -45,17 +45,20 @@ function timingDetails(f: Fields) {
   };
 }
 
-async function visibleNow(
+async function historyVisibility(
   env: Env & ServiceEnv,
   store: HistoryStore,
   test: Fields,
   current: Doc | undefined,
   now: number,
+  opening: boolean,
 ) {
   if (!current || !hasGrade(currentGrade(test, current.fields))) return false;
   if (isReleased(test, current.fields, now, false)) return true;
   if (!isReleased(test, current.fields, now, true)) return false;
   if (!store.readTime) return null;
+  // Birinchi ochishda guruhni resultWait e’lon tranzaksiyasida tekshiradi.
+  if (opening) return "confirm" as const;
   try {
     return await readyAt(env, store.testId, test, store.readTime);
   } catch {
@@ -209,15 +212,17 @@ export async function attemptHistory(
   )
     return staleAttempt();
   const now = snapshotTime(store.readTime);
-  let visibility = await visibleNow(env, store, test, current, now);
+  let visibility = await historyVisibility(
+    env,
+    store,
+    test,
+    current,
+    now,
+    opening,
+  );
   // GET faqat o‘qiydi. Birinchi sahifani ochishda yangi davrni qayd etib,
   // sahifalash va yakuniy ball uchun bitta yangi nusxa olamiz.
-  if (
-    opening &&
-    current &&
-    visibility &&
-    !isReleased(test, current.fields, now, false)
-  ) {
+  if (visibility === "confirm" && current) {
     const wait = allowConfirm
       ? await resultWait(
           env,

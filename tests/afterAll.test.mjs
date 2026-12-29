@@ -655,7 +655,7 @@ for (const failure of ["offline", "truncated", "noCount", "duplicate"]) {
   );
 }
 
-test("one thousand grades across the entire 0 to 100 range stay in Firestore, one damaged sheet blocks the round", async (t) => {
+test("one thousand grades stay in Firestore, owners are read once only when all scores are ready", async (t) => {
   const f = await prepare(t);
   const test = f.testFields();
   const ids = test.questionIds.arrayValue.values;
@@ -700,21 +700,28 @@ test("one thousand grades across the entire 0 to 100 range stay in Firestore, on
   }
   f.at("11:00");
   const send = globalThis.fetch;
-  let counts = 0,
-    downloaded = 0;
+  let counts = 0;
+  const ownership = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const body = JSON.parse(init.body);
     const response = await send(url, init);
     if (url.endsWith(":runAggregationQuery")) counts++;
     if (body.structuredQuery?.from[0].collectionId === "attempts") {
       const rows = await response.clone().json();
-      downloaded += rows.filter((r) => r.document).length;
+      const docs = rows.filter((r) => r.document);
+      if (docs.length)
+        ownership.push({
+          query: body.structuredQuery,
+          transaction: body.transaction,
+          docs,
+        });
     }
     return response;
   });
   delete f.fields("s999").score;
   assert.equal((await f.view()).score, null);
   assert.equal(f.record(), undefined);
+  assert.equal(ownership.length, 0);
   f.fields("s999").score = { integerValue: "100" };
   const before = counts;
   assert.equal((await f.view()).score, 1);
@@ -723,7 +730,22 @@ test("one thousand grades across the entire 0 to 100 range stay in Firestore, on
   assert.equal((await f.view()).score, 1);
   assert.equal((await f.history()).items[0].score, 1);
   assert.equal(counts, saved);
-  assert.equal(downloaded, 0);
+  assert.equal(ownership.length, 10);
+  assert.ok(ownership[0].transaction);
+  const names = new Set();
+  for (const { query, transaction, docs } of ownership) {
+    assert.equal(transaction, ownership[0].transaction);
+    assert.equal(query.limit, 100);
+    assert.deepEqual(query.select.fields.map((f) => f.fieldPath).sort(), [
+      "attemptId",
+      "startedAt",
+      "studentId",
+      "teacherId",
+      "testId",
+    ]);
+    for (const { document } of docs) names.add(document.name);
+  }
+  assert.equal(names.size, 1000);
 });
 
 test("legacy version-one sheets use narrow pages, incomplete pages keep the round closed", async (t) => {
@@ -749,10 +771,7 @@ test("legacy version-one sheets use narrow pages, incomplete pages keep the roun
       assert.ok(q.limit <= 100);
       assert.ok(
         q.select.fields.every(
-          (c) =>
-            !["answers", "order", "teacherId", "studentId"].includes(
-              c.fieldPath,
-            ),
+          (c) => !["answers", "order", "answerRevisions"].includes(c.fieldPath),
         ),
       );
       if (truncated && q.startAt) return Response.json([]);
@@ -799,6 +818,149 @@ for (const [label, damage] of [
     },
   );
 }
+for (const [issue, damage] of [
+  [
+    "different student",
+    (s) => {
+      s.studentId.stringValue = "c";
+    },
+  ],
+  [
+    "different teacher",
+    (s) => {
+      s.teacherId.stringValue = "elsewhere";
+    },
+  ],
+  [
+    "missing student",
+    (s) => {
+      delete s.studentId;
+    },
+  ],
+  [
+    "unidentifiable attempt",
+    (s) => {
+      delete s.attemptId;
+      delete s.startedAt;
+    },
+  ],
+  [
+    "misplaced legacy grade",
+    (s) => {
+      delete s.keyVersion;
+      delete s.teacherId;
+      s.studentId.stringValue = "c";
+    },
+  ],
+]) {
+  test(
+    "afterAll verifies ownership before the first release: " + issue,
+    async (t) => {
+      const f = await prepare(t);
+      await f.submit("b");
+      const original = structuredClone(f.fields("b"));
+      damage(f.fields("b"));
+      f.at("11:01");
+      const report = await openReport(f);
+      assert.equal(report.students.find((s) => s.uid === "a").released, false);
+      assert.equal(report.analysis.revision, null);
+      assert.equal((await openHistory(f)).items[0].score, null);
+      await f.hidden();
+      assert.equal(f.record(), undefined);
+      assert.equal(f.testFields().resultsRound, undefined);
+      f.db.put(f.path("b"), original);
+      assert.equal((await f.view()).score, 1);
+      assert.equal((await f.history("b")).items[0].score, 1);
+      assert.equal(f.testFields().resultsRound.integerValue, "1");
+    },
+  );
+}
+
+for (const interruption of ["count", "owners", "short"]) {
+  test(
+    "afterAll never releases with an incomplete ownership check: " +
+      interruption,
+    async (t) => {
+      const f = await prepare(t);
+      await f.submit("b");
+      f.at("11:00");
+      const send = globalThis.fetch;
+      const hook = t.mock.method(globalThis, "fetch", async (url, init) => {
+        const body = JSON.parse(init.body);
+        const response = await send(url, init);
+        const q = body.structuredQuery;
+        if (
+          interruption === "count"
+            ? url.endsWith(":runAggregationQuery")
+            : q?.from[0].collectionId === "attempts" && q.orderBy
+        ) {
+          const rows = await response.json();
+          return Response.json(
+            interruption === "short"
+              ? rows.slice(0, 1)
+              : [...rows, { error: { status: "UNAVAILABLE" } }],
+          );
+        }
+        return response;
+      });
+      assert.equal((await f.view()).score, null);
+      assert.equal((await f.history()).items[0].score, null);
+      assert.equal(f.record(), undefined);
+      hook.mock.restore();
+      assert.equal((await f.view()).score, 1);
+      assert.equal(f.testFields().resultsRound.integerValue, "1");
+    },
+  );
+}
+
+test("a wrong owner on a later page blocks the next round without hiding an earlier one", async (t) => {
+  const f = await prepare(t);
+  f.at("11:00");
+  assert.equal((await f.view()).score, 1);
+  const journal = structuredClone(f.record());
+  await ok(await f.edit(f.id, "12:00"));
+  await f.submit("b");
+  for (let i = 0; i < 105; i++) {
+    const uid = "z" + String(i).padStart(3, "0");
+    f.db.put(f.path(uid), {
+      ...f.fields("b"),
+      studentId: { stringValue: uid },
+      attemptId: { stringValue: crypto.randomUUID() },
+    });
+  }
+  f.fields("z104").studentId.stringValue = "z103";
+  f.at("12:01");
+  await f.hidden("b");
+  assert.equal((await f.view()).score, 1);
+  assert.deepEqual(f.record(), journal);
+  assert.equal(f.record(2), undefined);
+  f.fields("z104").studentId.stringValue = "z104";
+  assert.equal((await f.view("b")).score, 1);
+  assert.equal(f.testFields().resultsRound.integerValue, "2");
+});
+
+test("opening history checks owners once, inside the release transaction only", async (t) => {
+  const f = await prepare(t);
+  await f.submit("b");
+  delete f.fields("b").teacherId;
+  delete f.fields("b").attemptId;
+  f.at("11:01");
+  const checks = [];
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    const q = body.structuredQuery;
+    if (q?.from[0].collectionId === "attempts" && q.orderBy)
+      checks.push(body.transaction);
+    return send(url, init);
+  });
+  assert.equal((await openHistory(f)).items[0].score, 1);
+  assert.equal((await openHistory(f)).items[0].score, 1);
+  assert.equal(checks.length, 1);
+  assert.ok(checks[0]);
+  assert.equal(f.record(2), undefined);
+});
+
 test("the requester cannot release its own invalid score", async (t) => {
   const f = await prepare(t);
   f.fields("a").score.integerValue = "3";

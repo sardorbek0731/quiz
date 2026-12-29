@@ -461,18 +461,33 @@ test("one thousand completed sheets require no per-student rewrite or read of ev
   f.at("11:01");
   const send = globalThis.fetch;
   const writes = [];
+  let ownerPages = 0;
   const monitor = t.mock.method(globalThis, "fetch", async (url, init) => {
     const body = JSON.parse(init.body);
     if (url.endsWith(":commit")) writes.push(...body.writes);
     const q = body.structuredQuery;
     if (q?.from[0].collectionId === "attempts") {
-      assert.equal(q.limit, 1);
-      assert.deepEqual(q.select.fields, [{ fieldPath: "status" }]);
+      if (q.orderBy) {
+        ownerPages++;
+        assert.ok(body.transaction);
+        assert.equal(q.limit, 100);
+        assert.deepEqual(q.select.fields.map((f) => f.fieldPath).sort(), [
+          "attemptId",
+          "startedAt",
+          "studentId",
+          "teacherId",
+          "testId",
+        ]);
+      } else {
+        assert.equal(q.limit, 1);
+        assert.deepEqual(q.select.fields, [{ fieldPath: "status" }]);
+      }
     }
     return send(url, init);
   });
   await ok(await f.edit(f.id, "12:00"));
   monitor.mock.restore();
+  assert.equal(ownerPages, 10);
   assert.equal(writes.length, 4);
   assert.ok(!writes.some((w) => w.update.name.includes("/attempts/")));
   assert.equal(f.fields().resultsRound.integerValue, "1");

@@ -1,6 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
+import { isCurrentAttempt } from "./attemptId";
 import { analysisModeOf } from "./analysisPolicy";
 import { gradingKey, type GradingKey } from "./evaluation";
 import {
@@ -50,8 +51,7 @@ export async function readGroupKey(
     documents: [key, content],
     mask: { fieldPaths: ["keyVersion", "gradeSet", "answers", "questions"] },
   });
-  if (!response.ok) throw new Error("Kalit versiyasi tekshirilmadi.");
-  const rows = (await response.json()) as { found?: Doc }[];
+  const rows = await firestoreRows<{ found?: Doc }>(response);
   const get = (name: string) =>
     rows.find((row) => row.found?.name === name)?.found;
   const keyDoc = get(key);
@@ -112,9 +112,9 @@ export async function allGradesReady(
       }
       throw new Error("Baholar soni tekshirilmadi.");
     }
-    const rows = (await response.json()) as {
+    const rows = await firestoreRows<{
       result?: { aggregateFields?: Fields };
-    }[];
+    }>(response);
     const results = rows.filter((row) => row.result);
     const value = results[0]?.result?.aggregateFields?.sheets?.integerValue;
     if (
@@ -130,8 +130,9 @@ export async function allGradesReady(
   // Ro‘yxatga kirmaganlar va ishlatilmagan ruxsatlar bu yerga tushmaydi.
   const size = await count([]);
   if (size === 0 || size < finishing.size) return false;
+  const testDoc = { name: "tests/" + testId, fields: test };
   const fallback = () =>
-    checkPages(env, matchTest, test, snapshot, finishing, size);
+    checkPages(env, matchTest, testDoc, snapshot, finishing, size, "grades");
   if (total === undefined || total > 100) return fallback();
   try {
     const baseVersion = equals("keyVersion", int(version));
@@ -173,7 +174,20 @@ export async function allGradesReady(
         activeSet,
         equals("stagedGrade.keyVersion", int(version)),
       ]);
-    if (graded + finishing.size === size) return true;
+    if (graded + finishing.size === size) {
+      // Sanash baholarni tekshiradi, lekin studentId va hujjat manzilini
+      // solishtirmaydi. Tugatilayotgan urinishlarni gradeAttempt tekshirgan.
+      if (!graded) return true;
+      return checkPages(
+        env,
+        matchTest,
+        testDoc,
+        snapshot,
+        finishing,
+        size,
+        "owners",
+      );
+    }
     // 1-versiya belgisi yo‘q eski urinishlarni boshqa xatolardan ajratamiz.
     if (
       version === 1 &&
@@ -189,18 +203,22 @@ export async function allGradesReady(
   }
 }
 
-// Eski testda versiya yoki savollar soni saqlanmagan bo‘lishi mumkin.
-// Faqat baho maydonlarini sahifalab o‘qiymiz. To‘liq bo‘lmagan javob
-// yoki uzilgan sahifa e’lon uchun yetarli emas.
+// Odatda faqat urinish egasi va identifikatori kerak. Eski testlar yoki
+// indeks yetishmaganda baholar ham shu sahifada tekshiriladi.
 async function checkPages(
   env: Database,
   where: ReturnType<typeof equals>,
-  test: Fields,
+  test: Pick<Doc, "name" | "fields">,
   snapshot: Snapshot,
   finishing: ReadonlySet<string>,
   size: number,
+  check: "owners" | "grades",
 ) {
   const limit = 100;
+  const fields = ["testId", "studentId", "teacherId", "attemptId", "startedAt"];
+  if (check === "grades")
+    fields.push("status", "score", "total", "keyVersion", "stagedGrade");
+  const select = { fields: fields.map((fieldPath) => ({ fieldPath })) };
   let cursor: string | undefined;
   let seen = 0;
   while (seen < size) {
@@ -209,11 +227,7 @@ async function checkPages(
       structuredQuery: {
         from,
         where,
-        select: {
-          fields: ["status", "score", "total", "keyVersion", "stagedGrade"].map(
-            (fieldPath) => ({ fieldPath }),
-          ),
-        },
+        select,
         orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
         ...(cursor && {
           startAt: { values: [{ referenceValue: cursor }], before: false },
@@ -221,17 +235,22 @@ async function checkPages(
         limit,
       },
     });
-    if (!response.ok) throw new Error("Baholar sahifasi o‘qilmadi.");
-    const rows = (await response.json()) as { document?: Doc }[];
+    const rows = await firestoreRows<{ document?: Doc }>(response);
     const docs = rows.flatMap((r) => (r.document ? [r.document] : []));
     if (docs.length !== Math.min(size - seen, limit))
       throw new Error("Baholar sahifasi to‘liq emas.");
     for (const doc of docs) {
-      if (!doc.name || (cursor && doc.name <= cursor)) return false;
       if (
-        finishing.has(doc.name)
+        !doc.name ||
+        (cursor && doc.name <= cursor) ||
+        !isCurrentAttempt(doc, test)
+      )
+        return false;
+      if (
+        check === "grades" &&
+        (finishing.has(doc.name)
           ? doc.fields.status?.stringValue !== "active"
-          : !validGrade(test, currentGrade(test, doc.fields))
+          : !validGrade(test.fields, currentGrade(test.fields, doc.fields)))
       )
         return false;
       cursor = doc.name;
