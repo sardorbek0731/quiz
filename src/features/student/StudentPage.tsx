@@ -1,59 +1,13 @@
 import { useActionState, useEffect, useState } from "react";
 import { signOut } from "firebase/auth";
-import { AttemptHistory } from "../../shared/AttemptHistory";
+import type { Result } from "../../shared/scorePolicy";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
 import { StudentTests } from "./StudentTests";
-import { StudentAnalysis } from "./StudentAnalysis";
-import { FinalScore, TakeTest, type Attempt, type Result } from "./TakeTest";
+import { StudentResult } from "./StudentResult";
+import { TakeTest, type Attempt } from "./TakeTest";
 import { ChangePassword } from "../auth/ChangePassword";
-
-const waitingMessages = {
-  close: "Testga kirish hali ochiq. Natijani kirish yopilgach tekshiring.",
-  attempts: "Barcha boshlangan urinishlar baholangach natijangiz ko'rinadi.",
-  manual: "O'qituvchi natijalarni e'lon qilgach ballingiz ko'rinadi.",
-  retry:
-    "Javoblaringiz saqlandi. Natijani hozir tekshirib bo'lmadi. Qayta urinib ko'ring.",
-};
-
-function RefreshResult({
-  testId,
-  attemptId,
-  onResult,
-}: {
-  testId: string;
-  attemptId: string;
-  onResult: (result: Result) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function refresh() {
-    setBusy(true);
-    setError("");
-    try {
-      const response = await api(
-        `/api/student/attempt?testId=${testId}&result=1`,
-        { method: "POST", headers: { "X-Attempt-Id": attemptId } },
-      );
-      const data = await response.json();
-      if (response.ok && data.finished) onResult(data);
-      else setError(data.error || "Natija hozircha tayyor emas.");
-    } catch {
-      setError("Server bilan bog'lanib bo'lmadi");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <>
-      <button disabled={busy} onClick={refresh}>
-        {busy ? "Tekshirilmoqda..." : "Natijani yangilash"}
-      </button>
-      {error && <p role="alert">{error}</p>}
-    </>
-  );
-}
 
 interface Group {
   id: string;
@@ -102,78 +56,14 @@ export function StudentPage() {
 
   if (result) {
     return (
-      <div>
-        <h2>{result.title}</h2>
-        {!!result.unconfirmed?.length && (
-          <p role="alert">
-            {result.unconfirmed.join(", ")}-
-            {result.unconfirmed.length === 1 ? "savoldagi" : "savollardagi"}{" "}
-            oxirgi tanlovingiz saqlangani tasdiqlanmadi. Baholashda serverda
-            saqlangan javoblar ishlatildi.
-          </p>
-        )}
-        <FinalScore data={result} />
-        <p>
-          {result.score === null
-            ? "Test yakunlandi. " +
-              (result.waitingFor
-                ? waitingMessages[result.waitingFor]
-                : "Natija hali e'lon qilinmagan.")
-            : `Oxirgi urinishingiz — ${result.score} / ${result.total}`}
-        </p>
-        {result.score !== null && result.correction && (
-          <section aria-label="Natijadagi o‘zgarish">
-            <h3>Oxirgi urinishingiz qayta hisoblandi</h3>
-            <p>
-              Avvalgi ball — {result.correction.before}/{result.total}. Yangi
-              ball — {result.correction.after}/{result.total} (
-              {result.correction.after > result.correction.before ? "+" : ""}
-              {result.correction.after - result.correction.before}).
-            </p>
-            <p>Javoblar kalitining {result.correction.version}-versiyasi</p>
-          </section>
-        )}
-        {result.score !== null && result.analysis && (
-          <StudentAnalysis
-            key={result.analysis.version}
-            testId={result.testId}
-            attemptId={result.attemptId}
-            title="Oxirgi urinish"
-            analysis={result.analysis}
-          />
-        )}
-        <AttemptHistory
-          key={[
-            result.attemptId,
-            result.analysis?.mode,
-            result.keyVersion,
-            result.score,
-            result.finalResult?.attemptId,
-            result.finalResult?.keyVersion,
-          ].join("-")}
-          testId={result.testId}
-          attemptId={result.attemptId}
-        />
-        <RefreshResult
-          testId={result.testId}
-          attemptId={result.attemptId}
-          onResult={(updated) =>
-            setResult((current) =>
-              current === result
-                ? { ...updated, unconfirmed: current.unconfirmed }
-                : current,
-            )
-          }
-        />
-        <button
-          onClick={() => {
-            setResult(null);
-            setAttempt(null);
-          }}
-        >
-          Orqaga
-        </button>
-      </div>
+      <StudentResult
+        key={result.attemptId}
+        initial={result}
+        onBack={() => {
+          setResult(null);
+          setAttempt(null);
+        }}
+      />
     );
   }
   if (attempt) {

@@ -1,12 +1,13 @@
 import { Fragment, useState } from "react";
 import { api } from "./api";
-import { scoreLabels, type ScorePolicy } from "./scorePolicy";
+import { scoreLabels, type Result, type ScorePolicy } from "./scorePolicy";
 import { AttemptReview } from "../features/teacher/AttemptReview";
 import { StudentAnalysis } from "../features/student/StudentAnalysis";
 import type { AvailableAnalysis } from "./analysisMode";
 
 const labels = {
   active: "Davom etmoqda",
+  finalizing: "Yakunlanmoqda — oxirgi javoblar tekshirilmoqda",
   expired: "Vaqt tugagan, tekshirilmoqda",
   ungraded: "Bahosi aniqlanmagan",
   released: "E’lon qilingan",
@@ -34,6 +35,7 @@ interface History {
   count: number;
   scorePolicy: ScorePolicy;
   finalResult: { attemptId: string; score: number; total: number } | null;
+  finalAttemptNumber?: number;
   finalUnavailable?: boolean;
   revision: string;
   nextCursor: string | null;
@@ -53,19 +55,27 @@ export function AttemptHistory({
   testId,
   studentId,
   attemptId,
+  resultView,
 }: {
   testId: string;
   studentId?: string;
   attemptId: string;
+  resultView?: {
+    refreshing: boolean;
+    onLoading: (loading: boolean) => void;
+    onResult: (result: Result) => void;
+  };
 }) {
   const [data, setData] = useState<History | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const disabled = busy || resultView?.refreshing;
   const url = studentId
     ? `/api/teacher/history?testId=${testId}&studentId=${studentId}`
     : `/api/student/history?testId=${testId}`;
   async function load(previous?: History) {
+    resultView?.onLoading(true);
     setBusy(true);
     setError("");
     setSelected(null);
@@ -75,15 +85,12 @@ export function AttemptHistory({
           cursor: previous.nextCursor!,
           revision: previous.revision,
         })
-      : "";
+      : "&confirmRelease=1" + (resultView ? "&withResult=1" : "");
     try {
-      const response = await api(
-        url + (previous ? page : "&confirmRelease=1"),
-        {
-          method: previous ? "GET" : "POST",
-          headers: { "X-Attempt-Id": attemptId },
-        },
-      );
+      const response = await api(url + page, {
+        method: previous ? "GET" : "POST",
+        headers: { "X-Attempt-Id": attemptId },
+      });
       const value = await response.json();
       if (!response.ok) {
         setData(null);
@@ -94,11 +101,27 @@ export function AttemptHistory({
           nextCursor: value.nextCursor,
           items: [...previous.items, ...value.items],
         });
-      } else setData(value);
+      } else {
+        if (resultView) {
+          const result = value.result;
+          if (
+            !result?.finished ||
+            result.testId !== testId ||
+            result.attemptId !== attemptId
+          ) {
+            setData(null);
+            setError("Natija o‘zgardi. Natijani yangilang.");
+            return;
+          }
+          resultView.onResult(result);
+        }
+        setData(value);
+      }
     } catch {
       setError("Tarixni yuklab bo‘lmadi. Qayta urinib ko‘ring.");
     } finally {
       setBusy(false);
+      resultView?.onLoading(false);
     }
   }
   const final = data?.finalResult;
@@ -106,7 +129,7 @@ export function AttemptHistory({
     <>
       <button
         type="button"
-        disabled={busy}
+        disabled={disabled}
         aria-expanded={!!data}
         onClick={() => {
           if (data) {
@@ -130,8 +153,15 @@ export function AttemptHistory({
             </p>
           ) : final ? (
             <strong>
-              Yakuniy natija — {final.score} / {final.total}
+              {data.items[0]?.state === "released" || studentId
+                ? "Yakuniy natija"
+                : "Hozirgi e’lon qilingan yakuniy baho"}{" "}
+              — {final.score} / {final.total}
+              {data.finalAttemptNumber &&
+                ` (${data.finalAttemptNumber}-urinish)`}
             </strong>
+          ) : !studentId && data.items[0]?.state === "ungraded" ? (
+            <p>Bahoni tekshirish kerak. O‘qituvchiga xabar bering.</p>
           ) : (
             <p>Yakuniy ball hali e’lon qilinmagan.</p>
           )}
@@ -181,9 +211,10 @@ export function AttemptHistory({
                         )}
                         <td>
                           {labels[item.state]}
-                          {item.attemptId === final?.attemptId && (
-                            <strong> 🏆 Yakuniy natija</strong>
-                          )}
+                          {!data.finalUnavailable &&
+                            item.attemptId === final?.attemptId && (
+                              <strong> 🏆 Yakuniy natija</strong>
+                            )}
                           {!studentId &&
                             item.state === "released" &&
                             item.analysis && (
@@ -247,11 +278,15 @@ export function AttemptHistory({
             </table>
           </div>
           {data.nextCursor !== null && (
-            <button type="button" disabled={busy} onClick={() => load(data)}>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => load(data)}
+            >
               Oldingi urinishlarni yuklash
             </button>
           )}
-          <button type="button" disabled={busy} onClick={() => load()}>
+          <button type="button" disabled={disabled} onClick={() => load()}>
             Tarixni yangilash
           </button>
         </section>

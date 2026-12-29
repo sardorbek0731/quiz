@@ -21,7 +21,16 @@ import {
 } from "./grades";
 
 export type GradingDoc = Doc;
-type Waiting = "close" | "attempts" | "manual" | "retry" | undefined;
+export type Waiting = "close" | "attempts" | "manual" | "retry" | undefined;
+
+// Faqat e’lon qilinmagani tekshirilgan urinish uchun.
+export function pendingRelease(test: Fields, now: number) {
+  const mode = test.results?.stringValue ?? "afterClose";
+  if (mode !== "afterClose" && mode !== "afterAll") return "manual";
+  return now >= Date.parse(test.closesAt.timestampValue!)
+    ? "attempts"
+    : "close";
+}
 // Joriy natija ochiqligini guruh ro‘yxati, arxiv va o‘quvchi uchun bir xil aniqlaymiz.
 export function isReleased(
   test: Fields,
@@ -308,10 +317,9 @@ export async function resultWait(
 ): Promise<Waiting> {
   const fields = test.fields;
   const attempt = selected.fields;
-  const mode = fields.results?.stringValue ?? "afterClose";
   if (isReleased(fields, attempt, now, false)) return;
-  if (mode !== "afterClose" && mode !== "afterAll") return "manual";
-  if (!(now >= Date.parse(fields.closesAt.timestampValue!))) return "close";
+  const wait = pendingRelease(fields, now);
+  if (wait !== "attempts") return wait;
   // Server bir so'rovda ko'pi bilan 300 ta qolgan urinishni tekshiradi.
   try {
     for (let i = 0; i < 3; i++) {

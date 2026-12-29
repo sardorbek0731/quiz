@@ -50,6 +50,175 @@ async function fixture(t, mode = "manual", policy = "best") {
   return { ...f, id, submit };
 }
 
+const withResult = (id, attemptId) =>
+  attemptHistory(
+    req(id, undefined, "POST", "&confirmRelease=1&withResult=1", attemptId),
+    env,
+    "student",
+    "a",
+  );
+
+for (const mode of ["instant", "afterClose", "afterAll", "manual"]) {
+  test(
+    mode +
+      " returns a single matching result and history on opening and refresh",
+    async (t) => {
+      const f = await fixture(t, mode);
+      const { id } = f;
+      const first = await f.submit();
+      const view = () => f.start(id, "a", "&result=1").then(ok);
+      const check = async () => {
+        const page = await ok(await withResult(id, first));
+        assert.deepEqual(page.result, await view());
+        assert.equal(page.result.score, page.items[0].score);
+        assert.equal(page.result.attemptNumber, 1);
+        assert.equal(page.result.analysisMode, "closed");
+        return page.result;
+      };
+      const early = await check();
+      if (mode !== "instant") {
+        assert.equal(early.score, null);
+        assert.equal(early.waitingFor, mode === "manual" ? "manual" : "close");
+        if (early.waitingFor === "close")
+          assert.equal(early.closesAt, iso("11:00"));
+        assert.doesNotMatch(
+          JSON.stringify(early),
+          /keyVersion|correction|answers|reason|deviceId/,
+        );
+      }
+      if (mode === "afterAll") {
+        f.at("10:55");
+        await ok(await f.start(id, "b"));
+      }
+      f.at("11:01");
+      if (mode === "manual") await ok(await f.release(id));
+      if (mode === "afterAll") {
+        assert.equal((await check()).waitingFor, "attempts");
+        await ok(await f.finish(id, "b"));
+      }
+      const published = await check();
+      assert.equal(published.score, 1);
+      assert.equal(published.finalResult.attemptNumber, 1);
+      assert.equal((await ok(await student(id))).result, undefined);
+      await ok(await f.retake(id, "a"));
+      await f.submit(false);
+      assert.equal((await withResult(id, first)).status, 412);
+    },
+  );
+}
+
+test("a pending retake keeps the numbered winner outside the current page and hides its own score", async (t) => {
+  const f = await fixture(t);
+  const { id } = f;
+  const first = await f.submit();
+  f.at("11:01");
+  await ok(await f.release(id));
+  for (let n = 2; n <= 11; n++) {
+    await ok(await f.retake(id, "a"));
+    await f.submit(false);
+    if (n < 11) await ok(await f.release(id));
+  }
+  const page = await ok(await withResult(id, f.activeId(id)));
+  assert.equal(page.items.length, 1);
+  assert.equal(page.result.attemptNumber, 11);
+  assert.equal(page.result.score, null);
+  assert.equal(page.result.keyVersion, undefined);
+  assert.equal(page.result.finalResult.attemptId, first);
+  assert.equal(page.result.finalResult.attemptNumber, 1);
+  assert.equal(page.result.previousResult.attemptNumber, 10);
+  assert.equal(page.finalAttemptNumber, 1);
+  assert.deepEqual(page.result, await ok(await f.start(id, "a", "&result=1")));
+  assert.equal((await ok(await student(id, next(page)))).result, undefined);
+});
+
+for (const timing of ["fixed", "full"]) {
+  test(
+    timing +
+      " shows finalization consistently without shortening the answer window",
+    async (t) => {
+      const f = await setup(t, "instant");
+      const id = await f.make(timing);
+      f.at("10:50");
+      await ok(await f.start(id));
+      const end = timing === "fixed" ? "11:00" : "11:20";
+      f.at(end, 500);
+      assert.equal((await f.list())[0].finalizing, true);
+      assert.equal((await ok(await student(id))).items[0].state, "finalizing");
+      const pending = await f.start(id, "a", "&result=1");
+      assert.equal(pending.ok, false);
+      assert.match((await pending.json()).error, /Oxirgi javoblar/);
+      assert.equal(f.db.get(current(id)).fields.status.stringValue, "active");
+      f.at(end, 5001);
+      assert.equal((await ok(await f.start(id, "a", "&result=1"))).score, 0);
+      assert.ok(!(await f.list())[0].finalizing);
+    },
+  );
+}
+
+for (const policy of ["best", "latest"]) {
+  test(
+    policy +
+      " keeps the prior confirmed score visible during a failed release and recovers",
+    async (t) => {
+      const f = await fixture(t, "afterAll", policy);
+      const { id } = f;
+      const first = await f.submit();
+      f.at("11:01");
+      await ok(await withResult(id, first));
+      await ok(await f.retake(id, "a"));
+      const send = globalThis.fetch;
+      const outage = t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (
+          url.endsWith(":commit") &&
+          JSON.parse(init.body).writes.some((w) =>
+            w.update?.name.includes("/resultReleases/"),
+          )
+        )
+          return Response.json({}, { status: 503 });
+        return send(url, init);
+      });
+      const second = await f.submit(false);
+      const page = await ok(await withResult(id, second));
+      assert.equal(page.finalResult.attemptId, first);
+      assert.equal(page.result.finalResult.score, 1);
+      assert.ok(!page.finalUnavailable);
+      assert.equal(page.result.waitingFor, "retry");
+      assert.equal(page.result.score, null);
+      assert.equal(page.items[0].state, "unavailable");
+      assert.equal(page.items[0].score, null);
+      outage.mock.restore();
+      const refreshed = await ok(await withResult(id, second));
+      assert.equal(refreshed.result.score, 0);
+      assert.equal(
+        refreshed.result.finalResult.score,
+        policy === "best" ? 1 : 0,
+      );
+      assert.equal(refreshed.result.waitingFor, undefined);
+    },
+  );
+}
+
+test("legacy numbers and incomplete correction notes are not guessed in the student result", async (t) => {
+  const f = await fixture(t, "instant");
+  const first = await f.submit();
+  const fields = f.db.get(current(f.id)).fields;
+  delete fields.attemptNumber;
+  fields.correction = {
+    mapValue: {
+      fields: { before: { integerValue: "0" }, reason: str("private note") },
+    },
+  };
+  const page = await ok(await withResult(f.id, first));
+  assert.equal(page.result.score, 1);
+  assert.equal(page.result.attemptNumber, undefined);
+  assert.equal(page.result.finalResult.attemptNumber, undefined);
+  assert.doesNotMatch(JSON.stringify(page.result), /correction|private note/);
+  assert.deepEqual(
+    page.result,
+    await ok(await f.start(f.id, "a", "&result=1")),
+  );
+});
+
 test("saved question and option order are used for multiple choices with partial and full matches", () => {
   const ids = (items) => ({ arrayValue: { values: items.map(str) } });
   const entries = (items) => ({

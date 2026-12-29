@@ -5,12 +5,9 @@ import type { Env } from "./auth";
 import { usablePermission } from "./permissions";
 import { readRegradeBlock, regradeBlock, regradePath } from "./regradeGuard";
 import { testKindOf, usageGate } from "./questionUsage";
-import { gradeDetails, studentScores } from "./finalScore";
-import {
-  analysisLocked,
-  availableAnalysis,
-  lockedMessage,
-} from "./analysisPolicy";
+import { studentScores } from "./finalScore";
+import { studentResult } from "./studentResult";
+import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import {
   isReleased,
   preserveRound,
@@ -20,6 +17,7 @@ import {
 } from "./resultRelease";
 import {
   attemptChange,
+  attemptNumberOf,
   historyPageOf,
   currentGrade,
   scorePolicyOf,
@@ -549,6 +547,7 @@ export async function startAttempt(
   const byId = new Map(questions.map((q) => [q.id.stringValue!, q]));
   return Response.json({
     ...snapshot,
+    attemptNumber: attemptNumberOf(attempt),
     scorePolicy: scorePolicyOf(test),
     ...(await studentScores(
       env,
@@ -807,7 +806,7 @@ export async function finishAttempt(
     return {
       attempt,
       testDoc,
-      readAt: snapshotTime(testRow.readTime),
+      readTime: testRow.readTime,
     };
   }
   const initial = await readResult();
@@ -815,7 +814,7 @@ export async function finishAttempt(
   if (!initial) return fail("Test topilmadi", 404);
   const attempt = initial.attempt;
   let testDoc = initial.testDoc;
-  let readAt = initial.readAt;
+  let readTime = initial.readTime;
   if (testDoc?.fields.status.stringValue !== "published")
     return fail("Urinish topilmadi", 404);
   if (!attempt || attemptIdOf(attempt.fields) !== expectedId)
@@ -830,7 +829,11 @@ export async function finishAttempt(
     const due = gradingDue(test, attempt.fields, now);
     if (!due) {
       if (reason === "result" && !answersClosed(test, attempt.fields, now))
-        return fail("Urinish hali yakunlanmagan. Ro'yxatni yangilang.");
+        return fail(
+          now >= attemptDeadline(test, attempt.fields)
+            ? "Oxirgi javoblar tekshirilmoqda. Birozdan so‘ng qayta tekshiring."
+            : "Urinish hali yakunlanmagan. Ro'yxatni yangilang.",
+        );
       if (
         reason !== "result" &&
         device &&
@@ -874,7 +877,7 @@ export async function finishAttempt(
       );
     if (saved) {
       submitted = { ...attempt.fields, ...saved.fields };
-      if (saved.updateTime) readAt = snapshotTime(saved.updateTime);
+      if (saved.updateTime) readTime = saved.updateTime;
     } else {
       // Boshqa so'rov aynan shu urinishni baholab ulgurgan bo'lishi mumkin.
       const latest = await readResult(true);
@@ -887,7 +890,7 @@ export async function finishAttempt(
         return fail("Yakunlanmadi, qayta urinib ko'ring", 503);
       submitted = current.fields;
       testDoc = latest.testDoc;
-      readAt = latest.readAt;
+      readTime = latest.readTime;
       if (testDoc?.fields.status.stringValue !== "published")
         return fail("Test topilmadi", 404);
     }
@@ -901,20 +904,18 @@ export async function finishAttempt(
     testId,
     testDoc,
     { name: attempt.name, fields: submitted },
-    readAt,
+    snapshotTime(readTime),
   );
-  return Response.json({
-    finished: true,
-    testId,
-    attemptId: expectedId,
-    title: test.title.stringValue,
-    total: Number(
-      submitted.total?.integerValue ?? list(attempt.fields.order).length,
-    ),
-    scorePolicy: scorePolicyOf(testDoc.fields),
-    analysis: waitingFor ? undefined : availableAnalysis(testDoc.fields),
-    ...(waitingFor ? { score: null } : gradeDetails(submitted)),
-    ...(await studentScores(env, root, testDoc.fields, submitted, !waitingFor)),
-    waitingFor,
-  });
+  const scores = await studentScores(
+    env,
+    root,
+    testDoc.fields,
+    submitted,
+    !waitingFor,
+    undefined,
+    readTime,
+  );
+  return Response.json(
+    studentResult(testId, testDoc.fields, submitted, scores, waitingFor),
+  );
 }

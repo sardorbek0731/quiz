@@ -13,9 +13,15 @@ import {
   type GradeDoc as Doc,
   type GradeFields as Fields,
 } from "./grades";
-import { isReleased, readyAt, resultWait } from "./resultRelease";
+import {
+  isReleased,
+  pendingRelease,
+  readyAt,
+  resultWait,
+} from "./resultRelease";
+import { studentResult } from "./studentResult";
 import { snapshotTime } from "./releaseRounds";
-import { answersClosed } from "./timing";
+import { answersClosed, finalizing } from "./timing";
 import { historyStore, type HistoryStore } from "./historyStore";
 import { reviewAttempt } from "./reviewAttempt";
 import { availableAnalysis } from "./analysisPolicy";
@@ -24,7 +30,6 @@ const missing = () =>
   Response.json({ error: "Urinish topilmadi" }, { status: 404 });
 const summary = [
   ...historyGradeFields,
-  "attemptNumber",
   "previousAttemptId",
   "submittedAt",
   "finishReason",
@@ -269,7 +274,8 @@ export async function attemptHistory(
     const visible = archived ? f.releasedAtArchive?.booleanValue : released;
     const graded = validGrade(test, f);
     let state;
-    if (!archived && f.status?.stringValue === "active")
+    if (!teacher && !archived && finalizing(test, f, now)) state = "finalizing";
+    else if (!archived && f.status?.stringValue === "active")
       state = answersClosed(test, f, now) ? "expired" : "active";
     else if (!graded) state = "ungraded";
     else if (visible) state = "released";
@@ -312,14 +318,44 @@ export async function attemptHistory(
         );
   }
   const final = scores?.finalResult;
+  // Faqat natija oynasidan ochilgan birinchi sahifa uchun. Shu nusxadagi
+  // e’lon va hisobni qayta ishlatamiz, arxivni ikkinchi marta o‘qimaymiz.
+  let result;
+  if (
+    !teacher &&
+    opening &&
+    params.get("withResult") === "1" &&
+    current &&
+    scores
+  ) {
+    const submitted = currentGrade(test, current.fields);
+    if (!validGrade(test, submitted))
+      return Response.json(
+        { error: "Natijani hozir tekshirib bo‘lmadi. Qayta urinib ko‘ring." },
+        { status: 503 },
+      );
+    result = studentResult(
+      testId,
+      test,
+      submitted,
+      scores,
+      released
+        ? undefined
+        : visibility === null
+          ? "retry"
+          : pendingRelease(test, now),
+    );
+  }
   return Response.json(
     {
+      result,
       items,
       count,
       revision,
       nextCursor: page > 0 ? String(page - 1) : null,
       ...(cursor === null && {
         scorePolicy: scorePolicyOf(test),
+        ...(!teacher && { finalAttemptNumber: final?.attemptNumber }),
         finalResult: final
           ? {
               attemptId: final.attemptId,
@@ -327,7 +363,9 @@ export async function attemptHistory(
               total: final.total,
             }
           : null,
-        finalUnavailable: visibility === null || scores?.finalUnavailable,
+        finalUnavailable:
+          (visibility === null && (teacher || !final)) ||
+          scores?.finalUnavailable,
       }),
     },
     { headers: { "Cache-Control": "private, no-store" } },

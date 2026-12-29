@@ -89,6 +89,15 @@ export function gradingDue(test: Fields, attempt: Fields, now: number) {
   return now >= gradingTime(test, attempt);
 }
 
+// O‘quvchi uchun taymer tugagan, ammo oxirgi yozuvlarni hali kutyapmiz.
+export function finalizing(test: Fields, attempt: Fields, now: number) {
+  return (
+    attempt.status?.stringValue === "active" &&
+    now >= attemptDeadline(test, attempt) &&
+    !gradingDue(test, attempt, now)
+  );
+}
+
 export function nextGradeAt(test: Fields, attempt: Fields) {
   return { timestampValue: new Date(gradingTime(test, attempt)).toISOString() };
 }

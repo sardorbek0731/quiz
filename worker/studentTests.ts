@@ -7,7 +7,7 @@ import { testKindOf } from "./questionUsage";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-import { attemptDeadline, timingMode } from "./timing";
+import { attemptDeadline, finalizing, timingMode } from "./timing";
 
 type Value = {
   stringValue?: string;
@@ -121,6 +121,8 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
       return {
         ...test,
         state,
+        ...(attempt &&
+          finalizing(fields, attempt, now) && { finalizing: true }),
         retake: permission?.type.stringValue === "retake",
         permissionType: permission?.type.stringValue,
         permissionId: permission?.permissionId.stringValue,

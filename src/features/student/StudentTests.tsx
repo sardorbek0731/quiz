@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
 import { AttemptHistory } from "../../shared/AttemptHistory";
 import { api } from "../../shared/api";
-import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
+import {
+  scoreLabels,
+  type Result,
+  type ScorePolicy,
+} from "../../shared/scorePolicy";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
-import type { Attempt, Result } from "./TakeTest";
+import type { Attempt } from "./TakeTest";
 import { kindLabels, type TestKind } from "../../shared/testKind";
 
 interface Test {
@@ -21,6 +25,7 @@ interface Test {
   permissionType?: "makeup" | "retake";
   permissionId?: string;
   expiresAt?: string;
+  finalizing?: boolean;
   state: "upcoming" | "open" | "resume" | "done" | "missed";
 }
 
@@ -57,7 +62,11 @@ function startMessage(title: string, preview: Preview) {
       : preview.timingMode === "full"
         ? "Kirish yopilgandan keyin ham davom eta olasiz."
         : `Test eng kechi ${new Date(preview.closesAt).toLocaleString()} da tugaydi. Kechroq boshlasangiz, vaqt qisqarishi mumkin.`;
-  return `"${title}" boshlansinmi?\nHozir boshlasangiz, taxminan ${time.join(" ")} vaqtingiz bo'ladi.\n${note}\nYakuniy baholash tartibi — ${scoreLabels[preview.scorePolicy]}.`;
+  const retake =
+    preview.permissionType === "retake"
+      ? "\nFaqat e’lon qilingan ballar hisobga olinadi. Hali e’lon qilinmagan urinish arxivga o‘tadi va hisobga kirmaydi."
+      : "";
+  return `"${title}" boshlansinmi?\nHozir boshlasangiz, taxminan ${time.join(" ")} vaqtingiz bo'ladi.\n${note}\nYakuniy baholash tartibi — ${scoreLabels[preview.scorePolicy]}.${retake}`;
 }
 
 export function StudentTests({
@@ -166,13 +175,18 @@ export function StudentTests({
         {tests?.map((test) => (
           <li key={test.id}>
             <strong>{test.title}</strong> ({test.groupName}) ·{" "}
-            {kindLabels[test.testKind]}, {labels[test.state]}
+            {kindLabels[test.testKind]},{" "}
+            {test.finalizing
+              ? "Yakunlanmoqda — oxirgi javoblar tekshirilmoqda"
+              : labels[test.state]}
             <div>
               Yakuniy baholash tartibi — {scoreLabels[test.scorePolicy]}
             </div>
             <div>
-              Javoblar tahlili — {analysisLabels[test.analysisMode]}
-              {test.analysisMode !== "closed" && " (o‘qituvchi tasdig‘i bilan)"}
+              Tahlil turi — {analysisLabels[test.analysisMode]}
+              {test.analysisMode !== "closed" &&
+                test.state !== "done" &&
+                " (o‘qituvchi tasdiqlagach ochiladi)"}
             </div>
             {test.permissionType && test.expiresAt
               ? `${permissionLabel[test.permissionType]} uchun ${new Date(test.expiresAt).toLocaleString()} gacha boshlang. To‘liq vaqt`
@@ -192,7 +206,9 @@ export function StudentTests({
               <button disabled={busy} onClick={() => start(test)}>
                 {test.permissionType
                   ? permissionLabel[test.permissionType]
-                  : actions[test.state]}
+                  : test.finalizing
+                    ? "Natijani tekshirish"
+                    : actions[test.state]}
               </button>
             )}
             {test.state === "open" && test.attemptId && (

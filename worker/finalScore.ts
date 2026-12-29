@@ -3,7 +3,9 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { attemptIdOf, belongsTo } from "./attemptId";
 import {
+  attemptNumberOf,
   currentGrade,
+  integer,
   validGrade,
   historyGradeFields,
   scorePolicyOf,
@@ -15,16 +17,22 @@ import {
 export function gradeDetails(fields: Fields) {
   // Eski tuzatishlarda o‘qituvchining ichki izohi ham saqlangan bo‘lishi mumkin.
   const correction = fields.correction?.mapValue?.fields;
+  const before = integer(correction?.before);
+  const after = integer(correction?.after);
+  const version = integer(correction?.keyVersion);
+  const score = Number(fields.score.integerValue);
+  const keyVersion = versionOf(fields);
   return {
-    score: Number(fields.score.integerValue),
-    keyVersion: versionOf(fields),
-    ...(correction && {
-      correction: {
-        before: Number(correction.before.integerValue),
-        after: Number(correction.after.integerValue),
-        version: versionOf(correction),
-      },
-    }),
+    score,
+    keyVersion,
+    ...(Number.isSafeInteger(version) &&
+      version > 0 &&
+      version <= keyVersion &&
+      Number.isSafeInteger(before) &&
+      before >= 0 &&
+      before <= Number(fields.total.integerValue) &&
+      after === score &&
+      before !== after && { correction: { before, after, version } }),
   };
 }
 
@@ -33,15 +41,17 @@ function publicGrade(test: Fields, sheet: Fields) {
   if (!validGrade(test, grade)) return;
   return {
     attemptId: attemptIdOf(grade),
+    attemptNumber: attemptNumberOf(grade),
     total: Number(grade.total.integerValue),
     ...gradeDetails(grade),
   };
 }
 
 type Grade = NonNullable<ReturnType<typeof publicGrade>>;
-type Scores = {
+export type Scores = {
   finalResult: Grade | null;
   previousResult?: Grade;
+  adjustedResult?: Grade;
   finalUnavailable?: boolean;
 };
 const unavailable: Scores = { finalResult: null, finalUnavailable: true };
@@ -64,6 +74,7 @@ export function finalScores(
   );
   let id = attempt.previousReleasedId?.stringValue;
   let previousResult: Grade | undefined;
+  let adjusted: Grade | undefined;
   while (id) {
     const row = archived.get(id);
     if (
@@ -81,11 +92,29 @@ export function finalScores(
     if (!grade || (winner && grade.total !== winner.total))
       return { ...unavailable, previousResult };
     if (!released && !previousResult) previousResult = grade;
+    // Eski yuqori ball pasayganda yangi g‘olibda tuzatish bo‘lmasligi
+    // mumkin. Faqat ochiq arxivdan, mavjud o‘qishlar davomida tanlaymiz.
+    if (
+      !latest &&
+      grade.correction &&
+      grade.correction.before > grade.score &&
+      grade.correction.before >= (adjusted?.correction?.before ?? 0)
+    )
+      adjusted = grade;
     if (!winner || grade.score >= winner.score) winner = grade;
     if (latest) break;
     id = row.previousReleasedId?.stringValue;
   }
-  return { finalResult: winner ?? null, previousResult };
+  return {
+    finalResult: winner ?? null,
+    previousResult,
+    ...(adjusted?.correction &&
+      winner &&
+      adjusted.attemptId !== winner.attemptId &&
+      adjusted.correction.before >= winner.score && {
+        adjustedResult: adjusted,
+      }),
+  };
 }
 
 async function releasedHistory(

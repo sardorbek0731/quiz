@@ -3,66 +3,12 @@ import { api } from "../../shared/api";
 import { attemptRequests, type ReadAttempt } from "./attemptRequests";
 import { watchAttempt } from "./attemptSchedule";
 import { pendingAnswers } from "./pendingAnswers";
-import type { AvailableAnalysis } from "../../shared/analysisMode";
-import {
-  scoreLabels,
-  type ScorePolicy,
-  type PublishedGrade,
-} from "../../shared/scorePolicy";
+import type { Result, StudentScores } from "../../shared/scorePolicy";
+import { FinalScore } from "./StudentResult";
 
 const connectionError = "Server bilan bog'lanib bo'lmadi";
 
-interface Scores {
-  scorePolicy: ScorePolicy;
-  finalResult: PublishedGrade | null;
-  finalUnavailable?: boolean;
-  previousResult?: PublishedGrade;
-}
-
-export function FinalScore({ data }: { data: Scores & { attemptId: string } }) {
-  const { finalResult: final, previousResult: previous } = data;
-  const other = previous && previous.attemptId !== final?.attemptId;
-  return (
-    <section aria-label="Yakuniy natija">
-      {data.finalUnavailable && (
-        <p role="status">
-          Yakuniy ballni hozir hisoblab bo‘lmadi. Natijani keyinroq yangilang.
-        </p>
-      )}
-      {final && (
-        <p>
-          <strong>
-            Yakuniy natijangiz — {final.score} / {final.total}
-          </strong>
-          {final.attemptId !== data.attemptId &&
-            " (avvalgi e’lon qilingan urinish)"}
-        </p>
-      )}
-      <p>Yakuniy baholash tartibi — {scoreLabels[data.scorePolicy]}</p>
-      {other && (
-        <p>
-          Oxirgi e’lon qilingan natija — {previous.score} / {previous.total}
-        </p>
-      )}
-      {final?.attemptId !== data.attemptId && final?.correction && (
-        <p>
-          Yakuniy ball uchun tanlangan urinish qayta hisoblandi. Avvalgi ball —{" "}
-          {final.correction.before}/{final.total}. Yangi ball —{" "}
-          {final.correction.after}/{final.total}.
-        </p>
-      )}
-      {other && previous.correction && (
-        <p>
-          Oxirgi e’lon qilingan ball {previous.correction.before} dan{" "}
-          {previous.correction.after} ga o‘zgardi.
-        </p>
-      )}
-    </section>
-  );
-}
-
-export interface Attempt extends Scores {
-  attemptId: string;
+export interface Attempt extends StudentScores {
   testId: string;
   title: string;
   remaining: number;
@@ -74,20 +20,6 @@ export interface Attempt extends Scores {
     type: "single" | "multiple";
     options: { id: string; text: string }[];
   }[];
-}
-
-export interface Result extends Scores {
-  unconfirmed?: number[];
-  analysis?: AvailableAnalysis;
-  attemptId: string;
-  finished: true;
-  testId: string;
-  title: string;
-  total: number;
-  score: number | null;
-  keyVersion?: number;
-  correction?: PublishedGrade["correction"];
-  waitingFor?: "close" | "attempts" | "manual" | "retry";
 }
 
 export function TakeTest({

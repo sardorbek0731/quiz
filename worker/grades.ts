@@ -21,6 +21,7 @@ export const historyGradeFields = [
   "studentId",
   "teacherId",
   "attemptId",
+  "attemptNumber",
   "startedAt",
   "status",
   "releasedAtArchive",
@@ -37,7 +38,7 @@ export type GradeDoc = {
   fields: GradeFields;
 };
 export const list = (value?: GradeValue) => value?.arrayValue?.values ?? [];
-function integer(value?: GradeValue) {
+export function integer(value?: GradeValue) {
   const raw = value?.integerValue;
   return typeof raw === "string" && /^(0|[1-9]\d*)$/.test(raw)
     ? Number(raw)
@@ -45,6 +46,11 @@ function integer(value?: GradeValue) {
 }
 export const versionOf = (fields: GradeFields) =>
   fields.keyVersion === undefined ? 1 : integer(fields.keyVersion);
+
+export function attemptNumberOf(fields: GradeFields) {
+  const number = integer(fields.attemptNumber);
+  return Number.isSafeInteger(number) && number > 0 ? number : undefined;
+}
 
 // E’lon, tarix va o‘qituvchi ro‘yxati bir xil mezon bilan tekshiriladi.
 export function hasGrade(fields: GradeFields) {

@@ -477,6 +477,45 @@ for (const policy of ["best", "latest"]) {
   );
 }
 
+test("a corrected archived best is explained even if the latest attempt and new winner did not change", async (t) => {
+  const f = await prepare(t, "instant", false, "best");
+  const first = await f.answer("a", null);
+  f.at("11:01");
+  await ok(await f.retake(f.id, "a"));
+  const second = await f.answer();
+  await ok(await f.retake(f.id, "a"));
+  const third = await f.answer("a", null);
+  assert.equal(third.finalResult.attemptId, second.attemptId);
+  await f.run(await f.preview());
+  const result = await f.view();
+  assert.equal(result.finalResult.attemptId, first.attemptId);
+  assert.equal(result.finalResult.score, 0);
+  assert.equal(result.correction, undefined);
+  assert.equal(result.finalResult.correction, undefined);
+  assert.equal(result.adjustedResult.attemptNumber, 2);
+  assert.deepEqual(result.adjustedResult.correction, {
+    before: 1,
+    after: 0,
+    version: 2,
+  });
+  const page = await ok(
+    await attemptHistory(
+      req(
+        f.id,
+        undefined,
+        "POST",
+        "&confirmRelease=1&withResult=1",
+        third.attemptId,
+      ),
+      env,
+      "student",
+      "a",
+    ),
+  );
+  assert.deepEqual(page.result, result);
+  assert.ok(!JSON.stringify(page).includes(reason));
+});
+
 test("history joins only completed corrections by attempt ID before and after archival, including unpublished grades", async (t) => {
   const f = await prepare(t, "manual");
   const { id } = f;

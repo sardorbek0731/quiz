@@ -111,6 +111,21 @@ for (const results of ["instant", "afterClose", "afterAll", "manual"]) {
       const { id } = f;
       const result = await f.submit();
       assert.equal(result.analysis, undefined);
+      assert.equal(result.analysisMode, "full");
+      const combined = () =>
+        attemptHistory(
+          req(
+            id,
+            undefined,
+            "POST",
+            "&confirmRelease=1&withResult=1",
+            f.activeId(id),
+          ),
+          env,
+          "student",
+          "a",
+        ).then(ok);
+      assert.equal((await combined()).result.analysis, undefined);
       assert.equal((await f.read()).status, 404);
       assert.equal((await f.review()).revision, null);
       f.at("11:00");
@@ -143,6 +158,13 @@ for (const results of ["instant", "afterClose", "afterAll", "manual"]) {
       assert.equal((await f.open(preview)).status, 409);
       const expected = { mode: "full", version: 1 };
       assert.deepEqual((await f.view()).analysis, expected);
+      const page = await combined();
+      assert.deepEqual(page.result.analysis, expected);
+      assert.deepEqual(page.result.analysis, page.items[0].analysis);
+      assert.doesNotMatch(
+        JSON.stringify(page.result),
+        /options|answers|teacherId|openedBy/,
+      );
       assert.deepEqual((await f.history()).items[0].analysis, expected);
       const response = await f.read();
       assert.match(response.headers.get("Cache-Control"), /no-store/);
