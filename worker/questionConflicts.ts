@@ -1,7 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc } from "./grades";
-import { firestore, type ReadScope } from "./groups";
+import { firestore, firestoreRows, type ReadScope } from "./groups";
 import {
   overlaps,
   readUsageDocs,
@@ -55,9 +55,7 @@ async function outstanding(
             : byTest,
       },
     });
-    if (!response.ok)
-      throw new Error("Boshqa testdagi urinish va ruxsatlar tekshirilmadi.");
-    const rows = (await response.json()) as { document?: Doc }[];
+    const rows = await firestoreRows<{ document?: Doc }>(response);
     return rows.flatMap((r) => (r.document ? [r.document.fields] : []));
   }
   if ("transaction" in scope && ids.length)
@@ -103,7 +101,7 @@ export async function questionConflicts(
   now: number,
   questions: Awaited<ReturnType<typeof savedQuestions>>,
 ) {
-  const tests = await usageTests(
+  const { items: tests } = await usageTests(
     env,
     test.fields.teacherId.stringValue!,
     (doc) =>
@@ -112,6 +110,7 @@ export async function questionConflicts(
       testKindOf(doc.fields) === "control" &&
       !doc.fields.analysisOpenedAt,
     scope,
+    { questions },
   );
   if (!tests.length) return [];
   const matches = overlaps(tests, questions);

@@ -673,7 +673,12 @@ test("grant checks only the owner's disclosed tests, without loading group names
   for (const [i, { query, transaction, ids }] of queries.entries()) {
     assert.ok(transaction);
     assert.equal(transaction, commits[i]);
-    assert.deepEqual(ids, [other]);
+    // The unrelated disclosure is excluded by the question index.
+    assert.deepEqual(ids, []);
+    const lookup = query.where.compositeFilter.filters[1].fieldFilter;
+    assert.equal(lookup.op, "ARRAY_CONTAINS_ANY");
+    assert.equal(lookup.field.fieldPath, "questionLookupKeys");
+    assert.equal(lookup.value.arrayValue.values.length, 2);
     assert.deepEqual(query.orderBy, [
       { field: { fieldPath: "analysisOpenedAt" }, direction: "ASCENDING" },
     ]);
@@ -704,6 +709,7 @@ for (const missingIndex of [false, true]) {
         analysisOpenedAt: { timestampValue: iso("11:00") },
       };
       delete source.questionPrints;
+      delete source.questionLookupKeys;
       f.db.put("tests/" + id, source);
       f.db.put("testContent/" + id, f.db.get("testContent/" + f.id).fields);
       const calls = [];
@@ -989,4 +995,429 @@ test("the last test in a second batch still blocks the release and a query failu
   assert.equal((await f.open(f.id, review)).status, 409);
   assert.equal(f.fields().analysisOpenedAt, undefined);
   assert.equal(f.db.get("auditLog/analysis_" + f.id), undefined);
+});
+
+function interruptStream(t, match) {
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = init?.body && JSON.parse(init.body);
+    if (match(body, body?.structuredQuery?.from[0].collectionId)) {
+      return Response.json([
+        { readTime: iso("11:00") },
+        { error: { status: "UNAVAILABLE" } },
+      ]);
+    }
+    return send(url, init);
+  });
+}
+
+test("an interrupted history cannot silently publish a copy or reopen a control", async (t) => {
+  const f = await fixture(t);
+  f.at("10:30");
+  const target = await f.make();
+  f.at("11:01");
+  await ok(await f.open());
+  const next = await f.save(future);
+  interruptStream(t, (_, collection) => collection === "tests");
+  assert.equal((await f.publish(next)).status, 503);
+  assert.equal((await f.edit(target, "12:00")).status, 503);
+  assert.equal((await f.retake(target, "b")).status, 503);
+  assert.equal(f.fields(next).status.stringValue, "draft");
+  assert.equal(f.db.get("testContent/" + next), undefined);
+  assert.equal(f.fields(target).closesAt.timestampValue, iso("11:00"));
+  assert.equal(f.db.get("permissions/" + target + "_b"), undefined);
+});
+
+for (const collection of ["tests", "attempts", "permissions"]) {
+  test(
+    "an interrupted " +
+      collection +
+      " conflict check blocks analysis even with an earlier confirmation",
+    async (t) => {
+      const f = await fixture(t);
+      const old = await f.preview();
+      assert.ok(old.revision);
+      f.at("10:20");
+      const other = await f.make(collection === "tests" ? future : {});
+      f.at("10:59");
+      if (collection === "attempts") await ok(await f.start(other, "b"));
+      f.at("11:01");
+      if (collection === "permissions") await ok(await f.retake(other, "b"));
+      assert.equal((await f.preview()).conflicts.length, 1);
+      interruptStream(
+        t,
+        (body, name) =>
+          name === collection &&
+          (name === "tests" ||
+            JSON.stringify(body.structuredQuery.where).includes('"IN"')),
+      );
+      const report = await f.review(f.id);
+      assert.equal(report.students[0].score, 1);
+      assert.equal(report.analysis.revision, null);
+      assert.equal((await f.open(f.id, old)).status, 409);
+      assert.equal(f.fields().analysisOpenedAt, undefined);
+      assert.equal(f.db.get("auditLog/analysis_" + f.id), undefined);
+    },
+  );
+}
+
+test("a truncated current print is rebuilt from the published copy, not the edited bank", async (t) => {
+  const f = await fixture(t);
+  const copy = await f.editQuestion("Q", ["B", "A"], null, [0]);
+  f.at("10:20");
+  const peer = await f.make(copy);
+  f.at("11:01");
+  await ok(await f.open());
+  await f.editQuestion("Changed after publication");
+  f.fields().questionPrints.mapValue.fields[f.qid] = str("v3:incomplete");
+  const draft = await f.save({ ...future, ...copy });
+  const row = (await f.bank()).find((q) => q.id === copy.questionIds[0]);
+  assert.equal(row.usage.find((u) => u.testId === f.id)?.relation, "identical");
+  assert.equal((await f.publish(draft)).status, 409);
+  assert.equal((await f.retake(peer, "b")).status, 409);
+  assert.equal((await f.edit(peer, "12:00")).status, 409);
+  delete f.db.get("testContent/" + f.id).fields.questions;
+  assert.equal((await f.publish(draft)).status, 503);
+});
+
+const { questionHistory, prepareQuestionIndex } = await import(
+  "../worker/questions.ts"
+);
+const briefBank = async () => ok(await listQuestions(env, teacher, true));
+const historyPage = (q, snapshot, after, actor = teacher) => {
+  const request = req(
+    q.id,
+    undefined,
+    "GET",
+    "&history=" + q.id + (after ? "&after=" + after : ""),
+  );
+  request.headers.set("X-Question-Revision", q.revision);
+  request.headers.set("X-Usage-Snapshot", encodeURIComponent(snapshot));
+  return questionHistory(request, env, actor);
+};
+const prepare = (after = "") =>
+  prepareQuestionIndex(
+    req("", undefined, "POST", after ? "&after=" + after : ""),
+    env,
+    teacher,
+  );
+
+test("the bank keeps warnings immediately, loads 10 rows from one snapshot and never fetches another teacher's usage", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.open());
+  const copy = await f.editQuestion("Q", ["B", "A"], null, [0]);
+  const copied = copy.questionIds[0];
+  for (let i = 0; i < 22; i++) {
+    const id = crypto.randomUUID();
+    f.db.put("tests/" + id, {
+      ...f.fields(),
+      title: str("Past " + i),
+      status: str(i % 2 ? "cancelled" : "published"),
+    });
+  }
+  f.db.put("tests/" + crypto.randomUUID(), {
+    ...f.fields(),
+    teacherId: str("someone"),
+    title: str("PRIVATE"),
+  });
+  const send = globalThis.fetch,
+    queries = [],
+    groups = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.structuredQuery?.from[0].collectionId === "tests")
+      queries.push(body);
+    if (body.documents)
+      groups.push(...body.documents.filter((p) => p.includes("/groups/")));
+    return send(url, init);
+  });
+  const bank = await briefBank();
+  assert.equal(groups.length, 0);
+  assert.equal(bank.incomplete, false);
+  assert.equal(bank.needsIndex, false);
+  const q = bank.questions.find((q) => q.id === copied);
+  assert.deepEqual(q.usage, { count: 23, exposed: 23, full: true });
+  assert.doesNotMatch(JSON.stringify(bank), /Past |PRIVATE/);
+  f.db.snapshot(iso("11:00"));
+  f.at("11:03");
+  f.db.put("tests/" + crypto.randomUUID(), {
+    ...f.fields(),
+    title: str("New"),
+  });
+  let after;
+  const all = [];
+  for (const size of [10, 10, 3]) {
+    const r = await ok(await historyPage(q, bank.snapshot, after));
+    assert.equal(r.items.length, size);
+    assert.equal(r.incomplete, false);
+    assert.ok(
+      r.items.every((v) => v.relation === "identical" && v.group === "G"),
+    );
+    all.push(...r.items);
+    after = r.next;
+    const body = queries.at(-1);
+    assert.equal(body.readTime, iso("11:00"));
+    assert.equal(body.structuredQuery.limit, 11);
+    assert.equal(
+      body.structuredQuery.where.compositeFilter.filters[1].fieldFilter.op,
+      "ARRAY_CONTAINS_ANY",
+    );
+  }
+  assert.equal(after, null);
+  assert.equal(new Set(all.map((v) => v.testId)).size, 23);
+  assert.doesNotMatch(JSON.stringify(all), /PRIVATE|New/);
+  assert.equal((await historyPage(q, bank.snapshot, "bad")).status, 404);
+  assert.equal((await historyPage(q, bank.snapshot + "x")).status, 412);
+  assert.equal(
+    (await historyPage(q, bank.snapshot, null, "other")).status,
+    404,
+  );
+  f.at("12:00");
+  assert.equal((await historyPage(q, bank.snapshot)).status, 412);
+});
+
+test("history is marked incomplete if a lookup is interrupted or legacy content is unavailable", async (t) => {
+  const f = await fixture(t);
+  delete f.fields().questionPrints;
+  delete f.fields().questionLookupKeys;
+  f.db.put("testContent/" + f.id, {});
+  const bank = await briefBank();
+  assert.equal(bank.incomplete, true);
+  assert.equal(bank.needsIndex, true);
+  assert.equal(bank.questions[0].usage.count, 1);
+  assert.equal((await ok(await prepare())).skipped, 1);
+  assert.equal(f.fields().questionLookupKeys, undefined);
+  interruptStream(t, (_, collection) => collection === "tests");
+  assert.equal((await briefBank()).incomplete, true);
+  assert.equal(
+    (await historyPage(bank.questions[0], bank.snapshot)).status,
+    503,
+  );
+});
+
+test("untagged legacy and cancelled tests remain visible before and after bounded index preparation", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.open());
+  const copy = await f.editQuestion("Q", ["B", "A"], null, [0]);
+  const draft = await f.save({ ...future, ...copy });
+  const frozen = structuredClone(f.db.get("testContent/" + f.id));
+  const before = structuredClone(f.fields());
+  delete f.fields().questionLookupKeys;
+  delete f.fields().questionPrints;
+  const old = [];
+  for (let i = 0; i < 21; i++) {
+    const id = crypto.randomUUID();
+    old.push(id);
+    f.db.put("tests/" + id, { ...f.fields(), status: str("cancelled") });
+    f.db.put("testContent/" + id, frozen.fields);
+  }
+  const foreign = crypto.randomUUID();
+  f.db.put("tests/" + foreign, { ...f.fields(), teacherId: str("outsider") });
+  const warning = await f.publish(draft);
+  assert.equal(warning.status, 409);
+  const expected = await warning.json();
+  assert.equal(expected.sources.length, 22);
+  const bank = await briefBank();
+  assert.equal(bank.needsIndex, true);
+  const q = bank.questions.find((q) => q.id === copy.questionIds[0]);
+  assert.equal(q.usage.exposed, 22);
+  const first = await ok(await historyPage(q, bank.snapshot));
+  assert.equal(first.items.length, 10);
+  const second = await ok(await historyPage(q, bank.snapshot, first.next));
+  assert.equal(second.items.length, 10);
+  assert.equal(
+    new Set([...first.items, ...second.items].map((v) => v.testId)).size,
+    20,
+  );
+  let cursor,
+    total = 0;
+  do {
+    const step = await ok(await prepare(cursor));
+    assert.ok(step.prepared <= 20);
+    total += step.prepared;
+    cursor = step.next;
+  } while (cursor);
+  assert.equal(total, 22);
+  assert.equal(
+    f.db.get("tests/" + foreign).fields.questionLookupKeys,
+    undefined,
+  );
+  assert.equal((await briefBank()).needsIndex, false);
+  assert.deepEqual(f.db.get("testContent/" + f.id), frozen);
+  assert.deepEqual(f.fields(), before);
+  assert.deepEqual(await (await f.publish(draft)).json(), expected);
+  assert.equal((await ok(await prepare())).prepared, 0);
+});
+
+test("concurrent updates cannot be overwritten by an index repair", async (t) => {
+  const f = await fixture(t);
+  delete f.fields().questionLookupKeys;
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":commit"))
+      f.db.put("tests/" + f.id, { ...f.fields(), title: str("New title") });
+    return send(url, init);
+  });
+  assert.equal((await prepare()).status, 409);
+  assert.equal(f.fields().title.stringValue, "New title");
+  assert.equal(f.fields().questionLookupKeys, undefined);
+});
+
+test("index preparation preserves unsettled schedules and regrading in progress", async (t) => {
+  const f = await fixture(t);
+  delete f.fields().questionLookupKeys;
+  const ids = [];
+  for (const state of ["running", "previewing", "ready", "boundary", "done"]) {
+    const id = crypto.randomUUID();
+    ids.push(id);
+    const fields = { ...f.fields() };
+    if (state === "boundary")
+      fields.scheduleBoundary = { mapValue: { fields: {} } };
+    else f.db.put("regradeJobs/" + id, { status: str(state) });
+    f.db.put("tests/" + id, fields);
+    f.db.put("testContent/" + id, f.db.get("testContent/" + f.id).fields);
+  }
+  const versions = ids.map((id) => f.db.get("tests/" + id).updateTime);
+  const step = await ok(await prepare());
+  assert.equal(step.skipped, 4);
+  assert.equal(step.prepared, 2);
+  for (const [i, id] of ids.slice(0, 4).entries()) {
+    assert.equal(f.db.get("tests/" + id).updateTime, versions[i]);
+    assert.equal(f.fields(id).questionLookupKeys, undefined);
+  }
+  assert.ok(f.fields(ids[4]).questionLookupKeys);
+  assert.ok(f.fields().questionLookupKeys);
+});
+
+test("a regrade started between preparation and commit cannot lose its test revision", async (t) => {
+  const f = await fixture(t);
+  delete f.fields().questionLookupKeys;
+  const version = f.db.get("tests/" + f.id).updateTime;
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":commit"))
+      f.db.put("regradeJobs/" + f.id, { status: str("running") });
+    return send(url, init);
+  });
+  assert.equal((await prepare()).status, 409);
+  assert.equal(f.db.get("tests/" + f.id).updateTime, version);
+  assert.equal(f.fields().questionLookupKeys, undefined);
+});
+
+test("a missing lookup index preserves the complete warning in the publication transaction", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.open());
+  const copy = await f.editQuestion("Q", ["B", "A"], null, [0]);
+  const draft = await f.save({ ...future, ...copy });
+  const expected = await f.publish(draft);
+  assert.equal(expected.status, 409);
+  const send = globalThis.fetch,
+    checks = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    const query =
+      body.structuredQuery ?? body.structuredAggregationQuery?.structuredQuery;
+    if (query?.from[0].collectionId === "tests") {
+      checks.push(body.transaction);
+      if (JSON.stringify(query).includes("ARRAY_CONTAINS_ANY"))
+        return Response.json(
+          [
+            {
+              error: {
+                status: "FAILED_PRECONDITION",
+                message: "The query requires an index.",
+              },
+            },
+          ],
+          { status: 400 },
+        );
+    }
+    return send(url, init);
+  });
+  const warning = await f.publish(draft);
+  assert.equal(warning.status, 409);
+  assert.deepEqual(await warning.json(), await expected.json());
+  assert.equal(checks.length, 4);
+  assert.ok(checks[0] && checks.every((tr) => tr === checks[0]));
+  assert.equal(f.db.get("testContent/" + draft), undefined);
+});
+
+test("an interrupted final lookup batch never authorizes publication", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.open());
+  const questionIds = [],
+    questionVersions = {};
+  for (let i = 0; i < 16; i++) {
+    const id = crypto.randomUUID();
+    questionIds.push(id);
+    f.db.put("questions/" + id, {
+      ...f.db.get("questions/" + f.qid).fields,
+      text: str(i === 15 ? "Q" : "Unique " + i),
+    });
+    f.db.put("answerKeys/" + id, f.db.get("answerKeys/" + f.qid).fields);
+  }
+  for (const q of await f.bank()) questionVersions[q.id] = q.version;
+  const draft = await f.save({ ...future, questionIds, questionVersions });
+  let batches = 0;
+  interruptStream(
+    t,
+    (body, name) =>
+      name === "tests" &&
+      JSON.stringify(body.structuredQuery).includes("ARRAY_CONTAINS_ANY") &&
+      ++batches === 2,
+  );
+  assert.equal((await f.publish(draft)).status, 503);
+  assert.equal(batches, 2);
+  assert.equal(f.fields(draft).status.stringValue, "draft");
+  assert.equal(f.db.get("testContent/" + draft), undefined);
+  const warning = await f.publish(draft);
+  assert.equal(warning.status, 409);
+  assert.deepEqual(
+    (await warning.json()).sources.map((x) => x.numbers),
+    [[16]],
+  );
+});
+
+test("the analysis transaction requires complete current attempts, archives and permissions", async (t) => {
+  const f = await fixture(t);
+  const review = await f.preview();
+  assert.ok(review.revision);
+  let collection;
+  interruptStream(t, (body, name) => !!body.transaction && name === collection);
+  for (collection of ["permissions", "attemptHistory", "attempts"]) {
+    assert.equal((await f.open(f.id, review)).status, 503, collection);
+    assert.equal(f.fields().analysisOpenedAt, undefined);
+    assert.equal(f.db.get("auditLog/analysis_" + f.id), undefined);
+  }
+});
+
+test("a partial coverage count cannot be used as proof of complete indexing", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.open());
+  const draft = await f.save(future);
+  interruptStream(t, (body) =>
+    JSON.stringify(body.structuredAggregationQuery ?? {}).includes(
+      "ARRAY_CONTAINS",
+    ),
+  );
+  assert.equal((await f.publish(draft)).status, 503);
+  assert.equal(f.fields(draft).status.stringValue, "draft");
+  assert.equal((await briefBank()).incomplete, true);
+});
+
+test("history rejects a changed key even if the selected question text still matches", async (t) => {
+  const f = await fixture(t);
+  const bank = await briefBank();
+  const key = "answerKeys/" + f.qid;
+  f.db.put(key, {
+    ...f.db.get(key).fields,
+    correct: { arrayValue: { values: [str("a")] } },
+  });
+  assert.equal(
+    (await historyPage(bank.questions[0], bank.snapshot)).status,
+    412,
+  );
+  const fresh = await briefBank();
+  const page = await ok(await historyPage(fresh.questions[0], fresh.snapshot));
+  assert.equal(page.items[0].relation, "identical");
 });

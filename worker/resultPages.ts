@@ -1,3 +1,4 @@
+import { pageKey, signPage, readPage } from "./pageToken";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc } from "./grades";
 
@@ -15,37 +16,12 @@ type Page = ResultSnapshot & {
   rows: [uid: string, name: string | null, hasAttempt: boolean][];
   hasSlots: boolean;
 };
-const encode = (value: string) => new TextEncoder().encode(value);
-
-// Faqat shu hisobot sahifalari uchun alohida kalit. Mijoz boshqa o‘quvchi,
-// eski o‘qish vaqti yoki guruhga tegishli e’lon qarorini qo‘sha olmaydi.
-async function pageKey(env: ServiceEnv, test: Doc) {
-  const secret = await crypto.subtle.importKey(
-    "raw",
-    encode(env.FIREBASE_PRIVATE_KEY),
-    "HKDF",
-    false,
-    ["deriveKey"],
-  );
-  return crypto.subtle.deriveKey(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt: encode("quiz/teacher/results/v1"),
-      info: encode(
-        JSON.stringify([
-          test.name,
-          test.updateTime,
-          test.fields.teacherId.stringValue,
-        ]),
-      ),
-    },
-    secret,
-    { name: "HMAC", hash: "SHA-256", length: 256 },
-    false,
-    ["sign", "verify"],
-  );
-}
+const resultKey = (env: ServiceEnv, test: Doc) =>
+  pageKey(env, "results", [
+    test.name,
+    test.updateTime,
+    test.fields.teacherId.stringValue!,
+  ]);
 
 export async function resultPagination(
   env: ServiceEnv,
@@ -56,7 +32,7 @@ export async function resultPagination(
   slots: Set<string>,
 ) {
   if (roster.length <= pageSize) return;
-  const key = await pageKey(env, test);
+  const key = await resultKey(env, test);
   const more: Promise<string>[] = [];
   for (let start = pageSize; start < roster.length; start += pageSize) {
     const members = roster.slice(start, start + pageSize);
@@ -69,17 +45,7 @@ export async function resultPagination(
       ]),
       hasSlots: members.some((m) => slots.has(m.uid)),
     };
-    const body = JSON.stringify(page);
-    more.push(
-      crypto.subtle
-        .sign("HMAC", key, encode(body))
-        .then(
-          (signature) =>
-            btoa(String.fromCharCode(...new Uint8Array(signature))) +
-            "." +
-            body,
-        ),
-    );
+    more.push(signPage(key, page));
   }
   return {
     size: pageSize,
@@ -94,22 +60,5 @@ export async function readResultPage(
   now: number,
   header: string | null,
 ) {
-  if (!header || header.length > 32768) return;
-  let cursor: string;
-  try {
-    cursor = decodeURIComponent(header);
-  } catch {
-    return;
-  }
-  if (cursor[44] !== ".") return;
-  const body = cursor.slice(45);
-  const signature = cursor.slice(0, 44);
-  if (!/^[A-Za-z0-9+/]{43}=$/.test(signature)) return;
-  const bytes = Uint8Array.from(atob(signature), (c) => c.charCodeAt(0));
-  const key = await pageKey(env, test);
-  if (!(await crypto.subtle.verify("HMAC", key, bytes, encode(body)))) return;
-  const page = JSON.parse(body) as Page;
-  const age = now - Date.parse(page.readTime);
-  // Firestore readTime chegarasiga yaqinlashganda yangi hisobot talab qilinadi.
-  if (age >= 0 && age < 55 * 60_000) return page;
+  return readPage<Page>(await resultKey(env, test), now, header);
 }

@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore, type ReadScope } from "./groups";
+import { firestore, firestoreRows, type ReadScope } from "./groups";
 import { resultReleased, testWrites } from "./releaseRounds";
 import { regradeBlock, regradePath } from "./regradeGuard";
 import { answersClosed } from "./timing";
@@ -92,8 +92,7 @@ export async function testDocuments(
       documents: page.ids.map((uid) => `${root}/attempts/${testId}_${uid}`),
       mask: { fieldPaths: resultFields.attempts },
     });
-    if (!response.ok) throw new Error("Urinishlar o‘qilmadi");
-    const rows = (await response.json()) as { found?: ResultDoc }[];
+    const rows = await firestoreRows<{ found?: ResultDoc }>(response);
     return rows.flatMap((r) => r.found ?? []);
   }
   const match = testFilter(testId);
@@ -149,8 +148,7 @@ export async function testDocuments(
       );
     }
   }
-  if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await response.json()) as { document?: ResultDoc }[];
+  const rows = await firestoreRows<{ document?: ResultDoc }>(response);
   return rows.flatMap(({ document }) => (document ? [document] : []));
 }
 

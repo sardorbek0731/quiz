@@ -1,5 +1,5 @@
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 import type { Env } from "./auth";
 import { isId } from "./draft";
 import {
@@ -7,7 +7,14 @@ import {
   questionPrint,
   questionText,
   usageTests,
+  usagePath,
+  questionsOf,
+  savedQuestions,
+  readUsageDocs,
 } from "./questionUsage";
+import { findTests, hasLookup, questionLookupKeys } from "./questionLookup";
+import { pageKey, signPage, readPage } from "./pageToken";
+import type { GradeDoc } from "./grades";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -211,9 +218,33 @@ export function questionVersion(
   return `${question.updateTime}|${key?.updateTime ?? "missing"}`;
 }
 
-export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
+type Database = Env & ServiceEnv;
+const bankKey = (env: Database, teacher: string) =>
+  pageKey(env, "question-history", [teacher]);
+
+async function bankTime(env: Database, teacher: string) {
+  const name = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/${usagePath(teacher)}`;
+  const rows = await firestoreRows<{ readTime?: string }>(
+    await firestore(env, "batchGet", {
+      documents: [name],
+      mask: { fieldPaths: ["revision"] },
+    }),
+  );
+  const readTime = rows[0]?.readTime;
+  if (!readTime || !Number.isFinite(Date.parse(readTime)))
+    throw new Error("Tarix vaqti olinmadi.");
+  return { readTime };
+}
+
+export async function listQuestions(
+  env: Database,
+  teacherId: string,
+  summary = false,
+) {
+  const scope = summary ? await bankTime(env, teacherId) : undefined;
   async function query(collectionId: string) {
     const response = await firestore(env, "runQuery", {
+      ...scope,
       structuredQuery: {
         from: [{ collectionId }],
         where: {
@@ -225,11 +256,9 @@ export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
         },
       },
     });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-
-    const rows = (await response.json()) as {
+    const rows = await firestoreRows<{
       document?: { name: string; fields: Fields; updateTime: string };
-    }[];
+    }>(response);
     return rows.flatMap(({ document }) =>
       document
         ? [
@@ -243,43 +272,267 @@ export async function listQuestions(env: Env & ServiceEnv, teacherId: string) {
     );
   }
 
-  const [questions, keys, tests] = await Promise.all([
+  const [questions, keys] = await Promise.all([
     query("questions"),
     query("answerKeys"),
-    usageTests(env, teacherId, "history"),
   ]);
   const keysById = new Map(keys.map((key) => [key.id, key]));
-  const history = bankHistory(tests);
-
-  return Response.json(
-    await Promise.all(
-      questions.map(async (question) => {
-        const { id, fields } = question;
-        const key = keysById.get(id);
-        const revision = questionVersion(question, key);
-        const version = key ? revision : null;
-        return {
-          id,
-          revision,
-          version,
-          usage: history({
-            id,
-            version,
-            print: await questionPrint(fields),
-          }),
-          topic: fields.topic.stringValue,
-          text: fields.text.stringValue,
-          type: fields.type.stringValue,
-          options: fields.options.arrayValue.values.map((v) => ({
-            id: v.mapValue.fields.id.stringValue,
-            text: v.mapValue.fields.text.stringValue,
-          })),
-          correct:
-            key?.fields.correct?.arrayValue?.values?.map(
-              (v) => v.stringValue,
-            ) ?? [],
-        };
-      }),
-    ),
+  const identities = await Promise.all(
+    questions.map(async ({ id, fields, updateTime }) => {
+      const key = keysById.get(id);
+      return {
+        id,
+        version: key ? questionVersion({ updateTime }, key) : null,
+        print: await questionPrint(fields),
+      };
+    }),
   );
+  // Katta bank uchun bir xil testlarni ko‘p marta o‘qimaymiz.
+  const search = summary
+    ? {
+        brief: true,
+        questions: identities.length <= 15 ? identities : undefined,
+      }
+    : {};
+  const tests = await usageTests(
+    env,
+    teacherId,
+    "history",
+    scope,
+    search,
+  ).catch((error) => {
+    if (!summary) throw error;
+    return { items: [], incomplete: true, needsIndex: false };
+  });
+  const history = bankHistory(tests.items);
+  const items = questions.map((question, i) => {
+    const { id, fields } = question;
+    const key = keysById.get(id);
+    const revision = questionVersion(question, key);
+    return {
+      id,
+      revision,
+      version: identities[i].version,
+      usage: summary
+        ? history.summary(identities[i])
+        : history.full(identities[i]),
+      topic: fields.topic.stringValue,
+      text: fields.text.stringValue,
+      type: fields.type.stringValue,
+      options: fields.options.arrayValue.values.map((v) => ({
+        id: v.mapValue.fields.id.stringValue,
+        text: v.mapValue.fields.text.stringValue,
+      })),
+      correct:
+        key?.fields.correct?.arrayValue?.values?.map((v) => v.stringValue) ??
+        [],
+    };
+  });
+  if (!scope) return Response.json(items);
+  return Response.json(
+    {
+      questions: items,
+      needsIndex: tests.needsIndex,
+      incomplete: tests.incomplete,
+      snapshot: await signPage(await bankKey(env, teacherId), scope),
+    },
+    { headers: { "Cache-Control": "private, no-store" } },
+  );
+}
+
+export async function questionHistory(
+  request: Request,
+  env: Database,
+  teacherId: string,
+) {
+  const params = new URL(request.url).searchParams;
+  const id = params.get("history") ?? "";
+  const after = params.get("after") ?? undefined;
+  if (!isId(id) || (after !== undefined && !isId(after)))
+    return fail("Savol yoki sahifa topilmadi.", 404);
+  const stale = () =>
+    fail("Savollar banki o‘zgargan yoki eskirgan. Sahifani yangilang.", 412);
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/`;
+  const q = root + "questions/" + id,
+    k = root + "answerKeys/" + id;
+  try {
+    const rows = await firestoreRows<{
+      found?: GradeDoc;
+      missing?: string;
+      readTime?: string;
+    }>(
+      await firestore(env, "batchGet", {
+        documents: [q, k],
+        mask: { fieldPaths: ["teacherId", "text", "options"] },
+      }),
+    );
+    const question = rows.find((row) => row.found?.name === q)?.found;
+    const key = rows.find((row) => row.found?.name === k)?.found;
+    if (
+      question?.fields.teacherId?.stringValue !== teacherId ||
+      (key && key.fields.teacherId?.stringValue !== teacherId)
+    )
+      return fail("Savol topilmadi.", 404);
+    const revision = questionVersion(question, key);
+    if (
+      !rows[0]?.readTime ||
+      (!key && !rows.some((r) => r.missing === k)) ||
+      request.headers.get("X-Question-Revision") !== revision
+    )
+      return stale();
+    const scope = await readPage<{ readTime: string }>(
+      await bankKey(env, teacherId),
+      Date.parse(rows[0].readTime),
+      request.headers.get("X-Usage-Snapshot"),
+    );
+    if (!scope) return stale();
+    const identity = {
+      id,
+      version: key ? revision : null,
+      print: await questionPrint(question.fields),
+    };
+    const size = 10;
+    const tests = await usageTests(env, teacherId, "history", scope, {
+      questions: [identity],
+      page: { after, limit: size + 1 },
+    });
+    const items = tests.items.map(({ index, ...test }) => ({
+      ...test,
+      relation: index.match(identity),
+    }));
+    return Response.json(
+      {
+        items: items.slice(0, size),
+        next: items.length > size ? items[size - 1].testId : null,
+        incomplete: tests.incomplete,
+      },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+  } catch {
+    return fail("Savol tarixini yuklab bo‘lmadi. Qayta urinib ko‘ring.", 503);
+  }
+}
+
+// Faqat o‘qituvchi boshlagan tayyorlashda yozamiz. Shu orada o‘zgargan
+// hujjatga eski nusxaning indeksini qo‘llamaymiz.
+export async function prepareQuestionIndex(
+  request: Request,
+  env: Database,
+  teacherId: string,
+) {
+  const after = new URL(request.url).searchParams.get("after") ?? undefined;
+  if (after !== undefined && !isId(after)) return fail("Sahifa noto‘g‘ri.");
+  const size = 20;
+  let transaction: string | undefined;
+  let committed = false;
+  try {
+    const scope = await bankTime(env, teacherId);
+    const { docs } = await findTests(
+      env,
+      teacherId,
+      scope,
+      [
+        "teacherId",
+        "status",
+        "questionIds",
+        "questionPrints",
+        "questionLookupKeys",
+        "scheduleBoundary",
+      ],
+      { maintenance: { after, limit: size + 1 } },
+    );
+    const batch = docs.slice(0, size).filter((d) => !hasLookup(d.fields));
+    const published = batch.filter(
+      (d) =>
+        d.fields.status?.stringValue !== "draft" && !d.fields.scheduleBoundary,
+    );
+    const pathOf = (d: GradeDoc) => "testContent/" + d.name.split("/").pop();
+    const content = await readUsageDocs(
+      env,
+      published.map(pathOf),
+      ["questions"],
+      scope,
+      10,
+    );
+    // Qayta baholash test versiyasiga bog‘liq. Ish boshlanmaganini commit
+    // tugaguncha tekshiramiz, shu jumladan hali vazifa yaratilmagan bo‘lsa ham.
+    const safe = new Set<string>();
+    if (published.length) {
+      const jobs = published.map((doc) =>
+        doc.name.replace("/documents/tests/", "/documents/regradeJobs/"),
+      );
+      const rows = await firestoreRows<{
+        transaction?: string;
+        found?: GradeDoc;
+        missing?: string;
+      }>(
+        await firestore(env, "batchGet", {
+          documents: jobs,
+          mask: { fieldPaths: ["status"] },
+          newTransaction: { readWrite: {} },
+        }),
+      );
+      transaction = rows[0]?.transaction;
+      if (!transaction) throw new Error("Indeksni tayyorlash boshlanmadi.");
+      for (const [i, path] of jobs.entries()) {
+        const row = rows.find(
+          (r) => r.found?.name === path || r.missing === path,
+        );
+        const status = row?.found?.fields?.status?.stringValue;
+        if (row?.missing === path || status === "done" || status === "stale")
+          safe.add(published[i].name);
+      }
+    }
+    const writes = [];
+    for (const doc of batch) {
+      // Vaqt chegarasining kuchga kirishi testning updateTime maydoniga bog‘liq.
+      if (doc.fields.scheduleBoundary) continue;
+      const ids = questionsOf(doc.fields);
+      const draft = doc.fields.status?.stringValue === "draft";
+      if (!draft && !safe.has(doc.name)) continue;
+      const questions = draft
+        ? ids.map(({ id }) => ({ id, print: undefined }))
+        : await savedQuestions(ids, content.get(pathOf(doc))).catch(() => null);
+      if (!questions || questions.some((q) => !isId(q.id))) continue;
+      const fields: GradeDoc["fields"] = {
+        questionLookupKeys: questionLookupKeys(questions),
+      };
+      if (!draft && ids.length && ids.some((q) => !q.print)) {
+        fields.questionPrints = {
+          mapValue: {
+            fields: Object.fromEntries(
+              questions.map((q) => [q.id, text(q.print!)]),
+            ),
+          },
+        };
+      }
+      writes.push({
+        update: { name: doc.name, fields },
+        updateMask: { fieldPaths: Object.keys(fields) },
+        currentDocument: { updateTime: doc.updateTime },
+      });
+    }
+    if (writes.length) {
+      const result = await firestore(env, "commit", { writes, transaction });
+      committed = result.ok;
+      if (!result.ok)
+        return fail(
+          "Testlar o‘zgardi yoki saqlanmadi. Qayta urinib ko‘ring.",
+          result.status === 409 || result.status === 400 ? 409 : 503,
+        );
+    }
+    return Response.json({
+      prepared: writes.length,
+      skipped: batch.length - writes.length,
+      next: docs.length > size ? docs[size - 1].name.split("/").pop() : null,
+    });
+  } catch {
+    return fail(
+      "Savollar tarixini tayyorlab bo‘lmadi. Qayta urinib ko‘ring.",
+      503,
+    );
+  } finally {
+    if (transaction && !committed)
+      await firestore(env, "rollback", { transaction });
+  }
 }

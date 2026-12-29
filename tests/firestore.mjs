@@ -124,6 +124,21 @@ export function mockFirestore(t) {
           (v, key) => v?.mapValue?.fields?.[key],
           doc.fields[top],
         );
+        if (
+          filter.op === "ARRAY_CONTAINS" ||
+          filter.op === "ARRAY_CONTAINS_ANY"
+        ) {
+          const options =
+            filter.op === "ARRAY_CONTAINS"
+              ? [filter.value]
+              : filter.value.arrayValue.values;
+          assert.ok(options.length > 0 && options.length <= 30);
+          return (
+            value?.arrayValue?.values?.some((v) =>
+              options.some((o) => o.stringValue === v.stringValue),
+            ) ?? false
+          );
+        }
         if (filter.op === "IN") {
           const options = filter.value.arrayValue.values;
           assert.ok(options.length > 0 && options.length <= 30);

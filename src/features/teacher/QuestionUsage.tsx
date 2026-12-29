@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { api } from "../../shared/api";
 import { kindLabels, type TestKind } from "../../shared/testKind";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 
@@ -17,28 +18,90 @@ const relationLabels = {
   different: "Boshqa versiya",
   unknown: "Versiya noma’lum",
 };
-export interface Usage extends Source {
+interface Usage extends Source {
   relation: keyof typeof relationLabels;
 }
 
-export function QuestionUsage({ usage = [] }: { usage: Usage[] }) {
-  if (!usage.length) return null;
-  const exposed = usage.filter((u) => u.openedAt && u.relation !== "different");
+export interface UsageQuestion {
+  id: string;
+  revision: string;
+  usage: { count: number; exposed: number; full: boolean };
+}
+export interface Bank<T> {
+  questions: T[];
+  snapshot: string;
+  needsIndex: boolean;
+  incomplete: boolean;
+}
+export function HistoryWarning() {
+  return (
+    <p role="alert">
+      Ayrim testlarning tarixi tekshirilmadi. Foydalanish soni va
+      ogohlantirishlar to‘liq bo‘lmasligi mumkin.
+    </p>
+  );
+}
+
+type Page = { items: Usage[]; next: string | null; incomplete: boolean };
+export function QuestionUsage({
+  question,
+  snapshot,
+}: {
+  question: UsageQuestion;
+  snapshot: string;
+}) {
+  const { id, revision, usage } = question;
+  const [page, setPage] = useState<Page | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!usage.count) return null;
+  async function load() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const params = new URLSearchParams({
+        history: id,
+        ...(page?.next && { after: page.next }),
+      });
+      const response = await api("/api/teacher/questions?" + params, {
+        headers: {
+          "X-Question-Revision": revision,
+          "X-Usage-Snapshot": encodeURIComponent(snapshot),
+        },
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        setError((await response.json()).error || "Tarix yuklanmadi.");
+        return;
+      }
+      const next: Page = await response.json();
+      setPage({ ...next, items: [...(page?.items ?? []), ...next.items] });
+    } catch {
+      setError("Tarixni yuklab bo‘lmadi. Qayta urinib ko‘ring.");
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <>
-      {exposed.length > 0 && (
+      {usage.exposed > 0 && (
         <p role="status">
-          <strong>Diqqat!</strong> Bu savol {exposed.length} ta testning
-          ochilgan tahlilida bor.
-          {exposed.some((u) => u.mode === "full")
+          <strong>Diqqat!</strong> Bu savol {usage.exposed} ta testning ochilgan
+          tahlilida bor.
+          {usage.full
             ? " To‘g‘ri javob avval ko‘rsatilgan bo‘lishi mumkin."
             : " Xatolar tahlili avval ochilgan."}
         </p>
       )}
-      <details>
-        <summary>Savol ishlatilgan testlar ({usage.length})</summary>
+      <details
+        onToggle={(e) => {
+          if (e.currentTarget.open && !page && !error) void load();
+        }}
+      >
+        <summary>Savol ishlatilgan testlar ({usage.count})</summary>
         <ul>
-          {usage.map((u) => (
+          {page?.items.map((u) => (
             <li key={u.testId}>
               {u.group && u.group + " · "}“{u.title}” · {kindLabels[u.kind]} ·{" "}
               {relationLabels[u.relation]}
@@ -55,6 +118,17 @@ export function QuestionUsage({ usage = [] }: { usage: Usage[] }) {
             </li>
           ))}
         </ul>
+        {page?.incomplete && <HistoryWarning />}
+        {error && <p role="alert">{error}</p>}
+        {busy ? (
+          <p role="status">Yuklanmoqda...</p>
+        ) : (
+          (error || page?.next) && (
+            <button type="button" onClick={load}>
+              {error ? "Qayta urinish" : "Yana 10 ta"}
+            </button>
+          )
+        )}
       </details>
     </>
   );

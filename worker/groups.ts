@@ -3,6 +3,18 @@ import type { Env } from "./auth";
 
 export type ReadScope = { readTime: string } | { transaction: string };
 
+// Firestore oqimi 200 qaytib, keyingi satrda uzilish xatosi kelishi mumkin.
+export async function firestoreRows<T>(response: Response): Promise<T[]> {
+  if (!response.ok) throw new Error("Firestore o‘qilmadi.");
+  const rows = await response.json();
+  if (
+    !Array.isArray(rows) ||
+    rows.some((row) => !row || typeof row !== "object" || "error" in row)
+  )
+    throw new Error("Firestore javobi to‘liq o‘qilmadi.");
+  return rows;
+}
+
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const newCode = () =>

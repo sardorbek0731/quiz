@@ -9,7 +9,12 @@ import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { TestControls } from "./TestControls";
 import { TestResults } from "./TestResults";
 import { kindLabels, type TestKind } from "../../shared/testKind";
-import { ReuseDialog, type Exposure } from "./QuestionUsage";
+import {
+  ReuseDialog,
+  HistoryWarning,
+  type Bank,
+  type Exposure,
+} from "./QuestionUsage";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 
 interface Group {
@@ -259,7 +264,7 @@ function TestForm({
 }) {
   const [data, setData] = useState<{
     groups: Group[];
-    questions: BankQuestion[];
+    bank: Bank<BankQuestion>;
     draft: Draft | null;
   } | null>(null);
   const [selected, setSelected] = useState<Selection[]>([]);
@@ -280,13 +285,13 @@ function TestForm({
   useEffect(() => {
     Promise.all([
       load<Group[]>("/api/teacher/groups"),
-      load<BankQuestion[]>("/api/teacher/questions"),
+      load<Bank<BankQuestion>>("/api/teacher/questions?summary=1"),
       testId
         ? load<Draft>(`/api/teacher/test?id=${testId}`)
         : Promise.resolve(null),
     ])
-      .then(([groups, questions, draft]) => {
-        setData({ groups, questions, draft });
+      .then(([groups, bank, draft]) => {
+        setData({ groups, bank, draft });
         setSelected(
           draft?.questionIds.map((id) => ({
             id,
@@ -350,7 +355,7 @@ function TestForm({
         <button onClick={onClose}>Yopish</button>
       </div>
     );
-  const { groups, questions, draft } = data;
+  const { groups, bank, draft } = data;
 
   return (
     <form onSubmit={submit} onChange={() => setDirty(true)}>
@@ -523,8 +528,10 @@ function TestForm({
           <p>Test e’lon qilingach, bu tartibni o‘zgartirib bo‘lmaydi.</p>
         </fieldset>
 
+        {bank.incomplete && <HistoryWarning />}
         <DraftQuestions
-          questions={questions}
+          questions={bank.questions}
+          snapshot={bank.snapshot}
           selected={selected}
           onChange={(next) => {
             setSelected(next);

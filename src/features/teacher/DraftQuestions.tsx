@@ -1,8 +1,6 @@
-import { QuestionUsage, type Usage } from "./QuestionUsage";
+import { QuestionUsage, type UsageQuestion } from "./QuestionUsage";
 
-export interface BankQuestion {
-  usage: Usage[];
-  id: string;
+export interface BankQuestion extends UsageQuestion {
   topic: string;
   text: string;
   options: { id: string; text: string }[];
@@ -17,10 +15,12 @@ export interface Selection {
 
 export function DraftQuestions({
   questions,
+  snapshot,
   selected,
   onChange,
 }: {
   questions: BankQuestion[];
+  snapshot: string;
   selected: Selection[];
   onChange: (next: Selection[]) => void;
 }) {
@@ -67,7 +67,11 @@ export function DraftQuestions({
             {question ? (
               <>
                 <strong>{question.topic}</strong> — {question.text}
-                <QuestionUsage usage={question.usage} />
+                <QuestionUsage
+                  key={question.id + snapshot}
+                  question={question}
+                  snapshot={snapshot}
+                />
                 {!usable ? (
                   <p>
                     Javob kaliti topilmadi. Savolni bankda tuzating yoki
@@ -161,7 +165,11 @@ export function DraftQuestions({
             Qo'shish
           </button>{" "}
           <strong>{q.topic}</strong> — {q.text}
-          <QuestionUsage usage={q.usage} />
+          <QuestionUsage
+            key={q.id + snapshot}
+            question={q}
+            snapshot={snapshot}
+          />
           {(!q.version || !q.correct.length) && " (kalit topilmadi)"}
         </div>
       ))}

@@ -5,7 +5,13 @@ import { createTeacher } from "./users";
 import { registerStudent } from "./students";
 import { handleMembers } from "./members";
 import { handleStudentGroups } from "./studentGroups";
-import { createQuestion, deleteQuestion, listQuestions } from "./questions";
+import {
+  createQuestion,
+  deleteQuestion,
+  listQuestions,
+  questionHistory,
+  prepareQuestionIndex,
+} from "./questions";
 import { createTest, handleTest, listTests } from "./tests";
 import { listStudentTests } from "./studentTests";
 import { saveAnswer, startAttempt, finishAttempt } from "./attempts";
@@ -96,7 +102,17 @@ async function route(
     if (!teacher) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
-    if (request.method === "GET") return listQuestions(env, teacher.uid);
+    if (request.method === "GET") {
+      const params = new URL(request.url).searchParams;
+      if (params.has("history"))
+        return questionHistory(request, env, teacher.uid);
+      return listQuestions(env, teacher.uid, params.get("summary") === "1");
+    }
+    if (
+      request.method === "POST" &&
+      new URL(request.url).searchParams.has("prepareIndex")
+    )
+      return prepareQuestionIndex(request, env, teacher.uid);
     if (request.method === "POST")
       return createQuestion(request, env, teacher.uid);
     if (request.method === "PUT")

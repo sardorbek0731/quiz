@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
-import { QuestionUsage, type Usage } from "./QuestionUsage";
+import {
+  QuestionUsage,
+  HistoryWarning,
+  type Bank,
+  type UsageQuestion,
+} from "./QuestionUsage";
 
-interface Question {
-  usage: Usage[];
-  id: string;
-  revision: string;
+interface Question extends UsageQuestion {
   topic: string;
   text: string;
   type: "single" | "multiple";
@@ -14,7 +16,8 @@ interface Question {
 }
 
 export function QuestionBank() {
-  const [questions, setQuestions] = useState<Question[] | null>(null);
+  const [bank, setBank] = useState<Bank<Question> | null>(null);
+  const questions = bank?.questions;
   const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<Question | null>(null);
   const [topic, setTopic] = useState("");
@@ -27,11 +30,11 @@ export function QuestionBank() {
 
   useEffect(() => {
     let active = true;
-    api("/api/teacher/questions")
+    api("/api/teacher/questions?summary=1", { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error();
         const rows = await response.json();
-        if (active) setQuestions(rows);
+        if (active) setBank(rows);
       })
       .catch(() => {
         if (active) setMessage("Savollarni yuklab bo'lmadi");
@@ -40,6 +43,43 @@ export function QuestionBank() {
       active = false;
     };
   }, [version]);
+
+  async function prepareIndex() {
+    setBusy(true);
+    let after: string | null = null;
+    let prepared = 0,
+      skipped = 0;
+    try {
+      do {
+        setMessage("Tarix tayyorlanmoqda. Yangilangan testlar — " + prepared);
+        const params = new URLSearchParams({
+          prepareIndex: "1",
+          ...(after && { after }),
+        });
+        const response = await api("/api/teacher/questions?" + params, {
+          method: "POST",
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          setMessage(data.error);
+          return;
+        }
+        prepared += data.prepared;
+        skipped += data.skipped;
+        after = data.next;
+      } while (after);
+      setMessage(
+        "Indeksi yangilangan testlar — " +
+          prepared +
+          (skipped ? ". Tekshirish kerak bo‘lgan testlar — " + skipped : ""),
+      );
+    } catch {
+      setMessage("Tayyorlash yakunlanmadi. Qayta urinib ko‘ring.");
+    } finally {
+      setBusy(false);
+      setVersion((v) => v + 1);
+    }
+  }
 
   function resetForm() {
     setEditing(null);
@@ -214,11 +254,29 @@ export function QuestionBank() {
       {message && <p>{message}</p>}
 
       <h2>Savollar banki ({questions?.length ?? "..."})</h2>
+      {bank?.incomplete && <HistoryWarning />}
+      {bank?.needsIndex && (
+        <div>
+          <p>
+            Eski testlar uchun qidiruv sekinroq ishlaydi. Indeks tayyorlangach,
+            boshqa oynalarda ochilgan testlarni yangilang.
+          </p>
+          <button type="button" disabled={busy} onClick={prepareIndex}>
+            Eski testlar indeksini tayyorlash
+          </button>
+        </div>
+      )}
       <ul>
         {questions?.map((question) => (
           <li key={question.id}>
             <strong>{question.topic}:</strong> {question.text}{" "}
-            <QuestionUsage usage={question.usage} />
+            {bank && (
+              <QuestionUsage
+                key={bank.snapshot}
+                question={question}
+                snapshot={bank.snapshot}
+              />
+            )}
             <button disabled={busy} onClick={() => startEdit(question)}>
               Tahrirlash
             </button>

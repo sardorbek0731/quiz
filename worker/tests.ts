@@ -12,6 +12,7 @@ import {
   usagePath,
   usageChange,
 } from "./questionUsage";
+import { questionLookupKeys } from "./questionLookup";
 import { scorePolicyOf, historyPageSize } from "./grades";
 
 const rootOf = (env: Env) =>
@@ -182,6 +183,9 @@ export async function createTest(
                 : draft.results,
             ),
             status: text("draft"),
+            questionLookupKeys: questionLookupKeys(
+              questionIds.map((id) => ({ id })),
+            ),
             questionIds: { arrayValue: { values: questionIds.map(text) } },
             questionVersions: { mapValue: { fields: versions } },
           },
@@ -392,6 +396,9 @@ export async function handleTest(
             status: text("published"),
             testKind: text(draft.testKind),
             questionPrints,
+            questionLookupKeys: questionLookupKeys(
+              ids.map((id) => ({ id, print: prints[id].stringValue })),
+            ),
             ...(exposure.revision && {
               acceptedExposure: text(exposure.revision),
             }),
@@ -406,6 +413,7 @@ export async function handleTest(
             "status",
             "testKind",
             "questionPrints",
+            "questionLookupKeys",
             ...(exposure.revision ? ["acceptedExposure"] : []),
             "analysisMode",
             "scorePolicy",

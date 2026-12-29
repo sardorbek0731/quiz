@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore, type ReadScope } from "./groups";
+import { firestore, firestoreRows, type ReadScope } from "./groups";
 import {
   list,
   versionOf,
@@ -8,6 +8,7 @@ import {
   type GradeFields as Fields,
 } from "./grades";
 import { analysisModeOf } from "./analysisPolicy";
+import { findTests, type Search } from "./questionLookup";
 
 type Database = Env & ServiceEnv;
 export type TestKind = "control" | "practice";
@@ -75,7 +76,7 @@ export async function questionPrint(
   return printVersion + (await digest([text, choices.sort()]));
 }
 
-type Question = { id: string; version?: string | null; print?: string };
+export type Question = { id: string; version?: string | null; print?: string };
 export function questionsOf(fields: Fields): Question[] {
   const versions = fields.questionVersions?.mapValue?.fields;
   const prints = fields.questionPrints?.mapValue?.fields;
@@ -86,7 +87,11 @@ export function questionsOf(fields: Fields): Question[] {
     return {
       id,
       version: versions?.[id]?.stringValue,
-      print: print?.startsWith(printVersion) ? print : undefined,
+      print:
+        print?.startsWith(printVersion) &&
+        /^[a-f0-9]{64}$/.test(print.slice(printVersion.length))
+          ? print
+          : undefined,
     };
   });
 }
@@ -138,98 +143,66 @@ export async function readUsageDocs(
   const root = project(env);
   const found = new Map<string, Fields>();
   for (let start = 0; start < paths.length; start += batch) {
+    const pending = new Set(
+      paths.slice(start, start + batch).map((p) => root + "/" + p),
+    );
     const response = await firestore(env, "batchGet", {
-      documents: paths.slice(start, start + batch).map((p) => root + "/" + p),
+      documents: [...pending],
       mask: { fieldPaths },
       ...scope,
     });
-    if (!response.ok) throw new Error("Savol tarixini tekshirib bo‘lmadi.");
-    const rows = (await response.json()) as { found?: Doc }[];
-    for (const row of rows)
-      if (row.found)
-        found.set(row.found.name.slice(root.length + 1), row.found.fields);
+    const rows = await firestoreRows<{ found?: Doc; missing?: string }>(
+      response,
+    );
+    for (const { found: doc, missing } of rows) {
+      const name = doc?.name ?? missing;
+      if (!name || !pending.delete(name))
+        throw new Error("Hujjat manzili mos emas.");
+      if (doc) found.set(name.slice(root.length + 1), doc.fields);
+    }
+    if (pending.size) throw new Error("Savollar tarixi to‘liq o‘qilmadi.");
   }
   return found;
 }
 
 type UsagePurpose = "review" | "grant";
 
-// Faqat shu o‘qituvchining testlari. Javoblar va o‘quvchilar ro‘yxati olinmaydi.
 export async function usageTests(
   env: Database,
   teacherId: string,
   include: "history" | ((doc: Doc) => boolean),
   scope?: ReadScope,
-  purpose: UsagePurpose = "review",
+  search: Search & { brief?: boolean } = {},
 ) {
-  const grant = purpose === "grant";
-  const query = {
-    from: [{ collectionId: "tests" }],
-    where: {
-      fieldFilter: {
-        field: { fieldPath: "teacherId" },
-        op: "EQUAL",
-        value: { stringValue: teacherId },
-      },
-    },
-    select: {
-      fields: [
-        "teacherId",
-        "status",
-        "analysisMode",
-        "analysisOpenedAt",
-        "keyVersion",
-        "questionIds",
-        "questionVersions",
-        "questionPrints",
-        ...(grant
-          ? []
-          : ["title", "testKind", "groupId", "opensAt", "closesAt"]),
-      ].map((fieldPath) => ({ fieldPath })),
-    },
-  };
-  // orderBy tahlil ochilgan vaqt yozilmagan testlarni chiqarib tashlaydi.
-  // Tahlili ochilgach bekor qilingan testlar ham tekshiruvda qoladi.
-  const orderBy = [
-    { field: { fieldPath: "analysisOpenedAt" }, direction: "ASCENDING" },
+  const fields = [
+    "teacherId",
+    "status",
+    "analysisMode",
+    "analysisOpenedAt",
+    "keyVersion",
+    "questionIds",
+    "questionVersions",
+    "questionPrints",
   ];
-  let response = await firestore(env, "runQuery", {
-    ...scope,
-    structuredQuery: grant ? { ...query, orderBy } : query,
-  });
-  // Indeks tayyor bo‘lguncha eski to‘liq tekshiruvni shu tranzaksiyada bajaramiz.
-  if (grant && response.status === 400) {
-    type Failure = { error?: { status?: string; message?: string } };
-    const data = (await response.json()) as Failure | Failure[];
-    const failure = Array.isArray(data) ? data[0] : data;
-    if (
-      failure?.error?.status === "FAILED_PRECONDITION" &&
-      /requires an index/i.test(failure.error.message ?? "")
-    ) {
-      response = await firestore(env, "runQuery", {
-        ...scope,
-        structuredQuery: query,
-      });
-    }
-  }
-  if (!response.ok) throw new Error("Savollar ishlatilgan testlar o‘qilmadi.");
-  const rows = (await response.json()) as { document?: Doc; error?: unknown }[];
-  if (grant && rows.some((row) => row.error))
-    throw new Error("Savollar tarixi to‘liq o‘qilmadi.");
-  const docs = rows.flatMap(({ document: d }) =>
-    d &&
-    d.fields.teacherId?.stringValue === teacherId &&
-    (include === "history" || include(d))
-      ? [d]
-      : [],
+  if (!search.brief)
+    fields.push("title", "testKind", "groupId", "opensAt", "closesAt");
+  const summary = include === "history" && search.brief;
+  const { docs: found, needsIndex } = await findTests(
+    env,
+    teacherId,
+    scope,
+    fields,
+    { ...search, summary },
   );
+  const docs = found.filter((d) => include === "history" || include(d));
+  let incomplete = false;
   const tests = docs.map((doc) => {
     const f = doc.fields;
     const id = doc.name.split("/").pop()!;
     return {
       testId: id,
       title: f.title?.stringValue,
-      groupId: grant ? undefined : f.groupId?.stringValue,
+      groupId: search.brief ? undefined : f.groupId?.stringValue,
       kind: testKindOf(f),
       status: f.status?.stringValue,
       opensAt: f.opensAt?.timestampValue,
@@ -262,16 +235,38 @@ export async function usageTests(
         // Bank tarixida saqlangan ID bo‘yicha izlash mumkin. Ruxsat berish
         // uchun esa nusxani to‘liq solishtirish shart.
         if (include !== "history") throw error;
+        incomplete = true;
       }
     }
   }
+  const indexed = tests.map(({ questions, ...test }) => ({
+    ...test,
+    index: indexOf(questions),
+  }));
+  const matched = search.questions
+    ? indexed.filter(({ index }) => {
+        return search.questions!.some((q) => {
+          const match = index.match(q);
+          return match && (include === "history" || match !== "different");
+        });
+      })
+    : indexed;
+  // Indekssiz eski yozuvlarda ham sahifa chegarasi moslikdan keyin qo‘llanadi.
+  const selected = search.page
+    ? matched
+        .filter((t) => !search.page!.after || t.testId > search.page!.after)
+        .sort((a, b) =>
+          a.testId < b.testId ? -1 : a.testId > b.testId ? 1 : 0,
+        )
+        .slice(0, search.page.limit)
+    : matched;
   const paths = [
     ...new Set(
-      tests.flatMap((t) => (t.groupId ? ["groups/" + t.groupId] : [])),
+      selected.flatMap((t) => (t.groupId ? ["groups/" + t.groupId] : [])),
     ),
   ];
   const groups = await readUsageDocs(env, paths, ["teacherId", "name"], scope);
-  return tests.map(({ questions, groupId, ...test }) => {
+  const items = selected.map(({ groupId, ...test }) => {
     const group = groups.get("groups/" + groupId);
     return {
       ...test,
@@ -279,12 +274,12 @@ export async function usageTests(
         group?.teacherId?.stringValue === teacherId
           ? group.name?.stringValue
           : undefined,
-      index: indexOf(questions),
     };
   });
+  return { items, incomplete, needsIndex: !!needsIndex };
 }
 
-type UsageTest = Awaited<ReturnType<typeof usageTests>>[number];
+type UsageTest = Awaited<ReturnType<typeof usageTests>>["items"][number];
 // Har bir bank savoli uchun o‘qituvchining barcha testlarini qayta aylanmaymiz.
 export function bankHistory(tests: UsageTest[]) {
   const byId = new Map<string, UsageTest[]>(),
@@ -298,14 +293,29 @@ export function bankHistory(tests: UsageTest[]) {
     for (const id of test.index.byId.keys()) add(byId, id, test);
     for (const print of test.index.prints) add(byPrint, print, test);
   }
-  return (question: Question) => {
+  function matches(question: Question) {
     const found = new Set(byId.get(question.id));
     if (question.print)
       for (const test of byPrint.get(question.print) ?? []) found.add(test);
-    return Array.from(found, ({ index, ...test }) => ({
-      ...test,
-      relation: index.match(question),
-    }));
+    return found;
+  }
+  return {
+    full: (question: Question) =>
+      Array.from(matches(question), ({ index, ...test }) => ({
+        ...test,
+        relation: index.match(question),
+      })),
+    summary(question: Question) {
+      const found = matches(question);
+      let exposed = 0,
+        full = false;
+      for (const t of found)
+        if (t.openedAt && t.index.match(question) !== "different") {
+          exposed++;
+          if (t.mode === "full") full = true;
+        }
+      return { count: found.size, exposed, full };
+    },
   };
 }
 
@@ -326,20 +336,20 @@ export async function priorExposure(
   purpose?: UsagePurpose,
 ) {
   const scope = transaction ? { transaction } : undefined;
-  const tests = await usageTests(
-    env,
-    test.fields.teacherId.stringValue!,
-    (doc) => doc.name !== test.name && !!doc.fields.analysisOpenedAt,
-    scope,
-    purpose,
-  );
   // Bekor qilingan testning avval ochilgan tahlili ham ko‘rilgan bo‘lishi mumkin.
   let questions = questionsOf(test.fields);
-  if (tests.length && (!questions.length || questions.some((q) => !q.print))) {
+  if (!questions.length || questions.some((q) => !q.print)) {
     const path = "testContent/" + test.name.split("/").pop();
     const content = await readUsageDocs(env, [path], ["questions"], scope);
     questions = await savedQuestions(questions, content.get(path));
   }
+  const { items: tests } = await usageTests(
+    env,
+    test.fields.teacherId.stringValue!,
+    (doc) => doc.name !== test.name && !!doc.fields.analysisOpenedAt,
+    scope,
+    { questions, disclosed: true, brief: purpose === "grant" },
+  );
   const sources = overlaps(tests, questions).sort((a, b) =>
     a.testId.localeCompare(b.testId),
   );
