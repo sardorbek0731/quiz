@@ -13,6 +13,31 @@ export function memberPath(test: GradeDoc, uid: string) {
   return `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
 }
 
+type StudentRow = {
+  found?: GradeDoc;
+  missing?: string;
+  transaction?: string;
+  readTime?: string;
+};
+
+// Faqat aniq "missing" hujjat yo‘qligini bildiradi. Chala javob 404 yoki
+// 412 ga aylansa, o‘quvchi oynasi tasdiqlanmagan tanlovni o‘chiradi.
+export function orderedStudentRows(documents: string[], rows: StudentRow[]) {
+  const pending = new Set(documents);
+  const byName = new Map<string, StudentRow>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || "error" in row) return;
+    // Tranzaksiya raqami birinchi qatorda alohida kelishi mumkin.
+    if (row === rows[0] && row.transaction && !row.found && !row.missing)
+      continue;
+    const name = row.found?.name ?? row.missing;
+    if (!name || (row.found && row.missing) || !pending.delete(name)) return;
+    byName.set(name, row);
+  }
+  if (pending.size) return;
+  return documents.map((name) => byName.get(name)!);
+}
+
 // A’zolik tekshiruv bilan yozuv orasida bekor qilinsa, tranzaksiya saqlanmaydi.
 export async function studentCommit(
   env: Env & ServiceEnv,
@@ -21,30 +46,30 @@ export async function studentCommit(
   writes: unknown[] | Response,
 ) {
   const member = memberPath(test, uid);
+  const documents = [member, test.name];
   const read = await firestore(env, "batchGet", {
-    documents: [member, test.name],
+    documents,
     mask: { fieldPaths: ["status"] },
     newTransaction: { readWrite: {} },
   });
   if (!read.ok) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
-  const rows = (await read.json()) as {
-    transaction?: string;
-    found?: GradeDoc;
-  }[];
-  const transaction = rows[0]?.transaction;
-  if (!transaction) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+  const rows = (await read.json().catch(() => null)) as StudentRow[] | null;
+  const transaction = rows?.[0]?.transaction;
+  if (!Array.isArray(rows) || !transaction)
+    return fail("A’zolikni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
-    const get = (name: string) =>
-      rows.find((r) => r.found?.name === name)?.found;
+    const checked = orderedStudentRows(documents, rows);
+    if (!checked) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+    const [membership, current] = checked;
     if (
-      get(member)?.fields.status?.stringValue !== "approved" ||
-      get(test.name)?.fields.status?.stringValue !== "published"
+      membership.found?.fields.status?.stringValue !== "approved" ||
+      current.found?.fields.status?.stringValue !== "published"
     )
       return fail("Test topilmadi", 404);
     // Test versiyasi ham yozuv sharti. 412 ichki xatosi yozuvchiga
     // shu so‘rov ichida jadval va a’zolikni qayta tekshirish imkonini beradi.
-    if (get(test.name)?.updateTime !== test.updateTime)
+    if (current.found.updateTime !== test.updateTime)
       return fail(
         "Test o‘zgardi. Qayta urinib ko‘ring.",
         writes instanceof Response ? 503 : 412,

@@ -1,6 +1,6 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
-import { memberPath, studentCommit } from "./members";
+import { memberPath, orderedStudentRows, studentCommit } from "./members";
 import type { Env } from "./auth";
 import { usablePermission } from "./permissions";
 import { readRegradeBlock, regradeBlock, regradePath } from "./regradeGuard";
@@ -46,7 +46,25 @@ import {
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
+const readUnavailable = () =>
+  fail("Urinishni tekshirib bo‘lmadi. Qayta urinib ko‘ring.", 503);
 const text = (value: string) => ({ stringValue: value });
+
+async function readAttemptDocs(
+  env: Env & ServiceEnv,
+  documents: string[],
+  fieldPaths?: string[],
+  readTime?: string,
+) {
+  const response = await firestore(env, "batchGet", {
+    documents,
+    mask: fieldPaths && { fieldPaths },
+    readTime,
+  }).catch(() => null);
+  if (!response?.ok) return;
+  const rows = await response.json().catch(() => null);
+  if (Array.isArray(rows)) return orderedStudentRows(documents, rows);
+}
 
 function answerRevisions(attempt: Fields): Record<string, string> {
   const revisions = attempt.answerRevisions?.mapValue?.fields;
@@ -315,47 +333,38 @@ export async function startAttempt(
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-  async function load(
-    paths: string[],
-    fieldPaths?: string[],
-    readTime?: string,
-  ) {
-    const response = await firestore(env, "batchGet", {
-      documents: paths.map((path) => `${root}/${path}`),
-      mask: fieldPaths && { fieldPaths },
-      readTime,
-    });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    return (await response.json()) as { found?: Doc; readTime?: string }[];
-  }
-  const read = async (path: string) => (await load([path]))[0].found;
-
   const params = new URL(request.url).searchParams;
   const syncing = params.has("sync") && !params.has("result");
-  const path = `attempts/${testId}_${uid}`;
-  const testPath = `tests/${testId}`;
-  const rows = await load(
+  const path = `${root}/attempts/${testId}_${uid}`;
+  const testPath = `${root}/tests/${testId}`;
+  const rows = await readAttemptDocs(
+    env,
     syncing ? [testPath, path] : [testPath],
     syncing ? syncFields : undefined,
   );
-  const testRow = rows.find((r) => r.found?.name === `${root}/${testPath}`);
-  const testDoc = effectiveTest(testRow?.found);
+  if (!rows) return readUnavailable();
+  const [testRow] = rows;
+  const testDoc = effectiveTest(testRow.found);
   if (testDoc?.fields.status.stringValue !== "published")
     return fail("Test topilmadi", 404);
   const test = testDoc.fields;
-  const [member] = await load(
-    [`groups/${test.groupId.stringValue}/members/${uid}`],
+  const members = await readAttemptDocs(
+    env,
+    [memberPath(testDoc, uid)],
     ["status"],
-    syncing ? testRow?.readTime : undefined,
+    syncing ? testRow.readTime : undefined,
   );
-  if (member?.found?.fields.status?.stringValue !== "approved")
+  if (!members) return readUnavailable();
+  if (members[0].found?.fields.status?.stringValue !== "approved")
     return fail("Test topilmadi", 404);
 
   if (params.has("result")) return finishAttempt(request, env, uid, "result");
   const preview = params.has("preview");
-  const existing = syncing
-    ? rows.find((r) => r.found?.name === `${root}/${path}`)?.found
-    : await read(path);
+  const attemptRow = syncing
+    ? rows[1]
+    : (await readAttemptDocs(env, [path]))?.[0];
+  if (!attemptRow) return readUnavailable();
+  const existing = attemptRow.found;
   if (existing && !isCurrentAttempt(existing, testDoc))
     return fail("Urinish topilmadi", 404);
   const creating = preview || request.headers.has("X-Start-Revision");
@@ -372,9 +381,10 @@ export async function startAttempt(
 
   const needContent = !preview && !syncing;
   const content = needContent
-    ? (await read(`testContent/${testId}`))?.fields
+    ? (await readAttemptDocs(env, [`${root}/testContent/${testId}`]))?.[0].found
+        ?.fields
     : undefined;
-  if (needContent && !content) throw new Error("Test savollari topilmadi");
+  if (needContent && !content) return readUnavailable();
   const questions = list(content?.questions).map((v) => v.mapValue!.fields!);
 
   const device = request.headers.get("X-Device") ?? "";
@@ -387,7 +397,11 @@ export async function startAttempt(
         });
       return fail(lockedMessage, 409);
     }
-    const slot = await read(`permissions/${testId}_${uid}`);
+    const slots = await readAttemptDocs(env, [
+      `${root}/permissions/${testId}_${uid}`,
+    ]);
+    if (!slots) return readUnavailable();
+    const slot = slots[0].found;
     const now = Date.now();
     const { permission, revision } = entry(
       testDoc,
@@ -499,7 +513,7 @@ export async function startAttempt(
     const moved = await studentCommit(env, testDoc, uid, [
       {
         update: {
-          name: `${root}/${path}`,
+          name: path,
           fields: { deviceId: text(device), attemptId: text(attemptId) },
         },
         updateMask: { fieldPaths: ["deviceId", "attemptId"] },
@@ -608,17 +622,10 @@ async function writeAnswer(
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const name = `${root}/attempts/${testId}_${uid}`;
   const testName = `${root}/tests/${testId}`;
-  const response = await firestore(env, "batchGet", {
-    documents: [name, testName],
-  });
-  if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await response.json()) as {
-    found?: { name: string; fields: Fields; updateTime: string };
-  }[];
-  const doc = rows.find((row) => row.found?.name === name)?.found;
-  const testDoc = effectiveTest(
-    rows.find((row) => row.found?.name === testName)?.found,
-  );
+  const rows = await readAttemptDocs(env, [name, testName]);
+  if (!rows) return readUnavailable();
+  const doc = rows[0].found;
+  const testDoc = effectiveTest(rows[1].found);
   if (testDoc?.fields.status.stringValue !== "published")
     return fail("Test topilmadi", 404);
   const test = testDoc.fields;
@@ -773,24 +780,14 @@ export async function finishAttempt(
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   async function readResult(retry = false) {
-    const pair = await firestore(env, "batchGet", {
-      documents: [
-        `${root}/attempts/${testId}_${uid}`,
-        `${root}/tests/${testId}`,
-      ],
-    });
-    if (!pair.ok) throw new Error("Natija o'qilmadi");
-    const rows = (await pair.json()) as {
-      readTime?: string;
-      found?: { name: string; fields: Fields; updateTime: string };
-    }[];
-    const attempt = rows.find(
-      (r) => r.found?.name === `${root}/attempts/${testId}_${uid}`,
-    )?.found;
-    const testRow = rows.find(
-      (r) => r.found?.name === `${root}/tests/${testId}`,
-    );
-    const testDoc = effectiveTest(testRow?.found);
+    const rows = await readAttemptDocs(env, [
+      `${root}/attempts/${testId}_${uid}`,
+      `${root}/tests/${testId}`,
+    ]);
+    if (!rows) return readUnavailable();
+    const [attemptRow, testRow] = rows;
+    const attempt = attemptRow.found;
+    const testDoc = effectiveTest(testRow.found);
     if (attempt && testDoc && !isCurrentAttempt(attempt, testDoc)) return;
     if (
       testDoc &&
@@ -798,22 +795,23 @@ export async function finishAttempt(
         (reason === "manual" &&
           attempt?.fields.status.stringValue === "submitted"))
     ) {
-      const member = await firestore(env, "batchGet", {
-        documents: [memberPath(testDoc, uid)],
-        mask: { fieldPaths: ["status"] },
-        readTime: testRow?.readTime,
-      });
-      if (!member.ok) throw new Error("A’zolik tekshirilmadi.");
-      const [row] = (await member.json()) as { found?: Doc }[];
-      if (row?.found?.fields.status?.stringValue !== "approved") return;
+      const members = await readAttemptDocs(
+        env,
+        [memberPath(testDoc, uid)],
+        ["status"],
+        testRow.readTime,
+      );
+      if (!members) return readUnavailable();
+      if (members[0].found?.fields.status?.stringValue !== "approved") return;
     }
     return {
       attempt,
       testDoc,
-      readAt: snapshotTime(testRow?.readTime),
+      readAt: snapshotTime(testRow.readTime),
     };
   }
   const initial = await readResult();
+  if (initial instanceof Response) return initial;
   if (!initial) return fail("Test topilmadi", 404);
   const attempt = initial.attempt;
   let testDoc = initial.testDoc;
@@ -880,6 +878,7 @@ export async function finishAttempt(
     } else {
       // Boshqa so'rov aynan shu urinishni baholab ulgurgan bo'lishi mumkin.
       const latest = await readResult(true);
+      if (latest instanceof Response) return latest;
       if (!latest) return fail("Test topilmadi", 404);
       const current = latest.attempt;
       if (!current || attemptIdOf(current.fields) !== expectedId)

@@ -99,6 +99,117 @@ test("timer sync skips question content and unchanged answers, but rechecks time
   assert.equal((await poll(changed.attemptVersion)).status, 404);
 });
 
+for (const target of ["test", "attempt", "member"]) {
+  test(
+    "an interrupted " + target + " read keeps the last choice retryable",
+    async (t) => {
+      const { id, session, questionId, put, sync, finish, doc } =
+        await fixture(t);
+      const version = (await sync()).attemptVersion;
+      const buffer = pendingAnswers(session);
+      buffer.choose(questionId, ["b"]);
+      const change = buffer.prepare(questionId);
+      const before = structuredClone(doc());
+      const send = globalThis.fetch;
+      const segment = {
+        test: "/tests/",
+        attempt: "/attempts/",
+        member: "/members/",
+      }[target];
+      let failure;
+      const interrupted = t.mock.method(
+        globalThis,
+        "fetch",
+        async (url, init) => {
+          const response = await send(url, init);
+          if (!url.endsWith(":batchGet")) return response;
+          const rows = await response.json();
+          const entry = rows.find((row) => row.found?.name.includes(segment));
+          if (!entry) return Response.json(rows);
+          const keep = rows.filter((row) => row !== entry);
+          const error = { error: { status: "UNAVAILABLE" } };
+          if (failure === "error") keep.push(error);
+          if (failure === "trailing") return Response.json([...rows, error]);
+          if (failure === "duplicate") return Response.json([...rows, entry]);
+          if (failure === "missing") keep.push({ missing: entry.found.name });
+          return Response.json(keep);
+        },
+      );
+      for (failure of ["error", "short", "trailing", "duplicate", "missing"]) {
+        const poll = req(id, undefined, "POST", "&sync=1", session.attemptId);
+        poll.headers.set("X-Attempt-Version", version);
+        const status =
+          failure === "missing" ? (target === "attempt" ? 412 : 404) : 503;
+        assert.equal(
+          (await startAttempt(poll, env, "a")).status,
+          status,
+          failure,
+        );
+        assert.equal(
+          (await put(change.optionIds, null, change.changeId)).status,
+          status,
+          failure,
+        );
+        assert.deepEqual(doc(), before);
+      }
+      interrupted.mock.restore();
+      const saved = await ok(
+        await put(change.optionIds, null, change.changeId),
+      );
+      assert.equal(saved.revision, change.changeId);
+      buffer.sync(await sync());
+      assert.deepEqual(buffer.view().waiting, []);
+      assert.equal(
+        (await ok(await finish(buffer.view().answerRevisions))).score,
+        1,
+      );
+    },
+  );
+}
+
+test("an interrupted final timer read cannot impersonate a missing attempt", async (t) => {
+  const { f, id, session, put, sync, doc } = await fixture(t, "10:59");
+  await ok(await put(["b"]));
+  f.at("11:00", 5000);
+  const send = globalThis.fetch;
+  const interrupted = t.mock.method(globalThis, "fetch", async (url, init) => {
+    const response = await send(url, init);
+    const body = JSON.parse(init.body);
+    if (!body.mask && body.documents?.length === 2) {
+      const rows = await response.json();
+      return Response.json(
+        rows.filter((r) => r.found?.name.includes("/tests/")),
+      );
+    }
+    return response;
+  });
+  assert.equal((await f.start(id, "a", "&sync=1")).status, 503);
+  assert.equal(doc().fields.status.stringValue, "active");
+  interrupted.mock.restore();
+  assert.equal((await sync()).score, 1);
+  assert.equal(
+    (
+      await startAttempt(
+        req(id, undefined, "POST", "&sync=1", crypto.randomUUID()),
+        env,
+        "a",
+      )
+    ).status,
+    412,
+  );
+  await ok(await f.cancel(id));
+  assert.equal(
+    (
+      await startAttempt(
+        req(id, undefined, "POST", "&sync=1", session.attemptId),
+        env,
+        "a",
+      )
+    ).status,
+    404,
+  );
+});
+
 for (const legacy of [false, true]) {
   test(
     "single choice rejects extra options without changing the saved revision, legacy=" +
