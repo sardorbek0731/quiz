@@ -4,7 +4,7 @@ import type { Env } from "./auth";
 import { firestore } from "./groups";
 import { allGradesReady } from "./gradeReadiness";
 import { evaluateAnswers, gradingKey, type GradingKey } from "./evaluation";
-import { answersClosed, attemptDeadline } from "./timing";
+import { attemptDeadline, gradingDue } from "./timing";
 import {
   round,
   resultReleased,
@@ -187,7 +187,7 @@ export function gradeAttempt(
   if (
     !Number.isFinite(deadline) ||
     (manualAt === undefined
-      ? !answersClosed(test, attempt.fields, now)
+      ? !gradingDue(test, attempt.fields, now)
       : manualAt >= deadline)
   )
     return;
@@ -407,7 +407,7 @@ async function releaseNextBatch(
     if (!allowGrading && pending.length) return "waiting";
     const now = Date.now();
     const expired = pending.filter((doc) =>
-      answersClosed(test.fields, doc.fields, now),
+      gradingDue(test.fields, doc.fields, now),
     );
     const waiting = expired.length !== pending.length;
     if (waiting && !expired.length) return "waiting";

@@ -9,10 +9,10 @@ const { createQuestion, listQuestions } = await import(
 );
 const { createTest } = await import("../worker/tests.ts");
 
-async function fixture(t) {
+async function fixture(t, start = "10:05") {
   const f = await setup(t, "instant");
   const id = await f.make("fixed");
-  f.at("10:05");
+  f.at(start);
   const session = await ok(await f.start(id));
   const questionId = session.questions[0].id;
   const put = (
@@ -432,6 +432,10 @@ for (const same of [false, true]) {
       assert.equal((await ok(await send(latest))).revision, latest.changeId);
       assert.equal(raced, true);
       assert.equal((await send(earlier)).status, 410);
+      const waiting = await ok(await f.start(id, "a", "&sync=1"));
+      assert.equal(waiting.remaining, 0);
+      assert.equal(waiting.finished, undefined);
+      f.at("11:00", 5000);
       const result = await ok(await f.start(id, "a", "&sync=1"));
       assert.equal(result.score, same ? 1 : 2);
       const saved = f.db.get("attempts/" + id + "_a").fields;
@@ -439,6 +443,53 @@ for (const same of [false, true]) {
         saved.answerRevisions.mapValue.fields[two.id].stringValue,
         latest.changeId,
       );
+    },
+  );
+}
+
+for (const action of ["close", "reopen", "cancel"]) {
+  test(
+    "a schedule change during the last answer rechecks the test: " + action,
+    async (t) => {
+      const { f, id, put, sync, doc, questionId } = await fixture(t, "10:55");
+      const old = await ok(await put(["a"]));
+      const cutoff = action === "reopen" ? "11:00" : "10:59";
+      const send = globalThis.fetch;
+      let changed = false;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const body = JSON.parse(init.body);
+        if (
+          !changed &&
+          url.endsWith(":batchGet") &&
+          body.newTransaction &&
+          body.documents.some((name) => name.endsWith("/members/a"))
+        ) {
+          changed = true;
+          f.at(cutoff);
+          if (action === "cancel") await ok(await f.cancel(id));
+          else
+            await ok(
+              await f.edit(id, action === "reopen" ? "11:30" : undefined),
+            );
+        }
+        return send(url, init);
+      });
+      f.at(cutoff, -300);
+      const result = await put(["b"], old.revision);
+      assert.ok(changed);
+      if (action === "cancel") {
+        assert.equal(result.status, 404);
+        assert.equal(
+          doc().fields.answerRevisions.mapValue.fields[questionId].stringValue,
+          old.revision,
+        );
+        return;
+      }
+      const saved = await ok(result);
+      assert.equal((await put(["a"], saved.revision)).status, 410);
+      assert.equal((await sync()).remaining, 0);
+      f.at(cutoff, 5000);
+      assert.equal((await sync()).score, 1);
     },
   );
 }

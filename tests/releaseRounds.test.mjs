@@ -203,8 +203,8 @@ test("on-demand grading refreshes the entire teacher report at a new snapshot", 
   const f = await fixture(t, "afterAll", "fixed");
   f.at("10:55");
   await ok(await f.start(f.id, "b"));
-  f.at("11:00");
-  f.db.snapshot(iso("11:00"));
+  f.at("11:00", 5000);
+  f.db.snapshot(new Date(Date.now()).toISOString());
   let changed = false;
   const send = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -338,6 +338,9 @@ test("a crossing never revives an already expired fixed attempt or releases a st
   assert.equal(f.fields().closedThrough.timestampValue, iso("11:00"));
   assert.equal((await f.view()).score, null);
   assert.equal(f.record(), undefined);
+  await runGrading(env);
+  assert.equal(f.db.get("attempts/" + f.id + "_b").fields.score, undefined);
+  f.at("11:00", 5000);
   await runGrading(env);
   assert.equal((await f.view("b")).score, null);
   f.at("12:00");

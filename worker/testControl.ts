@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-import { reopeningFields, timingMode } from "./timing";
+import { fixedGradingTime, reopeningFields, timingMode } from "./timing";
 import { validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import { regradeBlock, regradePath } from "./regradeGuard";
@@ -147,7 +147,11 @@ export async function controlTest(
                   name: `${root}/gradingScans/${crypto.randomUUID()}`,
                   fields: {
                     testId: { stringValue: id },
-                    dueAt: { timestampValue: newClose },
+                    dueAt: {
+                      timestampValue: new Date(
+                        fixedGradingTime(Date.parse(newClose)),
+                      ).toISOString(),
+                    },
                   },
                 },
               },

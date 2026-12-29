@@ -57,22 +57,35 @@ export function attemptDeadline(test: Fields, attempt: Fields) {
   return extra ? Math.max(regular, Date.parse(extra)) : regular;
 }
 
-// Internet kechikishi uchun shaxsiy muddatdan keyin 5 soniya zaxira bor.
-// Guruhning qat'iy yopilish chegarasi bu zaxirani ham to'xtatadi.
-export function gradingTime(test: Fields, attempt: Fields) {
-  const afterGrace = attemptDeadline(test, attempt) + 5001;
-  if (attempt.timingMode?.stringValue !== "fixed") return afterGrace;
-  const close = cutoff(
-    test,
-    Date.parse(attempt.startedAt?.timestampValue ?? ""),
-  );
-  const extra = attempt.extraUntil?.timestampValue;
-  return extra && Date.parse(extra) > close
-    ? afterGrace
-    : Math.min(afterGrace, close);
+// Qat’iy yopilishdan keyin faqat oldin tekshirilgan javoblarning
+// saqlanishini kutamiz. Yangi javob qabul qilish vaqti uzaymaydi.
+export const fixedGradingTime = (close: number) => close + 5000;
+
+function submissionTimes(test: Fields, attempt: Fields) {
+  // Shaxsiy muddatdan 5 soniya o‘tgan paytda ham javob qabul qilinadi.
+  const deadline = attemptDeadline(test, attempt);
+  const afterGrace = deadline + 5001;
+  if (attempt.timingMode?.stringValue === "fixed") {
+    const close = cutoff(
+      test,
+      Date.parse(attempt.startedAt?.timestampValue ?? ""),
+    );
+    // Alohida berilgan vaqt yopilishdan keyin tugasa, shaxsiy muddat amal qiladi.
+    if (deadline <= close && close <= afterGrace)
+      return { close, grade: fixedGradingTime(close) };
+  }
+  return { close: afterGrace, grade: afterGrace };
 }
 
 export function answersClosed(test: Fields, attempt: Fields, now: number) {
+  return now >= submissionTimes(test, attempt).close;
+}
+
+export function gradingTime(test: Fields, attempt: Fields) {
+  return submissionTimes(test, attempt).grade;
+}
+
+export function gradingDue(test: Fields, attempt: Fields, now: number) {
   return now >= gradingTime(test, attempt);
 }
 

@@ -143,7 +143,7 @@ test("opening an expired attempt during group grading returns the saved score on
   await submit(f, id);
   await ok(await f.start(id, "b"));
   await ok(await f.answer(id, "b"));
-  f.at("11:00");
+  f.at("11:00", 5000);
   const send = globalThis.fetch;
   let released = false;
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -169,7 +169,7 @@ test("a missing answer key cannot turn a blank answer into a point or release th
   f.at("10:40");
   await submit(f, id);
   await ok(await f.start(id, "b"));
-  f.at("11:00");
+  f.at("11:00", 5000);
   const path = "testKeys/" + id;
   const original = f.db.get(path).fields;
   f.db.put(path, { answers: { mapValue: { fields: {} } } });
@@ -198,7 +198,7 @@ async function offlineClass(t, count) {
       studentId: { stringValue: "user" + i },
     });
   }
-  f.at("11:00");
+  f.at("11:00", 5000);
   return { f, id };
 }
 
@@ -266,7 +266,7 @@ test("a concurrent extra-time grant stops both automatic grading and release", a
   f.at("10:40");
   await ok(await f.start(id));
   await submit(f, id, "b");
-  f.at("11:00");
+  f.at("11:00", 5000);
   const send = globalThis.fetch;
   let extended = false;
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -296,7 +296,7 @@ test("an unavailable result check must not show a score or lose the submission",
   f.at("10:50");
   await ok(await f.start(id));
   await ok(await f.answer(id));
-  f.at("11:00");
+  f.at("11:00", 5000);
   const send = globalThis.fetch;
   const failure = t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.endsWith(":runQuery")) return Response.json({}, { status: 503 });
@@ -399,7 +399,7 @@ test("afterAll grades disconnected students before release, even without teacher
     await ok(await f.start(id, uid));
     await ok(await f.answer(id, uid));
   }
-  f.at("11:00");
+  f.at("11:00", 5000);
   assert.equal((await view(f, id)).score, 1);
   for (const uid of ["b", "c"]) {
     const data = f.db.get("attempts/" + id + "_" + uid).fields;

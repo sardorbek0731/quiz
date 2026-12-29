@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
-import { setup, ok, iso } from "./quiz.mjs";
+import { setup, ok, iso, req, minute } from "./quiz.mjs";
+const { saveAnswer } = await import("../worker/attempts.ts");
 const { default: worker } = await import("../worker/index.ts");
 const tick = () =>
   worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, env);
@@ -31,7 +32,7 @@ test("an early student view grades disconnected peers without releasing while so
 test("overlapping cron invocations consume one attempt once", async (t) => {
   const { f, id } = await start(t);
   await tick();
-  f.at("11:00");
+  f.at("11:00", 5000);
   let commits = 0;
   const send = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -76,6 +77,9 @@ test("305 offline students are graded over two ticks and idle checks skip answer
   const students = copyStudents(f, id, 305);
   const graded = () => students.filter((get) => get().score).length;
   f.at("11:00");
+  await tick();
+  assert.equal(graded(), 0);
+  f.at("11:00", 5000);
   await tick();
   assert.equal(graded(), 300);
   f.at("11:01");
@@ -130,7 +134,10 @@ test("a shortened fixed window scans large classes without shortening retakes", 
   f.at("10:57");
   await tick();
   assert.ok(students.every((get) => !get().score));
-  f.at("10:58");
+  f.at("10:58", 4999);
+  await tick();
+  assert.ok(students.every((get) => !get().score));
+  f.at("10:58", 5000);
   await tick();
   f.at("10:59");
   await tick();
@@ -146,7 +153,7 @@ test("a shortened fixed window scans large classes without shortening retakes", 
 test("a failed commit is retried next minute with the original deadline and answers", async (t) => {
   const { f, id } = await start(t);
   await tick();
-  f.at("11:00");
+  f.at("11:00", 5000);
   const send = globalThis.fetch;
   const failure = t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.endsWith(":commit")) return Response.json({}, { status: 503 });
@@ -169,7 +176,8 @@ for (const change of ["extra", "cancel"]) {
     async (t) => {
       const { f, id } = await start(t);
       await tick();
-      f.at("11:00");
+      f.at("11:00", 5000);
+      const extendedDeadline = new Date(Date.now() + 10 * minute).toISOString();
       const send = globalThis.fetch;
       let changed = false;
       t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -192,7 +200,7 @@ for (const change of ["extra", "cancel"]) {
       f.at("11:11");
       await tick();
       if (change === "extra")
-        assert.equal(data(f, id).submittedAt.timestampValue, iso("11:10"));
+        assert.equal(data(f, id).submittedAt.timestampValue, extendedDeadline);
       else assert.equal(data(f, id).score, undefined);
     },
   );
@@ -210,12 +218,15 @@ test("a missing key does not hold up other tests and can be restored for the nex
   const keyPath = "testKeys/" + id;
   const original = f.db.get(keyPath).fields;
   f.db.put(keyPath, {});
-  f.at("11:00");
+  f.at("11:00", 5000);
   await tick();
   assert.equal(data(f, id).status.stringValue, "active");
   assert.equal(data(f, other).score.integerValue, "1");
   f.db.put(keyPath, original);
-  f.at("11:01");
+  f.at("11:01", 4999);
+  await tick();
+  assert.equal(data(f, id).score, undefined);
+  f.at("11:01", 5000);
   await tick();
   assert.equal(data(f, id).score.integerValue, "1");
 });
@@ -239,11 +250,14 @@ test("one malformed answer sheet cannot prevent grading other students", async (
   const { f, id } = await start(t);
   await ok(await f.start(id, "b"));
   data(f, id, "b").order.arrayValue.values = [{}];
-  f.at("11:00");
+  f.at("11:00", 5000);
   await tick();
   assert.equal(data(f, id).score.integerValue, "1");
   assert.equal(data(f, id, "b").score, undefined);
-  assert.equal(data(f, id, "b").nextGradeAt.timestampValue, iso("11:01"));
+  assert.equal(
+    data(f, id, "b").nextGradeAt.timestampValue,
+    new Date(Date.now() + minute).toISOString(),
+  );
 });
 
 for (const mode of ["instant", "afterClose", "afterAll", "manual"]) {
@@ -279,6 +293,196 @@ for (const mode of ["instant", "afterClose", "afterAll", "manual"]) {
   );
 }
 
+for (const source of [
+  "sync",
+  "scheduler",
+  "legacy queue",
+  "teacher",
+  "afterAll",
+]) {
+  test(
+    source + " waits for an in-flight answer at the fixed cutoff",
+    async (t) => {
+      const peer = source === "afterAll";
+      const f = await setup(t, peer ? "afterAll" : "instant");
+      const id = await f.make("fixed");
+      f.at("10:59");
+      if (peer) {
+        await ok(await f.start(id, "b"));
+        await ok(await f.finish(id, "b"));
+      }
+      const session = await ok(await f.start(id));
+      const questionId = session.questions[0].id;
+      const put = (option, baseRevision = null) =>
+        saveAnswer(
+          req(
+            id,
+            {
+              questionId,
+              optionIds: [option],
+              baseRevision,
+              changeId: crypto.randomUUID(),
+            },
+            "PUT",
+            "",
+            session.attemptId,
+          ),
+          env,
+          "a",
+        );
+      const first = await ok(await put("a"));
+      const attempt = () => data(f, id);
+      // Existing attempts may have been queued for the exact closing time.
+      if (source === "legacy queue")
+        attempt().nextGradeAt.timestampValue = iso("11:00");
+      const check = async () => {
+        if (source === "scheduler" || source === "legacy queue") return tick();
+        if (source === "teacher") return f.review(id);
+        if (peer) return view(f, id, "b");
+        return ok(await f.start(id, "a", "&sync=1"));
+      };
+      const send = globalThis.fetch;
+      let intercepted = false;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (
+          !intercepted &&
+          url.endsWith(":commit") &&
+          JSON.parse(init.body).writes.some((w) => w.update?.fields?.answers)
+        ) {
+          intercepted = true;
+          for (const offset of [0, 4999]) {
+            f.at("11:00", offset);
+            const result = await check();
+            assert.equal(attempt().score, undefined);
+            assert.equal(attempt().status.stringValue, "active");
+            assert.equal(attempt().needsGradeReview, undefined);
+            if (source === "sync")
+              assert.deepEqual(result, {
+                remaining: 0,
+                attemptId: session.attemptId,
+              });
+            if (source === "teacher")
+              assert.equal(
+                result.students.find((s) => s.uid === "a").score,
+                null,
+              );
+            if (peer) {
+              assert.equal(result.score, null);
+              assert.equal(result.waitingFor, "attempts");
+              assert.equal(f.db.get("resultReleases/" + id + "_1"), undefined);
+            }
+            assert.equal((await put("b", first.revision)).status, 410);
+          }
+        }
+        return send(url, init);
+      });
+      f.at("11:00", -300);
+      const last = await ok(await put("b", first.revision));
+      assert.ok(intercepted);
+      assert.equal(
+        Date.parse(attempt().nextGradeAt.timestampValue),
+        Date.parse(iso("11:00")) + 5000,
+      );
+      assert.equal(
+        attempt().answerRevisions.mapValue.fields[questionId].stringValue,
+        last.revision,
+      );
+      assert.equal(attempt().score, undefined);
+      f.at("11:00", 5000);
+      const result = await check();
+      assert.equal(attempt().score.integerValue, "1");
+      assert.equal(attempt().submittedAt.timestampValue, iso("11:00"));
+      assert.equal(
+        attempt().gradedAt.timestampValue,
+        new Date(Date.now()).toISOString(),
+      );
+      assert.equal(attempt().nextGradeAt, undefined);
+      if (peer) assert.equal(result.score, 0);
+      const revision = f.db.get(path(id)).updateTime;
+      assert.equal((await view(f, id)).score, 1);
+      assert.equal((await put("a", last.revision)).status, 410);
+      assert.equal(f.db.get(path(id)).updateTime, revision);
+    },
+  );
+}
+
+test("a stalled answer cannot replace a grade already committed after the five-second wait", async (t) => {
+  const f = await setup(t, "instant");
+  const id = await f.make("fixed");
+  f.at("10:59");
+  const session = await ok(await f.start(id));
+  const send = globalThis.fetch;
+  let graded;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      !graded &&
+      url.endsWith(":commit") &&
+      JSON.parse(init.body).writes.some((w) => w.update?.fields?.answers)
+    ) {
+      f.at("11:00", 5000);
+      await tick();
+      graded = structuredClone(f.db.get(path(id)));
+      f.at("11:00", 5001);
+    }
+    return send(url, init);
+  });
+  f.at("11:00", -1);
+  const answer = await saveAnswer(
+    req(
+      id,
+      {
+        questionId: session.questions[0].id,
+        optionIds: ["b"],
+        changeId: crypto.randomUUID(),
+      },
+      "PUT",
+      "",
+      session.attemptId,
+    ),
+    env,
+    "a",
+  );
+  assert.equal(answer.status, 410);
+  assert.equal(graded.fields.score.integerValue, "0");
+  assert.deepEqual(f.db.get(path(id)), graded);
+});
+
+test("manual release waits for grading and preserves the original submission time", async (t) => {
+  const { f, id } = await start(t);
+  f.at("11:00", 4999);
+  const pending = await f.review(id);
+  assert.equal(pending.canPublish, false);
+  assert.equal(pending.manual.ungraded, 1);
+  assert.equal(pending.manual.graded, 0);
+  assert.equal((await f.release(id, "old")).status, 409);
+  assert.equal((await f.finish(id)).status, 425);
+  assert.equal((await f.answer(id)).status, 410);
+  assert.equal(data(f, id).score, undefined);
+  f.at("11:00", 5000);
+  const ready = await f.review(id);
+  assert.equal(ready.canPublish, true);
+  assert.equal(data(f, id).submittedAt.timestampValue, iso("11:00"));
+  assert.equal((await view(f, id)).score, null);
+  await ok(await f.release(id, ready.manual.revision));
+  assert.equal((await view(f, id)).score, 1);
+});
+
+test("a personal deadline before the fixed cutoff keeps a single five-second buffer", async (t) => {
+  const f = await setup(t, "instant");
+  const id = await f.make("fixed");
+  f.at("10:05");
+  await ok(await f.start(id));
+  f.at("10:35", 5000);
+  await tick();
+  await ok(await f.answer(id));
+  assert.equal(data(f, id).score, undefined);
+  f.at("10:35", 5001);
+  assert.equal((await f.answer(id)).status, 410);
+  await tick();
+  assert.equal(data(f, id).submittedAt.timestampValue, iso("10:35"));
+  assert.equal(data(f, id).score.integerValue, "1");
+});
+
 test("sync and submit cannot close the five-second network buffer early", async (t) => {
   const { f, id } = await start(t, "full");
   f.at("11:25", 1000);
@@ -289,7 +493,7 @@ test("sync and submit cannot close the five-second network buffer early", async 
   await tick();
   f.at("11:25", 5000);
   await ok(await f.answer(id));
-  assert.equal((await f.start(id, "a", "&result=1")).ok, false);
+  assert.equal((await f.start(id, "a", "&result=1")).status, 400);
   f.at("11:25", 5001);
   assert.equal((await f.answer(id)).status, 410);
   assert.equal((await ok(await f.start(id, "a", "&sync=1"))).finished, true);
@@ -367,7 +571,7 @@ test("teacher fallback returns current scores for a whole class in the first vie
       studentId: { stringValue: uid },
     });
   }
-  f.at("11:00");
+  f.at("11:00", 5000);
   const info = await f.review(id);
   assert.equal(info.manual.graded, 30);
   assert.equal(info.canPublish, true);
@@ -377,7 +581,7 @@ test("teacher fallback returns current scores for a whole class in the first vie
 
 test("scheduled grading races a student read without double grading", async (t) => {
   const { f, id } = await start(t, "fixed", "instant");
-  f.at("11:00");
+  f.at("11:00", 5000);
   const send = globalThis.fetch;
   let rev;
   t.mock.method(globalThis, "fetch", async (url, init) => {

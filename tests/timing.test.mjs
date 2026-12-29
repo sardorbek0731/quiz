@@ -56,10 +56,14 @@ test("the teacher and student see the same deadline after changing the schedule"
   }
   f.at("10:50");
   assert.equal((await f.answer(fixed)).status, 410);
-  assert.equal((await f.results(fixed))[0].state, "submitted");
-  assert.equal((await f.results(fixed))[0].score, 1);
+  const waiting = (await f.results(fixed))[0];
+  assert.equal(waiting.state, "expired");
+  assert.equal(waiting.score, null);
   assert.equal((await f.results(full))[0].state, "active");
   assert.equal((await ok(await f.start(full))).remaining, 21 * minute);
+  f.at("10:50", 5000);
+  assert.equal((await f.results(fixed))[0].state, "submitted");
+  assert.equal((await f.results(fixed))[0].score, 1);
 });
 
 test("reopening immediately cannot let an old answer slip through the network grace period", async (t) => {
@@ -116,6 +120,12 @@ for (const mode of ["fixed", "full"]) {
         mode === "full" ? "resume" : "done",
       );
       assert.equal((await f.answer(id)).ok, mode === "full");
+      if (mode === "fixed") {
+        assert.equal((await f.start(id)).status, 425);
+        assert.equal((await f.finish(id)).status, 425);
+        assert.equal((await f.start(id, "a", "&result=1")).status, 425);
+        f.at("11:00", 5000);
+      }
       const resumed = await ok(await f.start(id));
       if (mode === "fixed") assert.equal(resumed.finished, true);
       else {
@@ -179,6 +189,9 @@ test("delayed grading keeps each closing time and elapsed duration across repeat
   f.at("11:10");
   await ok(await f.edit(id, "12:00"));
   assert.equal((await f.answer(id)).status, 410);
+  await runGrading(env);
+  assert.equal(f.db.get("attempts/" + id + "_c").fields.score, undefined);
+  f.at("11:10", 5000);
   await runGrading(env);
   for (const [uid, close, minutes] of [
     ["a", "11:00", 5],
@@ -270,6 +283,7 @@ test("a second reopening committed across the cutoff survives interrupted settle
   assert.equal(commits, 2);
   assert.equal((await f.answer(id, "b")).status, 410);
   await ok(await f.edit(id, "11:30"));
+  f.at("11:02", 5000);
   await runGrading(env);
   for (const [uid, close] of [
     ["a", "11:00"],

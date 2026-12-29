@@ -124,7 +124,7 @@ async function prepare(t, mode = "afterAll") {
 test("a late start between the last batch check and commit invalidates both grading and release", async (t) => {
   const f = await prepare(t);
   await ok(await f.start(f.id, "b"));
-  f.at("11:00");
+  f.at("11:00", 5000);
   await ok(await f.retake(f.id, "c"));
   const send = globalThis.fetch;
   let entered = false;
@@ -257,7 +257,7 @@ test("an unverified first round reports the interruption and stays private until
 test("opening history never submits peers and a stale or unauthorized request cannot publish", async (t) => {
   const f = await prepare(t);
   await ok(await f.start(f.id, "b"));
-  f.at("11:00");
+  f.at("11:00", 5000);
   assert.equal((await openHistory(f)).items[0].state, "pending");
   assert.equal(f.fields("b").status.stringValue, "active");
   assert.equal(f.record(), undefined);
@@ -361,7 +361,7 @@ test("teacher results stay available during a key outage without publishing anot
 test("the teacher summary defers expired attempts when the key is unreachable", async (t) => {
   const f = await prepare(t);
   await ok(await f.start(f.id, "b"));
-  f.at("11:00");
+  f.at("11:00", 5000);
   const summary = () =>
     handleResults(req(f.id, undefined, "GET", "&summary=1"), env, "owner").then(
       ok,
@@ -464,7 +464,7 @@ test("a stale grade after a partially completed batch blocks release without rep
       attemptId: { stringValue: crypto.randomUUID() },
     });
   }
-  f.at("11:00");
+  f.at("11:00", 5000);
   assert.equal((await f.view()).score, null);
   assert.equal(f.fields("c").score.integerValue, "0");
   assert.equal(f.fields("active99").score.integerValue, "0");
@@ -518,7 +518,7 @@ test("a retake during release must not expose the superseded attempt after a fre
   const old = f.activeId(f.id);
   await ok(await f.retake(f.id, "a"));
   await ok(await f.start(f.id, "b"));
-  f.at("11:00");
+  f.at("11:00", 5000);
   const send = globalThis.fetch;
   let changed = false;
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -553,7 +553,7 @@ test("the last grade waits for the active key in both scheduled and on-demand gr
   const f = await prepare(t);
   await ok(await f.start(f.id, "b"));
   await ok(await f.answer(f.id, "b"));
-  f.at("11:00");
+  f.at("11:00", 5000);
   const key = f.db.get("testKeys/" + f.id).fields;
   key.keyVersion.integerValue = "2";
   t.mock.method(console, "warn", () => {});

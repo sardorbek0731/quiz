@@ -12,7 +12,7 @@ import { firestore } from "./groups";
 import { handleMembers } from "./members";
 import { gradeExpired } from "./grading";
 import type { Env } from "./auth";
-import { answersClosed } from "./timing";
+import { answersClosed, gradingDue } from "./timing";
 import { isReleased, resultWait } from "./resultRelease";
 import { readRegradeBlock, regradePath } from "./regradeGuard";
 import { finalScores } from "./finalScore";
@@ -115,7 +115,7 @@ export async function handleResults(
     const expired = attempts.filter(
       ({ fields }) =>
         fields.status?.stringValue === "active" &&
-        answersClosed(test, fields, now),
+        gradingDue(test, fields, now),
     );
     if (expired.length && !keyReady) gradingDeferred = true;
     else if (expired.length) {

@@ -38,6 +38,7 @@ import {
 import {
   answersClosed,
   attemptDeadline,
+  gradingDue,
   initialDeadline,
   nextGradeAt,
   timingMode,
@@ -689,12 +690,13 @@ async function writeAnswer(
   // Hamma savollar bitta hujjatda. Boshqa savolning yozuvi ham updateTime
   // ni almashtiradi. Urinish, a’zolik va savol versiyasini qayta tekshiramiz.
   const preconditionFailed =
-    saved.status === 400 &&
-    (
-      (await saved.json().catch(() => null)) as {
-        error?: { status?: string };
-      } | null
-    )?.error?.status === "FAILED_PRECONDITION";
+    saved.status === 412 ||
+    (saved.status === 400 &&
+      (
+        (await saved.json().catch(() => null)) as {
+          error?: { status?: string };
+        } | null
+      )?.error?.status === "FAILED_PRECONDITION");
   if (change && (saved.status === 409 || preconditionFailed)) {
     const left = retry?.left ?? 2;
     if (left)
@@ -776,11 +778,15 @@ export async function finishAttempt(
   if (attempt.fields.status.stringValue === "active") {
     const now = Date.now();
     const device = attempt.fields.deviceId?.stringValue;
-    const expired = answersClosed(test, attempt.fields, now);
-    if (!expired) {
-      if (reason === "result")
+    const due = gradingDue(test, attempt.fields, now);
+    if (!due) {
+      if (reason === "result" && !answersClosed(test, attempt.fields, now))
         return fail("Urinish hali yakunlanmagan. Ro'yxatni yangilang.");
-      if (device && device !== request.headers.get("X-Device"))
+      if (
+        reason !== "result" &&
+        device &&
+        device !== request.headers.get("X-Device")
+      )
         return fail("Test boshqa qurilmada ochilgan", 409);
       if (now >= attemptDeadline(test, attempt.fields)) {
         if (
@@ -806,7 +812,7 @@ export async function finishAttempt(
       testDoc,
       attempt,
       memberPath(testDoc, uid),
-      expired ? undefined : now,
+      due ? undefined : now,
     );
     if (saved === "review")
       return Response.json(

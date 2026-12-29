@@ -42,8 +42,13 @@ export async function studentCommit(
       get(test.name)?.fields.status?.stringValue !== "published"
     )
       return fail("Test topilmadi", 404);
+    // Test versiyasi ham yozuv sharti. 412 ichki xatosi yozuvchiga
+    // shu so‘rov ichida jadval va a’zolikni qayta tekshirish imkonini beradi.
     if (get(test.name)?.updateTime !== test.updateTime)
-      return fail("Test o‘zgardi. Qayta urinib ko‘ring.", 503);
+      return fail(
+        "Test o‘zgardi. Qayta urinib ko‘ring.",
+        writes instanceof Response ? 503 : 412,
+      );
     // Takroriy so'rovda ham a'zolik tekshiriladi, lekin javob qayta yozilmaydi.
     if (writes instanceof Response) return writes;
     const res = await firestore(env, "commit", { transaction, writes });
