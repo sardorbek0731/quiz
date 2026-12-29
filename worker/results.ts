@@ -1,5 +1,6 @@
 import { effectiveTest, snapshotTime } from "./releaseRounds";
 import { readGroupKey } from "./gradeReadiness";
+import { timeRevision } from "./extraTime";
 import { attemptIdOf, isArchivedAttempt, isCurrentAttempt } from "./attemptId";
 import {
   changePermission,
@@ -310,6 +311,9 @@ export async function handleResults(
       attemptId,
       name: member.name,
       state,
+      ...(attempt?.status?.stringValue === "active" && {
+        timeRevision: timeRevision(attempt),
+      }),
       ...(attempt?.needsGradeReview?.booleanValue && {
         needsGradeReview: true,
       }),

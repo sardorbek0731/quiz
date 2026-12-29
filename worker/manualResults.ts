@@ -45,6 +45,7 @@ const resultFields = {
     "timingMode",
     "deadline",
     "extraUntil",
+    "timeRevision",
     "needsGradeReview",
     "score",
     "stagedGrade",

@@ -197,7 +197,19 @@ export async function setup(t, results, scorePolicy, analysisMode) {
       ),
     extra: (id, minutes) =>
       addTime(
-        req(id, { minutes }, "POST", "&studentId=a", activeId(id)),
+        req(
+          id,
+          {
+            minutes,
+            timeRevision: Number(
+              db.get("attempts/" + id + "_a")?.fields.timeRevision
+                ?.integerValue ?? 0,
+            ),
+          },
+          "POST",
+          "&studentId=a",
+          activeId(id),
+        ),
         env,
         teacher,
       ),

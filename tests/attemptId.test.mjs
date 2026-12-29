@@ -135,9 +135,9 @@ async function current(t) {
       request.headers.set("X-Device", device);
       return startAttempt(request, env, "a");
     },
-    extra: () =>
+    extra: (timeRevision = 0, minutes = 5) =>
       addTime(
-        send(attemptId, "POST", "&studentId=a", { minutes: 5 }),
+        send(attemptId, "POST", "&studentId=a", { minutes, timeRevision }),
         env,
         "owner",
       ),
@@ -221,6 +221,105 @@ test("a server UUID survives list, resume, answer, extension, device transfer, g
   assert.equal((await ok(await a.result())).attemptId, id);
   assert.equal((await f.list())[0].attemptId, id);
   assert.equal((await f.results(f.id))[0].attemptId, id);
+});
+
+test("one time grant survives a replay, another deliberate grant and a late duplicate", async (t) => {
+  const f = await current(t);
+  const a = f.firstActions;
+  const revision = async () =>
+    (await f.results(f.id)).find((s) => s.uid === "a").timeRevision;
+  const initial = await revision();
+  assert.equal(initial, 0);
+  await ok(await a.put());
+  await ok(await a.extra(initial));
+  const first = structuredClone(f.doc());
+  await ok(await a.extra(initial));
+  assert.deepEqual(f.doc(), first);
+  assert.equal((await ok(await a.sync())).remaining, 35 * 60000);
+  assert.equal((await a.extra(initial, 10)).status, 412);
+  assert.equal((await a.extra(2)).status, 412);
+  assert.equal(await revision(), 1);
+  await ok(await a.extra(await revision()));
+  await ok(await a.extra(initial));
+  assert.equal((await ok(await a.sync())).remaining, 40 * 60000);
+  assert.equal(await revision(), 2);
+  const grants = (await f.collect("auditLog")).filter(
+    (x) => x.action.stringValue === "addTime",
+  );
+  assert.equal(grants.length, 2);
+  assert.equal(
+    Date.parse(f.doc().fields.nextGradeAt.timestampValue),
+    Date.now() + 40 * 60000 + 5001,
+  );
+});
+
+test("parallel time grants for one revision update the deadline and audit only once", async (t) => {
+  const f = await current(t);
+  const a = f.firstActions;
+  const send = globalThis.fetch;
+  let raced = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (!raced && url.endsWith(":commit")) {
+      raced = true;
+      await ok(await a.extra());
+    }
+    return send(url, init);
+  });
+  await ok(await a.extra());
+  assert.ok(raced);
+  assert.equal((await ok(await a.sync())).remaining, 35 * 60000);
+  assert.equal(
+    (await f.collect("auditLog")).filter(
+      (x) => x.action.stringValue === "addTime",
+    ).length,
+    1,
+  );
+});
+
+test("a lost time grant acknowledgement is safe to repeat in a full-duration attempt", async (t) => {
+  const f = await setup(t, "instant");
+  const id = await f.make("full");
+  f.at("10:55");
+  const session = await ok(await f.start(id));
+  const grant = (timeRevision) =>
+    addTime(
+      req(
+        id,
+        { minutes: 5, timeRevision },
+        "POST",
+        "&studentId=a",
+        session.attemptId,
+      ),
+      env,
+      "owner",
+    );
+  for (const bad of [undefined, null, -1, "0", 1.5, Number.MAX_SAFE_INTEGER])
+    assert.equal((await grant(bad)).status, 412);
+  const send = globalThis.fetch;
+  let lost = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const result = await send(url, init);
+    if (url.endsWith(":commit")) {
+      assert.equal(result.ok, true);
+      if (++lost === 2) throw new Error("Response lost after commit");
+      return Response.json({}, { status: 503 });
+    }
+    return result;
+  });
+  await ok(await grant(0));
+  assert.equal(lost, 1);
+  await ok(await grant(0));
+  assert.equal(
+    (await ok(await f.start(id, "a", "&sync=1"))).remaining,
+    35 * 60000,
+  );
+  await ok(await grant(1));
+  await ok(await grant(1));
+  assert.equal(lost, 2);
+  assert.equal(
+    (await ok(await f.start(id, "a", "&sync=1"))).remaining,
+    40 * 60000,
+  );
 });
 
 test("same-millisecond retake retains the archived ID and rejects delayed student and teacher requests", async (t) => {
@@ -506,7 +605,10 @@ for (const command of ["put", "finish", "resume", "extra"]) {
         }
         return send(url, init);
       });
-      const response = await f.firstActions[command]("desktop");
+      const response =
+        command === "resume"
+          ? await f.firstActions.resume("desktop")
+          : await f.firstActions[command]();
       assert.equal(response.ok, false);
       assert.ok(next);
       assert.deepEqual(f.doc().fields, next);

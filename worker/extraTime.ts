@@ -1,12 +1,22 @@
 import { effectiveTest } from "./releaseRounds";
-import { attemptIdOf, matchesAttempt, staleAttempt } from "./attemptId";
+import {
+  attemptIdOf,
+  isCurrentAttempt,
+  matchesAttempt,
+  staleAttempt,
+} from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { attemptDeadline, nextGradeAt } from "./timing";
+import type { GradeDoc, GradeFields } from "./grades";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
+const staleTime = () =>
+  fail("Vaqt o‘zgargan. Natijalarni yangilab tekshiring.", 412);
+export const timeRevision = (fields: GradeFields) =>
+  fields.timeRevision ? Number(fields.timeRevision.integerValue) : 0;
 
 export async function addTime(
   request: Request,
@@ -25,6 +35,7 @@ export async function addTime(
 
   const body = (await request.json().catch(() => null)) as {
     minutes?: unknown;
+    timeRevision?: unknown;
   } | null;
   const minutes = Number(body?.minutes);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 180) {
@@ -37,31 +48,61 @@ export async function addTime(
   const found = await firestore(env, "batchGet", {
     documents: [attemptName, testName],
   });
-  if (!found.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await found.json()) as {
-    found?: {
-      name: string;
-      updateTime: string;
-      fields: Record<
-        string,
-        { stringValue?: string; timestampValue?: string; integerValue?: string }
-      >;
-    };
-  }[];
+  if (!found.ok) return fail("Vaqtni tekshirib bo‘lmadi.", 503);
+  const rows = (await found.json()) as { found?: GradeDoc }[];
   const attempt = rows.find((row) => row.found?.name === attemptName)?.found;
-  const test = effectiveTest(
+  const testDoc = effectiveTest(
     rows.find((row) => row.found?.name === testName)?.found,
-  )?.fields;
+  );
+  const test = testDoc?.fields;
   if (
-    test?.teacherId.stringValue !== teacherId ||
-    test.status.stringValue !== "published"
+    !testDoc ||
+    test?.teacherId?.stringValue !== teacherId ||
+    test.status?.stringValue !== "published"
   ) {
     return fail("Faol test topilmadi", 404);
   }
   if (!attempt) return staleAttempt();
-  if (attempt.fields.teacherId.stringValue !== teacherId)
+  if (
+    attempt.fields.teacherId?.stringValue !== teacherId ||
+    !isCurrentAttempt(attempt, testDoc)
+  )
     return fail("Urinish topilmadi", 404);
   if (!matchesAttempt(request, attempt.fields)) return staleAttempt();
+  const revision = body?.timeRevision;
+  if (
+    typeof revision !== "number" ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0 ||
+    revision >= Number.MAX_SAFE_INTEGER
+  )
+    return staleTime();
+  const attemptId = attemptIdOf(attempt.fields);
+  const auditName = `${root}/auditLog/addTime_${attemptId}_${revision}`;
+  const success = () => Response.json({ ok: true });
+  // Muddat va audit birga yoziladi. Tasdiq yo‘qolganda yoki parallel
+  // so‘rov yutganda ayni amalni qayta bajarmasdan tekshiramiz.
+  async function receipt() {
+    const response = await firestore(env, "batchGet", {
+      documents: [auditName],
+    }).catch(() => null);
+    if (!response?.ok)
+      return fail("Vaqt qo‘shilganini tekshirib bo‘lmadi.", 503);
+    const [row] = (await response.json()) as { found?: GradeDoc }[];
+    const saved = row?.found?.fields;
+    if (!saved) return;
+    return saved.action?.stringValue === "addTime" &&
+      saved.attemptId?.stringValue === attemptId &&
+      saved.studentId?.stringValue === studentId &&
+      saved.testId?.stringValue === testId &&
+      saved.teacherId?.stringValue === teacherId &&
+      saved.minutes?.integerValue === String(minutes)
+      ? success()
+      : staleTime();
+  }
+  const latest = timeRevision(attempt.fields);
+  if (revision !== latest)
+    return revision < latest ? ((await receipt()) ?? staleTime()) : staleTime();
   if (attempt.fields.status.stringValue !== "active")
     return fail("Urinish yakunlangan");
 
@@ -82,28 +123,33 @@ export async function addTime(
           name: attempt.name,
           fields: {
             ...changes,
+            timeRevision: { integerValue: String(revision + 1) },
             nextGradeAt: nextGradeAt(test, { ...attempt.fields, ...changes }),
           },
         },
-        updateMask: { fieldPaths: [field, "nextGradeAt"] },
+        updateMask: { fieldPaths: [field, "nextGradeAt", "timeRevision"] },
         currentDocument: { updateTime: attempt.updateTime },
       },
       {
         update: {
-          name: `${root}/auditLog/${crypto.randomUUID()}`,
+          name: auditName,
           fields: {
             action: { stringValue: "addTime" },
-            attemptId: { stringValue: attemptIdOf(attempt.fields) },
+            attemptId: { stringValue: attemptId },
             minutes: { integerValue: String(minutes) },
             teacherId: { stringValue: teacherId },
             testId: { stringValue: testId },
             studentId: { stringValue: studentId },
-            at: { timestampValue: new Date().toISOString() },
+            at: { timestampValue: new Date(Date.now()).toISOString() },
           },
         },
+        currentDocument: { exists: false },
       },
     ],
-  });
-  if (!saved.ok) return fail("Vaqt qo'shilmadi, qayta urinib ko'ring", 500);
-  return Response.json({ ok: true });
+  }).catch(() => null);
+  if (saved?.ok) return success();
+  return (
+    (await receipt()) ??
+    fail("Vaqt qo‘shilganini tasdiqlab bo‘lmadi. Natijalarni yangilang.", 503)
+  );
 }

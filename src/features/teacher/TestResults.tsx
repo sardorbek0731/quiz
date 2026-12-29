@@ -40,6 +40,7 @@ interface Results {
   students: {
     uid: string;
     attemptId?: string;
+    timeRevision?: number;
     name: string;
     state: "notStarted" | "active" | "expired" | "submitted" | "ungraded";
     needsGradeReview?: boolean;
@@ -364,7 +365,7 @@ export function TestResults({
                   onAdd={(minutes) =>
                     post(
                       `/api/teacher/time?testId=${testId}&studentId=${s.uid}`,
-                      { minutes },
+                      { minutes, timeRevision: s.timeRevision },
                       s.attemptId,
                     )
                   }
