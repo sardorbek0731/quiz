@@ -30,6 +30,8 @@ interface ManualReview {
 
 interface Results {
   permissionSnapshot?: string;
+  nextExpiry?: number;
+  pagination?: { size: number; total: number; more: string[] };
   analysis: {
     conflicts: Conflict[];
     mode: AnalysisMode;
@@ -228,6 +230,7 @@ export function TestResults({
   onAnalysisOpened: () => void;
 }) {
   const [data, setData] = useState<Results | null>(null);
+  const [page, setPage] = useState(0);
   const [version, setVersion] = useState(0);
   const currentVersion = useRef(0);
   const [error, setError] = useState("");
@@ -236,7 +239,13 @@ export function TestResults({
   const [answersFor, setAnswersFor] = useState<string | null>(null);
   const url = `/api/teacher/results?testId=${testId}`;
   const analysisUrl = `/api/teacher/analysis?testId=${testId}`;
+  const pagination = data?.pagination;
+  const start = pagination ? page * pagination.size : 0;
+  const visible = pagination
+    ? data?.students.slice(start, start + pagination.size)
+    : data?.students;
   const reload = () => {
+    setPage(0);
     setAnswersFor(null);
     setError("");
     setData(null);
@@ -258,6 +267,55 @@ export function TestResults({
       active = false;
     };
   }, [url, version]);
+
+  async function changePage(index: number) {
+    if (
+      busy ||
+      !data ||
+      !pagination ||
+      index < 0 ||
+      index > pagination.more.length
+    )
+      return;
+    setError("");
+    setAnswersFor(null);
+    // Qaytishda server tasdiqlagan ruxsatni eski sahifa bilan almashtirmaymiz.
+    if (index * pagination.size < data.students.length) {
+      setPage(index);
+      return;
+    }
+    if (index !== page + 1) return;
+    setBusy(true);
+    try {
+      const response = await api(url + "&summary=1&page=1", {
+        headers: {
+          "X-Results-Page": encodeURIComponent(pagination.more[index - 1]),
+        },
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        if (version !== currentVersion.current) return;
+        if ([403, 404, 412].includes(response.status)) {
+          setData(null);
+          setError("Hisobot eskirgan. Natijalarni yangilang.");
+          return;
+        }
+        throw new Error();
+      }
+      const next = (await response.json()) as Pick<Results, "students">;
+      if (version !== currentVersion.current) return;
+      const remaining = pagination.total - data.students.length;
+      if (next.students.length !== Math.min(pagination.size, remaining))
+        throw new Error();
+      setData({ ...data, students: [...data.students, ...next.students] });
+      setPage(index);
+    } catch {
+      if (version === currentVersion.current)
+        setError("Sahifani yuklab bo‘lmadi. Qayta urinib ko‘ring.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function post(
     path: string,
@@ -303,6 +361,8 @@ export function TestResults({
           update.permission?.permissionId &&
           Number.isFinite(update.checkedAt) &&
           version === currentVersion.current &&
+          (data.nextExpiry === undefined ||
+            update.checkedAt < data.nextExpiry) &&
           !data.students.some(
             (s) =>
               s !== student &&
@@ -372,99 +432,122 @@ export function TestResults({
       {showKey && <AnswerKey testId={testId} onSaved={reload} />}
       {error && <p role="alert">{error}</p>}
       {!data && !error && <p>Yuklanmoqda...</p>}
+      {pagination && (
+        <nav aria-label="Natijalar sahifalari">
+          <button
+            type="button"
+            disabled={busy || page === 0}
+            onClick={() => changePage(page - 1)}
+          >
+            Oldingi
+          </button>{" "}
+          <span aria-live="polite">
+            {start + 1}–{Math.min(start + pagination.size, pagination.total)} /{" "}
+            {pagination.total}
+          </span>{" "}
+          <button
+            type="button"
+            disabled={busy || page === pagination.more.length}
+            onClick={() => changePage(page + 1)}
+          >
+            Keyingi
+          </button>
+        </nav>
+      )}
       <ul>
-        {data?.students.map((s) => (
-          <li key={s.uid}>
-            {s.name}
-            {s.removed && " (guruhdan chiqarilgan)"}:{" "}
-            {s.state === "submitted"
-              ? `Oxirgi urinish — ${s.score} / ${s.total}`
-              : labels[s.state]}
-            {s.needsGradeReview &&
-              " · Baholash uchun urinishni tekshirish kerak."}
-            {s.releaseUnavailable
-              ? " (e’lon holatini tekshirib bo‘lmadi)"
-              : s.released !== undefined &&
-                (s.released ? " (e’lon qilingan)" : " (e’lon qilinmagan)")}
-            {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
-            {s.finalUnavailable ? (
-              <div role="status">
-                Yakuniy ballni tekshirib bo‘lmadi. Natijalarni yangilang.
-              </div>
-            ) : s.finalResult ? (
-              <div>
-                <strong>
-                  Yakuniy ball — {s.finalResult.score} / {s.finalResult.total}
-                </strong>
-                {s.finalResult.attemptId !== s.attemptId &&
-                  " (avvalgi urinish)"}
-              </div>
-            ) : (
-              s.state === "submitted" && (
-                <div>Yakuniy ball hali e’lon qilinmagan.</div>
-              )
-            )}
-            <PermissionControls
-              key={s.permissionRevision ?? "none"}
-              permission={s.permission}
-              testId={testId}
-              studentId={s.uid}
-              revision={s.permissionRevision}
-              canGrant={s.canGrant}
-              enabled={
-                !data.cancelled &&
-                (!s.removed || s.permission?.status === "available")
-              }
-              busy={busy}
-              onSave={(body) =>
-                post(
-                  `${url}&studentId=${s.uid}`,
-                  body,
-                  s.attemptId ?? "none",
-                  s,
+        {data &&
+          visible?.map((s) => (
+            <li key={s.uid}>
+              {s.name}
+              {s.removed && " (guruhdan chiqarilgan)"}:{" "}
+              {s.state === "submitted"
+                ? `Oxirgi urinish — ${s.score} / ${s.total}`
+                : labels[s.state]}
+              {s.needsGradeReview &&
+                " · Baholash uchun urinishni tekshirish kerak."}
+              {s.releaseUnavailable
+                ? " (e’lon holatini tekshirib bo‘lmadi)"
+                : s.released !== undefined &&
+                  (s.released ? " (e’lon qilingan)" : " (e’lon qilinmagan)")}
+              {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
+              {s.finalUnavailable ? (
+                <div role="status">
+                  Yakuniy ballni tekshirib bo‘lmadi. Natijalarni yangilang.
+                </div>
+              ) : s.finalResult ? (
+                <div>
+                  <strong>
+                    Yakuniy ball — {s.finalResult.score} / {s.finalResult.total}
+                  </strong>
+                  {s.finalResult.attemptId !== s.attemptId &&
+                    " (avvalgi urinish)"}
+                </div>
+              ) : (
+                s.state === "submitted" && (
+                  <div>Yakuniy ball hali e’lon qilinmagan.</div>
                 )
-              }
-            />
-            {!data.cancelled &&
-              !s.removed &&
-              (s.state === "active" || s.state === "expired") && (
-                <AddTime
-                  onAdd={(minutes) =>
-                    post(
-                      `/api/teacher/time?testId=${testId}&studentId=${s.uid}`,
-                      { minutes, timeRevision: s.timeRevision },
-                      s.attemptId,
-                    )
-                  }
+              )}
+              <PermissionControls
+                key={s.permissionRevision ?? "none"}
+                permission={s.permission}
+                testId={testId}
+                studentId={s.uid}
+                revision={s.permissionRevision}
+                canGrant={s.canGrant}
+                enabled={
+                  !data.cancelled &&
+                  (!s.removed || s.permission?.status === "available")
+                }
+                busy={busy}
+                onSave={(body) =>
+                  post(
+                    `${url}&studentId=${s.uid}`,
+                    body,
+                    s.attemptId ?? "none",
+                    s,
+                  )
+                }
+              />
+              {!data.cancelled &&
+                !s.removed &&
+                (s.state === "active" || s.state === "expired") && (
+                  <AddTime
+                    onAdd={(minutes) =>
+                      post(
+                        `/api/teacher/time?testId=${testId}&studentId=${s.uid}`,
+                        { minutes, timeRevision: s.timeRevision },
+                        s.attemptId,
+                      )
+                    }
+                  />
+                )}
+              {s.historyCount > 0 && (
+                <AttemptHistory
+                  key={s.attemptId ?? "none"}
+                  testId={testId}
+                  attemptId={s.attemptId ?? "none"}
+                  studentId={s.uid}
                 />
               )}
-            {s.historyCount > 0 && (
-              <AttemptHistory
-                key={s.attemptId ?? "none"}
-                testId={testId}
-                attemptId={s.attemptId ?? "none"}
-                studentId={s.uid}
-              />
-            )}
-            {s.state === "submitted" && (
-              <button
-                onClick={() =>
-                  setAnswersFor(answersFor === s.uid ? null : s.uid)
-                }
-              >
-                Javoblar
-              </button>
-            )}
-            {answersFor === s.uid && s.attemptId && (
-              <StudentAnswers
-                key={s.attemptId}
-                attemptId={s.attemptId}
-                testId={testId}
-                studentId={s.uid}
-              />
-            )}
-          </li>
-        ))}
+              {s.state === "submitted" && (
+                <button
+                  onClick={() =>
+                    setAnswersFor(answersFor === s.uid ? null : s.uid)
+                  }
+                >
+                  Javoblar
+                </button>
+              )}
+              {answersFor === s.uid && s.attemptId && (
+                <StudentAnswers
+                  key={s.attemptId}
+                  attemptId={s.attemptId}
+                  testId={testId}
+                  studentId={s.uid}
+                />
+              )}
+            </li>
+          ))}
       </ul>
     </div>
   );

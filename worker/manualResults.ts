@@ -37,6 +37,8 @@ const permissionFields = [
 const resultFields = {
   attempts: [
     "attemptId",
+    "attemptNumber",
+    "previousAttemptId",
     "testId",
     "studentId",
     "teacherId",
@@ -61,12 +63,65 @@ const resultFields = {
   attemptFlags: ["studentId", "startedAt", "attemptId", "leaves"],
 };
 
+const testFilter = (testId: string) => ({
+  fieldFilter: {
+    field: { fieldPath: "testId" },
+    op: "EQUAL",
+    value: { stringValue: testId },
+  },
+});
+
 export async function testDocuments(
   env: Env & ServiceEnv,
   testId: string,
   collectionId: keyof typeof resultFields,
   scope: ReadScope,
-) {
+  page?: {
+    field: "studentId" | "attemptId";
+    ids: string[];
+    releasedOnly?: boolean;
+  },
+): Promise<ResultDoc[]> {
+  if (page && !page.ids.length) return [];
+  // Buzilgan studentId filtrlashda yo‘qolib, egasi "boshlamagan" bo‘lib
+  // qolmasin. Egani natija qatorida hujjat manzili bilan solishtiramiz.
+  if (page && collectionId === "attempts") {
+    const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+    const response = await firestore(env, "batchGet", {
+      ...scope,
+      documents: page.ids.map((uid) => `${root}/attempts/${testId}_${uid}`),
+      mask: { fieldPaths: resultFields.attempts },
+    });
+    if (!response.ok) throw new Error("Urinishlar o‘qilmadi");
+    const rows = (await response.json()) as { found?: ResultDoc }[];
+    return rows.flatMap((r) => r.found ?? []);
+  }
+  const match = testFilter(testId);
+  const filters = page && [
+    match,
+    {
+      fieldFilter: {
+        field: { fieldPath: page.field },
+        op: "IN",
+        value: {
+          arrayValue: {
+            values: page.ids.map((stringValue) => ({ stringValue })),
+          },
+        },
+      },
+    },
+    ...(page.releasedOnly
+      ? [
+          {
+            fieldFilter: {
+              field: { fieldPath: "releasedAtArchive" },
+              op: "EQUAL",
+              value: { booleanValue: true },
+            },
+          },
+        ]
+      : []),
+  ];
   const response = await firestore(env, "runQuery", {
     ...scope,
     structuredQuery: {
@@ -74,18 +129,76 @@ export async function testDocuments(
       select: {
         fields: resultFields[collectionId].map((fieldPath) => ({ fieldPath })),
       },
-      where: {
-        fieldFilter: {
-          field: { fieldPath: "testId" },
-          op: "EQUAL",
-          value: { stringValue: testId },
-        },
-      },
+      where: filters ? { compositeFilter: { op: "AND", filters } } : match,
     },
   });
+  if (page && response.status === 400) {
+    const { error } = (await response.json()) as {
+      error?: { status?: string; message?: string };
+    };
+    if (
+      error?.status === "FAILED_PRECONDITION" &&
+      /requires an index/i.test(error.message ?? "")
+    ) {
+      const all = await testDocuments(env, testId, collectionId, scope);
+      const ids = new Set(page.ids);
+      return all.filter(
+        ({ fields }) =>
+          ids.has(fields[page.field]?.stringValue ?? "") &&
+          (!page.releasedOnly || fields.releasedAtArchive?.booleanValue),
+      );
+    }
+  }
   if (!response.ok) throw new Error("Firestore o'qilmadi");
   const rows = (await response.json()) as { document?: ResultDoc }[];
   return rows.flatMap(({ document }) => (document ? [document] : []));
+}
+
+// Arxivda joriy urinishi yo‘q o‘quvchi yoki eski yozuv bo‘lishi mumkin.
+// Raqamlar va hujjatlar soni mos kelmasa to‘liq ro‘yxatga qaytamiz.
+export async function numberedHistory(
+  env: Env & ServiceEnv,
+  test: ResultDoc,
+  attempts: ResultDoc[],
+  readTime: string,
+) {
+  const size = Number(test.fields.historyPageSize?.integerValue);
+  if (!Number.isSafeInteger(size) || size <= 0) return false;
+  let expected = 0;
+  for (const doc of attempts) {
+    const n = Number(doc.fields.attemptNumber?.integerValue);
+    const hasPrevious = !!doc.fields.previousAttemptId?.stringValue;
+    if (
+      !isCurrentAttempt(doc, test) ||
+      !Number.isSafeInteger(n) ||
+      n < 1 ||
+      (hasPrevious ? n <= 1 : n !== 1) ||
+      (n === 1 && doc.fields.previousReleasedId)
+    )
+      return false;
+    expected += n - 1;
+  }
+  if (!Number.isSafeInteger(expected)) return false;
+  const response = await firestore(env, "runAggregationQuery", {
+    readTime,
+    structuredAggregationQuery: {
+      structuredQuery: {
+        from: [{ collectionId: "attemptHistory" }],
+        where: testFilter(test.name.split("/").pop()!),
+      },
+      aggregations: [{ alias: "archives", count: {} }],
+    },
+  });
+  if (!response.ok) return false;
+  const rows = (await response.json()) as {
+    result?: { aggregateFields?: ResultFields };
+  }[];
+  const totals = rows.filter((r) => r.result);
+  return (
+    totals.length === 1 &&
+    totals[0].result?.aggregateFields?.archives?.integerValue ===
+      String(expected)
+  );
 }
 
 // Bir xil sondagi urinishlar almashishi yoki ball o'zgarishi ham tasdiqni eskirtiradi.

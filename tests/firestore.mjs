@@ -24,7 +24,10 @@ registerHooks({
   },
 });
 
-export const env = { VITE_FIREBASE_PROJECT_ID: "demo-quiz" };
+export const env = {
+  VITE_FIREBASE_PROJECT_ID: "demo-quiz",
+  FIREBASE_PRIVATE_KEY: "local-test-only",
+};
 const root = "projects/demo-quiz/databases/(default)/documents/";
 
 // Only the operations exercised by the teacher and student scenarios.
