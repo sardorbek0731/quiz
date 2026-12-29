@@ -122,7 +122,6 @@ export function StudentPage() {
               {result.correction.after > result.correction.before ? "+" : ""}
               {result.correction.after - result.correction.before}).
             </p>
-            <p>O‘qituvchi izohi — {result.correction.reason}</p>
             <p>Javoblar kalitining {result.correction.version}-versiyasi</p>
           </section>
         )}

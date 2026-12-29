@@ -387,7 +387,6 @@ function stage(
             fields: {
               before: integer(before),
               after: integer(after),
-              reason: text(job.reason),
               keyVersion: integer(job.version),
             },
           },

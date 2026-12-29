@@ -269,7 +269,7 @@ export function AnswerKey({
                     </label>
                   ))}
                   <label>
-                    Tuzatish sababi
+                    Tuzatish sababi (ichki izoh)
                     <textarea
                       maxLength={500}
                       required
@@ -278,8 +278,8 @@ export function AnswerKey({
                     />
                   </label>
                   <p>
-                    Izohni e’lon qilingan bali o‘zgargan o‘quvchilar ko‘radi.
-                    To‘g‘ri javobni yozmang.
+                    Sabab tuzatishlar tarixida saqlanadi. Bali o‘zgargan
+                    o‘quvchilar avvalgi va yangi ballni ko‘radi.
                   </p>
                   <button
                     disabled={

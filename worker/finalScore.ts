@@ -13,6 +13,7 @@ import {
 } from "./grades";
 
 export function gradeDetails(fields: Fields) {
+  // Eski tuzatishlarda o‘qituvchining ichki izohi ham saqlangan bo‘lishi mumkin.
   const correction = fields.correction?.mapValue?.fields;
   return {
     score: Number(fields.score.integerValue),
@@ -21,7 +22,6 @@ export function gradeDetails(fields: Fields) {
       correction: {
         before: Number(correction.before.integerValue),
         after: Number(correction.after.integerValue),
-        reason: correction.reason.stringValue,
         version: versionOf(correction),
       },
     }),

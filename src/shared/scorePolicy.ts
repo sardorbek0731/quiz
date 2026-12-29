@@ -14,6 +14,5 @@ export interface PublishedGrade {
     before: number;
     after: number;
     version: number;
-    reason: string;
   };
 }

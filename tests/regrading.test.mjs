@@ -264,8 +264,8 @@ test("preview shows the exact impact, changes nothing, and a versioned confirmat
     before: 1,
     after: 0,
     version: 2,
-    reason,
   });
+  assert.ok(!JSON.stringify(student).includes(reason));
   assert.equal((await f.view("b")).score, 1);
   assert.equal((await f.view("c")).correction, undefined);
   assert.equal(key.history.length, 1);
@@ -379,6 +379,27 @@ test("manual release never leaks hidden scores or a correction notice for unpubl
   await ok(await f.release(f.id, updated.manual.revision));
   assert.equal((await f.view("b")).score, 1);
   assert.equal((await f.view("b")).correction, undefined);
+});
+
+test("current and archived grades never send private correction notes, including older records", async (t) => {
+  const f = await prepare(t, "manual");
+  await ok(await f.release(f.id));
+  const note = "Internal note: Q = A";
+  await f.run(await f.preview({ reason: note }));
+  assert.equal((await f.read()).history[0].reason, note);
+  const staged = f.db.get("attempts/" + f.id + "_a").fields.stagedGrade.mapValue
+    .fields;
+  assert.equal(staged.correction.mapValue.fields.reason, undefined);
+  staged.correction.mapValue.fields.reason = { stringValue: note };
+  const latest = await f.view();
+  assert.deepEqual(latest.correction, { before: 1, after: 0, version: 2 });
+  assert.deepEqual(latest.finalResult.correction, latest.correction);
+  assert.ok(!JSON.stringify(latest).includes(note));
+  await ok(await f.retake(f.id, "a"));
+  const hidden = await f.answer("a", "b");
+  assert.deepEqual(hidden.previousResult.correction, latest.correction);
+  assert.ok(!JSON.stringify(hidden).includes(note));
+  assert.ok(!JSON.stringify(await f.view()).includes(note));
 });
 
 test("an unused grant keeps the reviewed grade valid, the released archive follows corrections while the retake stays hidden", async (t) => {

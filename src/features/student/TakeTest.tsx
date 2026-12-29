@@ -47,15 +47,13 @@ export function FinalScore({ data }: { data: Scores & { attemptId: string } }) {
         <p>
           Yakuniy ball uchun tanlangan urinish qayta hisoblandi. Avvalgi ball —{" "}
           {final.correction.before}/{final.total}. Yangi ball —{" "}
-          {final.correction.after}/{final.total}. O‘qituvchi izohi —{" "}
-          {final.correction.reason}
+          {final.correction.after}/{final.total}.
         </p>
       )}
       {other && previous.correction && (
         <p>
           Oxirgi e’lon qilingan ball {previous.correction.before} dan{" "}
-          {previous.correction.after} ga o‘zgardi. O‘qituvchi izohi —{" "}
-          {previous.correction.reason}
+          {previous.correction.after} ga o‘zgardi.
         </p>
       )}
     </section>
