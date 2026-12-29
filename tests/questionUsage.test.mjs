@@ -288,6 +288,75 @@ test("invisible formatting in a copied question or option cannot disclose a futu
   assert.equal((await f.publish(next)).status, 409);
 });
 
+test("direction marks in copied text and options cannot bypass current or v2 controls", async (t) => {
+  const f = await fixture(t);
+  const old = await f.preview();
+  const body = await f.editQuestion("\u2066Q\u200e\u2069", ["B", "A"], null);
+  const choice = await f.editQuestion("Q", ["\u061cA", "B\u200f"], null);
+  const first = await f.make({ ...future, ...body });
+  const second = await f.make({ ...future, ...choice });
+  const content = f.db.get("testContent/" + first).fields;
+  const original = structuredClone(content);
+  for (const id of [null, first, f.id]) {
+    if (id) {
+      const prints = f.fields(id).questionPrints.mapValue.fields;
+      prints[Object.keys(prints)[0]] = str("v2:" + "a".repeat(64));
+    }
+    const review = await f.preview();
+    assert.deepEqual(
+      review.conflicts.map((c) => c.testId).sort(),
+      [first, second].sort(),
+    );
+    assert.equal((await f.open(f.id, old)).status, 409);
+    assert.equal(f.fields().analysisOpenedAt, undefined);
+  }
+  assert.deepEqual(content, original);
+  assert.equal(
+    content.questions.arrayValue.values[0].mapValue.fields.text.stringValue,
+    "\u2066Q\u200e\u2069",
+  );
+  f.at("13:00");
+  await ok(await f.open());
+  const next = await f.save({
+    ...choice,
+    opensAt: iso("14:00"),
+    closesAt: iso("15:00"),
+  });
+  assert.equal((await f.publish(next)).status, 409);
+  assert.equal((await f.retake(first, "b")).status, 409);
+  assert.equal((await f.edit(second, "15:00")).status, 409);
+});
+
+test("question comparison preserves meaningful joiners, mathematical notation and scripts", async (t) => {
+  await setup(t, "instant");
+  const save = (text, options) =>
+    createQuestion(
+      req("", { topic: "T", text, options, type: "single", correct: [0] }),
+      env,
+      teacher,
+    );
+  for (const mark of [
+    "\u061c",
+    "\u200e",
+    "\u200f",
+    "\u202a\u202c",
+    "\u2067\u2069",
+    "\u200c",
+    "\u200d",
+  ]) {
+    assert.equal((await save(mark, ["A", "B"])).status, 400);
+    assert.equal((await save("Q", ["A", "A" + mark])).status, 400);
+  }
+  for (const options of [
+    ["x₁", "x1"],
+    ["2²", "22"],
+    ["a\u2062b", "ab"],
+    ["می\u200cروم", "میروم"],
+    ["👩‍💻", "👩💻"],
+  ])
+    await ok(await save("Q", options));
+});
+
 test("superscripts remain significant even with colliding legacy fingerprints", async (t) => {
   const f = await fixture(t);
   const squared = await f.editQuestion("2² = ?", ["4", "22"], null, [0]);

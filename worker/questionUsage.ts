@@ -35,16 +35,24 @@ async function digest(value: unknown) {
 // To‘liq kenglikdagi ASCII ni tenglashtiramiz. NFKC daraja va indekslarni
 // ham oddiy raqamlarga aylantiradi, masalan 2² va 22 teng bo‘lib qoladi.
 export function questionText(text = "") {
-  return text
-    .replace(/[\u00ad\u200b\u2060\ufeff]/gu, "")
-    .replace(/[\uff01-\uff5e]/gu, (c) =>
-      String.fromCharCode(c.charCodeAt(0) - 0xfee0),
-    )
-    .normalize("NFC")
-    .trim()
-    .replace(/\s+/gu, " ");
+  return (
+    text
+      .replace(/[\u00ad\u200b\u2060\ufeff\p{Bidi_Control}]/gu, "")
+      .replace(/[\uff01-\uff5e]/gu, (c) =>
+        String.fromCharCode(c.charCodeAt(0) - 0xfee0),
+      )
+      // ZWJ va ZWNJ forscha matn va emojilarda muhim. Faqat lotincha
+      // yoki ASCII belgilar orasida, bo‘sh joy va satr chetlarida olib tashlaymiz.
+      .replace(
+        /(?<=^|[\s\x21-\x7e\p{Script=Latin}])[\u200c\u200d]+(?=$|[\s\x21-\x7e\p{Script=Latin}])/gu,
+        "",
+      )
+      .normalize("NFC")
+      .trim()
+      .replace(/\s+/gu, " ")
+  );
 }
-const printVersion = "v2:";
+const printVersion = "v3:";
 // Mavzu, kalit yoki variantlar tartibini o‘zgartirish savolni yangilamaydi.
 export async function questionPrint(
   fields: Fields,
