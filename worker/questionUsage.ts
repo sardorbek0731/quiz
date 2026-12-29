@@ -103,8 +103,9 @@ export async function savedQuestions(questions: Question[], content?: Fields) {
       const current = questions[i];
       if (!f || !id || (current && current.id !== id))
         throw new Error("Test savollari o‘zgargan.");
-      const print = current?.print ?? (await questionPrint(f, "snapshot"));
-      if (!print) throw new Error("Test savoli to‘liq emas.");
+      const print = await questionPrint(f, "snapshot");
+      if (!print || (current?.print && print !== current.print))
+        throw new Error("Test savoli to‘liq emas yoki o‘zgargan.");
       return { ...current, id, print, text: f.text?.stringValue };
     }),
   );

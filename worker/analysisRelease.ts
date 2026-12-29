@@ -1,11 +1,17 @@
 import { effectiveTest, testWrites } from "./releaseRounds";
-import { groupKeyReady } from "./gradeReadiness";
+import { readGroupKey, type GroupKeyReview } from "./gradeReadiness";
+import { verifiedAnswers, type GradingKey } from "./evaluation";
+import { optionError } from "./questions";
 import { regradeBlock } from "./regradeGuard";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore, type ReadScope } from "./groups";
 import { isId } from "./draft";
-import { isCurrentAttempt } from "./attemptId";
+import {
+  isArchivedAttempt,
+  isCurrentAttempt,
+  readAttemptId,
+} from "./attemptId";
 import {
   currentGrade,
   validGrade,
@@ -17,7 +23,14 @@ import { isReleased } from "./resultRelease";
 import { permissionState } from "./permissions";
 import { analysisLocked, analysisModeOf } from "./analysisPolicy";
 import { questionConflicts } from "./questionConflicts";
-import { usageChange, usageGate } from "./questionUsage";
+import {
+  questionsOf,
+  questionText,
+  readUsageDocs,
+  savedQuestions,
+  usageChange,
+  usageGate,
+} from "./questionUsage";
 
 const fail = (error: string, status = 409) =>
   Response.json({ error }, { status });
@@ -26,14 +39,49 @@ const stale =
 const keyUnavailable =
   "Javob kalitini tekshirib bo‘lmadi. Natijalarni yangilang.";
 type Database = Env & ServiceEnv;
+const publicArchive = (doc: Doc) =>
+  doc.fields.releasedAtArchive?.booleanValue === true;
+
+// Faqat ochish tasdiqlanganda javoblarni kichik qismlarda o‘qiymiz.
+// Hisobotdagi baho va javoblar bir tranzaksiyaga tegishli.
+async function verifySheets(
+  env: Database,
+  test: Doc,
+  sheets: Doc[],
+  key: GradingKey,
+  transaction: string,
+) {
+  const root = test.name.slice(0, test.name.lastIndexOf("/tests/") + 1);
+  for (let start = 0; start < sheets.length; start += 25) {
+    const batch = sheets.slice(start, start + 25);
+    const paths = batch.map((doc) => doc.name.slice(root.length));
+    const answers = await readUsageDocs(
+      env,
+      paths,
+      ["order", "answers", "answerRevisions"],
+      { transaction },
+    );
+    for (const [i, doc] of batch.entries()) {
+      const sheet = currentGrade(test.fields, doc.fields);
+      const details = answers.get(paths[i]);
+      if (
+        !details ||
+        !verifiedAnswers(test.fields, key, { ...sheet, ...details })
+      )
+        return false;
+    }
+  }
+  return true;
+}
 
 export async function analysisReview(
   env: Database,
   test: Doc,
   attempts: Doc[],
+  archives: Doc[],
   slots: Doc[],
   regradeReason: string | undefined,
-  keyReady: boolean | null,
+  key: GroupKeyReview | null,
   scope: ReadScope,
 ) {
   const fields = test.fields;
@@ -41,6 +89,7 @@ export async function analysisReview(
   const openedAt = fields.analysisOpenedAt?.timestampValue;
   const now = "readTime" in scope ? Date.parse(scope.readTime) : Date.now();
   const testId = test.name.split("/").pop()!;
+  const released = archives.filter(publicArchive);
   function blocked() {
     if (fields.status?.stringValue !== "published") return "Test faol emas.";
     if (analysisLocked(fields)) return "Tahlil allaqachon ochilgan.";
@@ -48,8 +97,13 @@ export async function analysisReview(
     if (!(Date.parse(fields.closesAt?.timestampValue ?? "") <= now))
       return "Testga kirish yopilishini kuting.";
     if (regradeReason) return regradeReason;
-    if (keyReady === null) return keyUnavailable;
-    if (!keyReady)
+    if (!key) return keyUnavailable;
+    if (
+      !key.ready ||
+      !fields.keyVersion ||
+      !key.key?.fields.keyVersion ||
+      !key.content
+    )
       return "Javob kaliti savollarga yoki baholar versiyasiga mos emas.";
     const grades = attempts.map((doc) => currentGrade(fields, doc.fields));
     if (grades.some((f) => f.status?.stringValue === "active"))
@@ -74,17 +128,35 @@ export async function analysisReview(
     if (!grades.length) return "Yakunlangan urinishlar yo‘q.";
     if (!grades.some((f) => isReleased(fields, f, now, true)))
       return "Avval natijalarni e’lon qiling.";
+    if (
+      released.some(
+        (doc) =>
+          !isArchivedAttempt(doc, test) ||
+          !doc.name.endsWith("/attemptHistory/" + readAttemptId(doc.fields)) ||
+          !byStudent.has(doc.fields.studentId.stringValue) ||
+          !validGrade(fields, currentGrade(fields, doc.fields)),
+      )
+    )
+      return "E’lon qilingan eski urinishni tekshirish kerak.";
     return null;
   }
   let reason = blocked();
   let conflicts: Awaited<ReturnType<typeof questionConflicts>> = [];
-  if (!reason) {
+  const { questions, content, key: keyDoc } = key ?? {};
+  if (!reason && questions && content && keyDoc) {
     try {
-      conflicts = await questionConflicts(env, test, scope, now);
+      const saved = await savedQuestions(questionsOf(fields), content.fields);
+      if (
+        [...questions.values()].some(
+          (q) => !questionText(q.text) || optionError([...q.options.values()]),
+        )
+      )
+        reason = "Savol matni yoki variantlarini tekshirish kerak.";
+      else conflicts = await questionConflicts(env, test, scope, now, saved);
     } catch {
       // Boshqa test tekshirilmasa ham o‘qituvchi ballarni ko‘ra oladi.
       reason =
-        "Takrorlangan savollarni tekshirib bo‘lmadi. Natijalarni yangilang.";
+        "Savollar nusxasi yoki takrorlangan savollarni tekshirib bo‘lmadi. Natijalarni yangilang.";
     }
   }
   if (conflicts.length)
@@ -95,9 +167,14 @@ export async function analysisReview(
     mode,
     openedAt,
     reason,
-    revision: reason
-      ? null
-      : await reviewRevision(test, [...attempts, ...slots], "openAnalysis"),
+    revision:
+      reason || !keyDoc || !content
+        ? null
+        : await reviewRevision(
+            test,
+            [keyDoc, content, ...attempts, ...released, ...slots],
+            "openAnalysis",
+          ),
   };
 }
 
@@ -151,24 +228,42 @@ export async function openAnalysis(
       return fail(stale);
     const block = regradeBlock(rows, paths[3]);
     if (block) return fail(block.error, block.status);
-    const keyReady = await groupKeyReady(env, testId, test.fields, {
+    const key = await readGroupKey(env, testId, test.fields, {
       transaction,
     }).catch(() => null);
-    if (keyReady === null) return fail(keyUnavailable, 503);
+    if (!key) return fail(keyUnavailable, 503);
     const scope = { transaction };
-    const attempts = await testDocuments(env, testId, "attempts", scope);
-    const permissions = await testDocuments(env, testId, "permissions", scope);
+    const documents = await Promise.all([
+      testDocuments(env, testId, "attempts", scope),
+      testDocuments(env, testId, "attemptHistory", scope),
+      testDocuments(env, testId, "permissions", scope),
+    ]).catch(() => null);
+    if (!documents) return fail("Tahlilni tekshirib bo‘lmadi.", 503);
+    const [attempts, archives, permissions] = documents;
     const review = await analysisReview(
       env,
       test,
       attempts,
+      archives,
       permissions,
       undefined,
-      keyReady,
+      key,
       scope,
     );
     if (review.reason) return fail(review.reason);
     if (body.revision !== review.revision) return fail(stale);
+    if (!key.questions) return fail(keyUnavailable);
+    const verified = await verifySheets(
+      env,
+      test,
+      [...attempts, ...archives.filter(publicArchive)],
+      key.questions,
+      transaction,
+    ).catch(() => null);
+    if (verified === null)
+      return fail("Javoblarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.", 503);
+    if (!verified)
+      return fail("Javoblar va baholar mos emas. Urinishlarni tekshiring.");
     const at = { timestampValue: new Date(Date.now()).toISOString() };
     const teacher = { stringValue: teacherId };
     const fields = { analysisOpenedAt: at, analysisOpenedBy: teacher };

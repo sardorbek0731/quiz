@@ -415,6 +415,133 @@ test("scope is restricted to active membership, one learner, one test and a matc
   }
 });
 
+for (const [problem, damage] of [
+  ["missing test version", ({ test }) => delete test.keyVersion],
+  ["missing key version", ({ key }) => delete key.keyVersion],
+  [
+    "changed key",
+    ({ key, q }) =>
+      (key.answers.mapValue.fields[
+        q.id.stringValue
+      ].arrayValue.values[0].stringValue = "a"),
+  ],
+  ["changed text", ({ q }) => (q.text.stringValue = "Replaced")],
+  ["blank question", ({ q }) => (q.text.stringValue = " ")],
+  [
+    "duplicate labels",
+    ({ q }) =>
+      (q.options.arrayValue.values[0].mapValue.fields.text.stringValue = "B"),
+  ],
+  ["mismatched grade", ({ sheet }) => (sheet.score.integerValue = "0")],
+  ["missing order", ({ sheet }) => delete sheet.order],
+  ["missing stored answer", ({ sheet }) => delete sheet.answers],
+]) {
+  test(
+    "opening refuses " +
+      problem +
+      " without locking retakes or hiding a healthy grade",
+    async (t) => {
+      const f = await fixture(t);
+      await f.submit();
+      await f.submit("b");
+      f.at("11:00");
+      const before = await f.review();
+      const sheet = f.db.get("attempts/" + f.id + "_b").fields;
+      const key = f.db.get("testKeys/" + f.id).fields;
+      const q = f.db.get("testContent/" + f.id).fields.questions.arrayValue
+        .values[0].mapValue.fields;
+      damage({ test: f.fields(), sheet, key, q });
+      assert.equal((await f.open(before)).status, 409);
+      assert.equal(f.fields().analysisOpenedAt, undefined);
+      assert.equal(f.audit(), undefined);
+      assert.equal((await f.view()).score, 1);
+      assert.equal((await f.read()).status, 404);
+      await ok(await f.retake(f.id, "a"));
+    },
+  );
+}
+
+for (const released of [true, false]) {
+  test(
+    "analysis checks only accessible archives, released=" + released,
+    async (t) => {
+      const f = await fixture(t, "mistakes", "manual");
+      const first = await f.submit();
+      f.at("11:00");
+      if (released) await ok(await f.release(f.id));
+      await ok(await f.retake(f.id, "a"));
+      await f.submit();
+      await ok(await f.release(f.id));
+      const archive = f.db.get("attemptHistory/" + first.attemptId).fields;
+      const order = archive.order;
+      delete archive.order;
+      const opened = await f.open();
+      assert.equal(opened.status, released ? 409 : 200);
+      if (released) {
+        assert.equal(f.audit(), undefined);
+        archive.order = order;
+        await ok(await f.open());
+      }
+      assert.equal(
+        (await f.read(first.attemptId)).status,
+        released ? 200 : 404,
+      );
+    },
+  );
+}
+
+test("changing even a valid snapshot or key invalidates an older analysis confirmation", async (t) => {
+  const f = await fixture(t);
+  await f.submit();
+  f.at("11:00");
+  for (const collection of ["testKeys", "testContent"]) {
+    const before = await f.review();
+    const path = collection + "/" + f.id;
+    f.db.put(path, f.db.get(path).fields);
+    assert.equal((await f.open(before)).status, 409);
+    assert.equal(f.audit(), undefined);
+  }
+  await ok(await f.open());
+  assert.equal((await f.read()).status, 200);
+});
+
+test("analysis checks the last batch on confirmation and rolls back an interrupted read", async (t) => {
+  const f = await fixture(t);
+  await f.submit();
+  f.at("11:00");
+  const original = f.db.get("attempts/" + f.id + "_a").fields;
+  for (let i = 1; i <= 50; i++) {
+    f.db.put("attempts/" + f.id + "_student" + i, {
+      ...original,
+      attemptId: { stringValue: crypto.randomUUID() },
+      studentId: { stringValue: "student" + i },
+    });
+  }
+  let batches = 0;
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (!url.endsWith(":batchGet")) return send(url, init);
+    const body = JSON.parse(init.body);
+    if (body.mask?.fieldPaths.includes("order")) {
+      assert.ok(body.transaction);
+      assert.ok(body.documents.length <= 25);
+      if (++batches === 2) return Response.json({}, { status: 503 });
+    }
+    return send(url, init);
+  });
+  const preview = await f.review();
+  assert.equal(batches, 0);
+  assert.equal((await f.open(preview)).status, 503);
+  assert.equal(f.audit(), undefined);
+  const last = f.db.get("attempts/" + f.id + "_student50").fields;
+  last.score.integerValue = "0";
+  assert.equal((await f.open(preview)).status, 409);
+  assert.equal(f.fields().analysisOpenedAt, undefined);
+  last.score.integerValue = "1";
+  await ok(await f.open(preview));
+  assert.equal((await f.read()).status, 200);
+});
+
 test("a running regrade blocks opening, completed regrades invalidate older requests and reveal only the active key", async (t) => {
   const f = await fixture(t);
   const { id } = f;

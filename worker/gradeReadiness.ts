@@ -2,7 +2,7 @@ import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { analysisModeOf } from "./analysisPolicy";
-import { gradingKey } from "./evaluation";
+import { gradingKey, type GradingKey } from "./evaluation";
 import {
   gradeRequirements,
   currentGrade,
@@ -22,19 +22,26 @@ class MissingIndex extends Error {}
 
 // Yangi e’lon va tahlil uchun versiya bilan birga kalitning o‘zini ham
 // nashr qilingan savollarga solishtiramiz. O‘quvchi javoblari yuklanmaydi.
-export async function groupKeyReady(
+export type GroupKeyReview = {
+  ready: boolean;
+  key?: Doc;
+  content?: Doc;
+  questions?: GradingKey;
+};
+
+export async function readGroupKey(
   env: Database,
   testId: string,
   test: Fields,
   snapshot: Snapshot,
-) {
+): Promise<GroupKeyReview> {
   if (
     test.results?.stringValue !== "afterAll" &&
     test.results?.stringValue !== "manual" &&
     analysisModeOf(test) === "closed"
   )
-    return true;
-  if ("readTime" in snapshot && !snapshot.readTime) return false;
+    return { ready: true };
+  if ("readTime" in snapshot && !snapshot.readTime) return { ready: false };
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const key = `${root}/testKeys/${testId}`;
   const content = `${root}/testContent/${testId}`;
@@ -46,8 +53,15 @@ export async function groupKeyReady(
   if (!response.ok) throw new Error("Kalit versiyasi tekshirilmadi.");
   const rows = (await response.json()) as { found?: Doc }[];
   const get = (name: string) =>
-    rows.find((row) => row.found?.name === name)?.found?.fields;
-  return !!gradingKey(test, get(key), get(content));
+    rows.find((row) => row.found?.name === name)?.found;
+  const keyDoc = get(key);
+  const contentDoc = get(content);
+  const questions = gradingKey(test, keyDoc?.fields, contentDoc?.fields);
+  return { ready: !!questions, key: keyDoc, content: contentDoc, questions };
+}
+
+export async function groupKeyReady(...args: Parameters<typeof readGroupKey>) {
+  return (await readGroupKey(...args)).ready;
 }
 
 // E’lon qilish va tarix uchun bir xil vaqtdagi urinishlarni tekshiramiz.

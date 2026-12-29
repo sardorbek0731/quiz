@@ -7,7 +7,6 @@ import {
   readUsageDocs,
   usageTests,
   testKindOf,
-  questionsOf,
   savedQuestions,
 } from "./questionUsage";
 
@@ -102,6 +101,7 @@ export async function questionConflicts(
   test: Doc,
   scope: ReadScope,
   now: number,
+  questions: Awaited<ReturnType<typeof savedQuestions>>,
 ) {
   const tests = await usageTests(
     env,
@@ -114,12 +114,6 @@ export async function questionConflicts(
     scope,
   );
   if (!tests.length) return [];
-  const path = "testContent/" + test.name.split("/").pop();
-  const content = await readUsageDocs(env, [path], ["questions"], scope);
-  const questions = await savedQuestions(
-    questionsOf(test.fields),
-    content.get(path),
-  );
   const matches = overlaps(tests, questions);
   const closed = matches.filter((m) => Date.parse(m.closesAt ?? "") <= now);
   const waiting = await outstanding(

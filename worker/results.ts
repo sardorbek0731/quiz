@@ -1,5 +1,5 @@
 import { effectiveTest, snapshotTime } from "./releaseRounds";
-import { groupKeyReady } from "./gradeReadiness";
+import { readGroupKey } from "./gradeReadiness";
 import { attemptIdOf, isArchivedAttempt, isCurrentAttempt } from "./attemptId";
 import {
   changePermission,
@@ -106,10 +106,11 @@ export async function handleResults(
   if (!testDoc.readTime || !Number.isFinite(now))
     return fail("Natijalarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.", 503);
   const scope = { readTime: testDoc.readTime };
-  const [attempts, keyReady] = await Promise.all([
+  const [attempts, key] = await Promise.all([
     testDocuments(env, testId, "attempts", scope),
-    groupKeyReady(env, testId, test, scope).catch(() => null),
+    readGroupKey(env, testId, test, scope).catch(() => null),
   ]);
+  const keyReady = key?.ready ?? null;
   let gradingDeferred = false;
   if (allowGrading && test.status.stringValue === "published") {
     const expired = attempts.filter(
@@ -179,27 +180,22 @@ export async function handleResults(
   }[];
 
   const fieldsOf = ({ fields }: Doc) => currentGrade(test, fields);
-  const readFields = async (
-    collection: "attemptHistory" | "permissionHistory" | "attemptFlags",
-  ) =>
-    (await testDocuments(env, testId, collection, scope))
-      .filter(
-        (doc) =>
-          collection !== "attemptHistory" || isArchivedAttempt(doc, testDoc),
-      )
-      .map(fieldsOf);
+  const readFields = async (collection: "permissionHistory" | "attemptFlags") =>
+    (await testDocuments(env, testId, collection, scope)).map(fieldsOf);
   const manual = test.results?.stringValue === "manual";
-  const [history, slots, archivedPermissions, flags, block] = await Promise.all(
-    [
-      readFields("attemptHistory"),
+  const [archives, slots, archivedPermissions, flags, block] =
+    await Promise.all([
+      testDocuments(env, testId, "attemptHistory", scope),
       testDocuments(env, testId, "permissions", scope),
       readFields("permissionHistory"),
       readFields("attemptFlags"),
       manual || (analysisModeOf(test) !== "closed" && !analysisLocked(test))
         ? readRegradeBlock(env, regradePath(root, testId), scope.readTime)
         : undefined,
-    ],
-  );
+    ]);
+  const history = archives
+    .filter((doc) => isArchivedAttempt(doc, testDoc))
+    .map(fieldsOf);
   const permissions = slots.map(fieldsOf);
 
   // Ro‘yxat bitta readTime bilan olingan. Versiyasi mos kelmagan bahoni
@@ -360,9 +356,10 @@ export async function handleResults(
       env,
       testDoc,
       attempts,
+      archives,
       slots,
       block?.error,
-      keyReady,
+      key,
       scope,
     ),
     manual: review,
