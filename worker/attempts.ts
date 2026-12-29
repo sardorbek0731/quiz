@@ -29,7 +29,12 @@ import {
   type GradeFields as Fields,
 } from "./grades";
 import { effectiveTest, snapshotTime, testWrites } from "./releaseRounds";
-import { attemptIdOf, matchesAttempt, staleAttempt } from "./attemptId";
+import {
+  attemptIdOf,
+  isCurrentAttempt,
+  matchesAttempt,
+  staleAttempt,
+} from "./attemptId";
 import {
   answersClosed,
   attemptDeadline,
@@ -150,6 +155,7 @@ async function createAttempt(
       slot = get(permissionName);
     if (
       get(test.name)?.updateTime !== test.updateTime ||
+      (previous && !isCurrentAttempt(previous, test)) ||
       analysisLocked(test.fields) ||
       get(memberName)?.fields.status?.stringValue !== "approved"
     )
@@ -309,6 +315,8 @@ export async function startAttempt(
   const preview = params.has("preview");
   const path = `attempts/${testId}_${uid}`;
   const existing = await read(path);
+  if (existing && !isCurrentAttempt(existing, testDoc))
+    return fail("Urinish topilmadi", 404);
   const creating = preview || request.headers.has("X-Start-Revision");
   if (
     creating &&
@@ -562,7 +570,12 @@ async function writeAnswer(
   if (testDoc?.fields.status.stringValue !== "published")
     return fail("Test topilmadi", 404);
   const test = testDoc.fields;
-  if (!doc || !matchesAttempt(request, doc.fields)) return staleAttempt();
+  if (
+    !doc ||
+    !isCurrentAttempt(doc, testDoc) ||
+    !matchesAttempt(request, doc.fields)
+  )
+    return staleAttempt();
   const attempt = doc.fields;
 
   // Bir HTTP so‘rovi ichidagi qayta yozishda dastlabki tekshiruv vaqtini
@@ -725,6 +738,7 @@ export async function finishAttempt(
       (r) => r.found?.name === `${root}/tests/${testId}`,
     );
     const testDoc = effectiveTest(testRow?.found);
+    if (attempt && testDoc && !isCurrentAttempt(attempt, testDoc)) return;
     if (
       testDoc &&
       (retry ||
@@ -794,6 +808,15 @@ export async function finishAttempt(
       memberPath(testDoc, uid),
       expired ? undefined : now,
     );
+    if (saved === "review")
+      return Response.json(
+        {
+          code: "GRADE_REVIEW",
+          error:
+            "Bahoni hisoblash uchun urinishni tekshirish kerak. O‘qituvchiga xabar bering.",
+        },
+        { status: 422 },
+      );
     if (saved) {
       submitted = { ...attempt.fields, ...saved.fields };
       if (saved.updateTime) readAt = snapshotTime(saved.updateTime);

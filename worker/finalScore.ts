@@ -1,7 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
-import { attemptIdOf } from "./attemptId";
+import { attemptIdOf, belongsTo } from "./attemptId";
 import {
   currentGrade,
   validGrade,
@@ -68,8 +68,12 @@ export function finalScores(
     const row = archived.get(id);
     if (
       !row?.releasedAtArchive?.booleanValue ||
-      row.testId?.stringValue !== attempt.testId.stringValue ||
-      row.studentId?.stringValue !== attempt.studentId.stringValue
+      !belongsTo(
+        row,
+        attempt.testId.stringValue!,
+        attempt.studentId.stringValue!,
+        test.teacherId?.stringValue,
+      )
     )
       return { ...unavailable, previousResult };
     archived.delete(id);

@@ -4,6 +4,8 @@ import { firestore, type ReadScope } from "./groups";
 import { resultReleased, testWrites } from "./releaseRounds";
 import { regradeBlock, regradePath } from "./regradeGuard";
 import { answersClosed } from "./timing";
+import { isCurrentAttempt } from "./attemptId";
+import { groupKeyReady } from "./gradeReadiness";
 import {
   currentGrade,
   historyGradeFields,
@@ -37,11 +39,13 @@ const resultFields = {
     "attemptId",
     "testId",
     "studentId",
+    "teacherId",
     "startedAt",
     "status",
     "timingMode",
     "deadline",
     "extraUntil",
+    "needsGradeReview",
     "score",
     "stagedGrade",
     "keyVersion",
@@ -112,7 +116,7 @@ export async function manualReview(
   test: ResultDoc,
   attempts: ResultDoc[],
   now = Date.now(),
-  regradeReason?: string,
+  blockedReason?: string,
 ) {
   const fields = test.fields;
   let active = 0,
@@ -121,7 +125,8 @@ export async function manualReview(
     pending = 0;
   for (const doc of attempts) {
     const attempt = currentGrade(fields, doc.fields);
-    if (validGrade(fields, attempt)) {
+    if (!isCurrentAttempt(doc, test)) ungraded++;
+    else if (validGrade(fields, attempt)) {
       graded++;
       if (!resultReleased(fields, attempt)) pending++;
     } else if (
@@ -135,7 +140,7 @@ export async function manualReview(
   let reason: string | null = null;
   if (fields.status.stringValue !== "published")
     reason = "Test bekor qilingan.";
-  else if (regradeReason) reason = regradeReason;
+  else if (blockedReason) reason = blockedReason;
   else if (!(Date.parse(fields.closesAt?.timestampValue ?? "") <= now))
     reason = "Natijalarni testga kirish yopilgach e'lon qilish mumkin.";
   else if (active)
@@ -207,6 +212,15 @@ export async function publishManualResults(
     const block = regradeBlock(rows, jobName);
     if (block)
       return Response.json({ error: block.error }, { status: block.status });
+    const keyReady = await groupKeyReady(env, testId, test.fields, {
+      transaction,
+    }).catch(() => null);
+    if (keyReady === null)
+      return Response.json(
+        { error: "Javob kalitini tekshirib bo‘lmadi." },
+        { status: 503 },
+      );
+    if (!keyReady) return conflict(stale);
     const docs = await testDocuments(env, testId, "attempts", { transaction });
     const review = await manualReview(test, docs);
     if (review.reason) return conflict(review.reason);

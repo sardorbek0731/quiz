@@ -1,5 +1,49 @@
 import type { GradeFields, GradeDoc } from "./grades";
 
+export function belongsTo(
+  fields: GradeFields,
+  testId: string,
+  studentId: string,
+  teacherId: string | undefined,
+) {
+  return (
+    fields.testId?.stringValue === testId &&
+    fields.studentId?.stringValue === studentId &&
+    (!fields.teacherId || fields.teacherId.stringValue === teacherId)
+  );
+}
+
+// Joriy hujjat manzili egani mustaqil tasdiqlaydi. Eski urinishlarda
+// o‘qituvchi maydoni yoki alohida urinish raqami bo‘lmasligi mumkin.
+export function isCurrentAttempt(
+  doc: Pick<GradeDoc, "name" | "fields">,
+  test: Pick<GradeDoc, "name" | "fields">,
+) {
+  const testId = test.name.split("/").pop()!;
+  const uid = doc.fields.studentId?.stringValue;
+  return (
+    !!uid &&
+    doc.name.endsWith(`/attempts/${testId}_${uid}`) &&
+    belongsTo(doc.fields, testId, uid, test.fields.teacherId?.stringValue) &&
+    !!readAttemptId(doc.fields)
+  );
+}
+
+export function isArchivedAttempt(doc: GradeDoc, test: GradeDoc) {
+  const id = doc.fields.attemptId?.stringValue;
+  const uid = doc.fields.studentId?.stringValue;
+  return (
+    !!uid &&
+    (!id || doc.name.endsWith("/attemptHistory/" + id)) &&
+    belongsTo(
+      doc.fields,
+      test.name.split("/").pop()!,
+      uid,
+      test.fields.teacherId?.stringValue,
+    )
+  );
+}
+
 // Eski hujjatlar qayta ochilganda ham bir xil ID oladi. Yangi urinishlar
 // uchun vaqtga bog'liq bo'lmagan UUID ishlatiladi.
 export function readAttemptId(fields: GradeFields) {

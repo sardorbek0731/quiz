@@ -1,6 +1,6 @@
 import { effectiveTest, snapshotTime } from "./releaseRounds";
 import { groupKeyReady } from "./gradeReadiness";
-import { attemptIdOf } from "./attemptId";
+import { attemptIdOf, isArchivedAttempt, isCurrentAttempt } from "./attemptId";
 import {
   changePermission,
   permissionInfo,
@@ -18,7 +18,7 @@ import { readRegradeBlock, regradePath } from "./regradeGuard";
 import { finalScores } from "./finalScore";
 import { analysisReview } from "./analysisRelease";
 import { analysisLocked, analysisModeOf } from "./analysisPolicy";
-import { currentGrade, scorePolicyOf, validGrade, versionOf } from "./grades";
+import { currentGrade, scorePolicyOf, validGrade } from "./grades";
 import {
   manualReview,
   publishManualResults,
@@ -133,8 +133,12 @@ export async function handleResults(
 
   // Faqat kirish yopilgan, barcha baholar tayyor va hali qayd qilinmagan
   // davrni mustahkamlaymiz. Hisobot keyin yangi readTime bilan qayta olinadi.
-  const current = attempts.map(({ fields }) => currentGrade(test, fields));
-  const gradesReady = current.every((grade) => validGrade(test, grade));
+  const owned = attempts.filter((doc) => isCurrentAttempt(doc, testDoc));
+  const current = owned.map(({ fields }) => currentGrade(test, fields));
+  const gradesReady =
+    owned.length === attempts.length &&
+    current.every((grade) => validGrade(test, grade));
+  const attemptNames = new Set(attempts.map((doc) => doc.name));
   const candidate =
     test.status.stringValue === "published" &&
     test.results?.stringValue === "afterAll" &&
@@ -150,7 +154,7 @@ export async function handleResults(
           testId,
           testDoc,
           {
-            name: attempts[candidate].name,
+            name: owned[candidate].name,
             fields: current[candidate],
           },
           now,
@@ -177,26 +181,29 @@ export async function handleResults(
   const fieldsOf = ({ fields }: Doc) => currentGrade(test, fields);
   const readFields = async (
     collection: "attemptHistory" | "permissionHistory" | "attemptFlags",
-  ) => (await testDocuments(env, testId, collection, scope)).map(fieldsOf);
+  ) =>
+    (await testDocuments(env, testId, collection, scope))
+      .filter(
+        (doc) =>
+          collection !== "attemptHistory" || isArchivedAttempt(doc, testDoc),
+      )
+      .map(fieldsOf);
   const manual = test.results?.stringValue === "manual";
-  const [history, slots, archivedPermissions, flags, block] = await Promise.all([
-    readFields("attemptHistory"),
-    testDocuments(env, testId, "permissions", scope),
-    readFields("permissionHistory"),
-    readFields("attemptFlags"),
-    manual || (analysisModeOf(test) !== "closed" && !analysisLocked(test))
-      ? readRegradeBlock(env, regradePath(root, testId), scope.readTime)
-      : undefined,
-  ]);
+  const [history, slots, archivedPermissions, flags, block] = await Promise.all(
+    [
+      readFields("attemptHistory"),
+      testDocuments(env, testId, "permissions", scope),
+      readFields("permissionHistory"),
+      readFields("attemptFlags"),
+      manual || (analysisModeOf(test) !== "closed" && !analysisLocked(test))
+        ? readRegradeBlock(env, regradePath(root, testId), scope.readTime)
+        : undefined,
+    ],
+  );
   const permissions = slots.map(fieldsOf);
 
-  if (
-    test.results?.stringValue !== "afterAll" &&
-    [...current, ...history].some(
-      (a) => a.score && versionOf(a) !== versionOf(test),
-    )
-  )
-    return fail("Baholar yangilandi. Natijalarni qayta oching.", 409);
+  // Ro‘yxat bitta readTime bilan olingan. Versiyasi mos kelmagan bahoni
+  // validGrade alohida ajratadi, sog‘lom urinishlar ko‘rinib qoladi.
   const students = [];
   const approved = members.filter((m) => m.status === "approved");
 
@@ -240,7 +247,9 @@ export async function handleResults(
   const allGraded = keyReady === true && gradesReady && !unavailable;
   for (const member of [...approved, ...removed]) {
     const attempt = attemptsOf(member.uid)[0];
-    let state = "notStarted";
+    const damaged =
+      !attempt && attemptNames.has(`${root}/attempts/${testId}_${member.uid}`);
+    let state = damaged ? "ungraded" : "notStarted";
     let score: number | null = null;
     let total: number | null = null;
 
@@ -277,7 +286,9 @@ export async function handleResults(
       .map(permissionInfo)
       .sort((a, b) => (b.grantedAt ?? "").localeCompare(a.grantedAt ?? ""));
     const canGrant =
-      member.status === "approved" && permission?.status !== "available"
+      !damaged &&
+      member.status === "approved" &&
+      permission?.status !== "available"
         ? permissionType(test, attempt, now)
         : undefined;
     const attemptId = attempt ? attemptIdOf(attempt) : undefined;
@@ -303,6 +314,9 @@ export async function handleResults(
       attemptId,
       name: member.name,
       state,
+      ...(attempt?.needsGradeReview?.booleanValue && {
+        needsGradeReview: true,
+      }),
       score,
       total,
       released,
@@ -321,7 +335,13 @@ export async function handleResults(
 
   const review = manual
     ? {
-        ...(await manualReview(testDoc, attempts, now, block?.error)),
+        ...(await manualReview(
+          testDoc,
+          attempts,
+          now,
+          block?.error ??
+            (!keyReady ? "Javob kalitini tekshirib bo‘lmadi." : undefined),
+        )),
         groupSize: approved.length,
         absent: students.filter(
           (s) => !s.removed && s.state === "notStarted" && !s.historyCount,

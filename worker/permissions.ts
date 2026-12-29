@@ -1,7 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
-import { attemptIdOf, staleAttempt } from "./attemptId";
+import { attemptIdOf, isCurrentAttempt, staleAttempt } from "./attemptId";
 import { isId, validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import {
@@ -283,7 +283,12 @@ export async function changePermission(
       get(name);
     if (!orphan && member?.fields.status?.stringValue !== "approved")
       return fail("O‘quvchi topilmadi.", 404);
-    const attempt = get(attemptName)?.fields;
+    const doc = get(attemptName);
+    // Hisobot mos kelmagan urinish ID sini bermaydi. Bunday holatda ham
+    // aynan ko‘rsatilgan ruxsatni bekor qilish mumkin.
+    const attempt = doc && isCurrentAttempt(doc, test) ? doc.fields : undefined;
+    if (body.action === "grant" && doc && !attempt)
+      return fail("Avval urinish ma’lumotlarini tekshiring.", 409);
     const target = attempt ? attemptIdOf(attempt) : "none";
     if (request.headers.get("X-Attempt-Id") !== target) return staleAttempt();
     const now = Date.now();

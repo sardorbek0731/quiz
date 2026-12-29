@@ -2,6 +2,7 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
 import { list, versionOf, type GradeDoc } from "./grades";
+import { gradingKey } from "./evaluation";
 import {
   advance,
   blocked,
@@ -25,14 +26,10 @@ export async function handleKey(
   if (!state || state.test.fields.teacherId.stringValue !== teacherId)
     return fail("Test topilmadi", 404);
   const { test, content, key, job } = state;
-  const answers = key.fields.answers?.mapValue?.fields;
-  if (!answers || versionOf(test.fields) !== versionOf(key.fields))
-    return fail("Javoblar kalitini tekshirib bo‘lmadi.", 409);
-  const questions = list(content.fields.questions).map(
-    (q) => q.mapValue!.fields!,
-  );
+  const questions = gradingKey(test.fields, key.fields, content.fields);
   const reason = blocked(test.fields);
   if (request.method === "GET") {
+    if (!questions) return fail("Javoblar kalitini tekshirib bo‘lmadi.", 409);
     const history = await firestore(env, "runQuery", {
       structuredQuery: {
         from: [{ collectionId: "auditLog" }],
@@ -85,15 +82,12 @@ export async function handleKey(
       blocked: reason,
       history: changes,
       job: job && describeJob(job),
-      questions: questions.map((q) => ({
-        id: q.id.stringValue,
-        text: q.text.stringValue,
-        type: q.type.stringValue,
-        options: list(q.options).map((o) => ({
-          id: o.mapValue!.fields!.id.stringValue,
-          text: o.mapValue!.fields!.text.stringValue,
-        })),
-        correct: list(answers[q.id.stringValue!]).map((v) => v.stringValue),
+      questions: Array.from(questions, ([id, q]) => ({
+        id,
+        text: q.text,
+        type: q.type,
+        options: Array.from(q.options, ([id, text]) => ({ id, text })),
+        correct: q.correct,
       })),
     });
   }
@@ -122,6 +116,8 @@ export async function handleKey(
       ? Response.json({ cancelled: true })
       : fail("Hisobot o‘zgardi. Kalitni yangilang.", 409);
   }
+  if (!questions && body?.action !== "advance")
+    return fail("Javoblar kalitini tekshirib bo‘lmadi.", 409);
   if (body?.action === "advance" || body?.action === "confirm") {
     if (!job || job.id !== body.jobId || job.teacherId !== teacherId)
       return fail("Hisobot eskirgan. Kalitni yangilang.", 409);
@@ -138,7 +134,8 @@ export async function handleKey(
     return fail("Qayta hisoblash tugashini kuting.", 409);
   if (body.revision !== key.updateTime)
     return fail("Kalit o‘zgardi. Uni qayta oching.", 409);
-  const question = questions.find((q) => q.id.stringValue === body.questionId);
+  const questionId = typeof body.questionId === "string" ? body.questionId : "";
+  const question = questions?.get(questionId);
   const correct = body.correct;
   if (
     !question ||
@@ -146,13 +143,9 @@ export async function handleKey(
     !correct.length ||
     correct.length !== new Set(correct).size ||
     !correct.every(
-      (id) =>
-        typeof id === "string" &&
-        list(question.options).some(
-          (o) => o.mapValue?.fields?.id?.stringValue === id,
-        ),
+      (id) => typeof id === "string" && question.options.has(id),
     ) ||
-    (question.type.stringValue === "single" && correct.length !== 1)
+    (question.type === "single" && correct.length !== 1)
   )
     return fail("To‘g‘ri javobni belgilang.");
   const explanation = typeof body.reason === "string" ? body.reason.trim() : "";
@@ -162,7 +155,7 @@ export async function handleKey(
     state,
     testId,
     teacherId,
-    question.id.stringValue!,
+    questionId,
     correct,
     explanation,
   );

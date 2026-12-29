@@ -60,7 +60,12 @@ test("saved question and option order are used for multiple choices with partial
   );
   const content = {
     questions: entries(
-      ["q1", "q2"].map((id) => ({ id: str(id), text: str(id), options })),
+      ["q1", "q2"].map((id) => ({
+        id: str(id),
+        text: str(id),
+        type: str("multiple"),
+        options,
+      })),
     ),
   };
   const key = {
@@ -69,6 +74,9 @@ test("saved question and option order are used for multiple choices with partial
     },
   };
   const sheet = {
+    status: str("submitted"),
+    score: { integerValue: "1" },
+    total: { integerValue: "2" },
     order: entries(
       ["q2", "q1"].map((id) => ({
         id: str(id),
@@ -77,7 +85,7 @@ test("saved question and option order are used for multiple choices with partial
     ),
     answers: { mapValue: { fields: { q1: ids(["c"]), q2: ids(["b", "a"]) } } },
   };
-  const rows = reviewAnswers(content, key, sheet);
+  const rows = reviewAnswers(content, key, sheet, {});
   assert.deepEqual(
     rows.map((r) => [r.id, r.state]),
     [
@@ -90,7 +98,7 @@ test("saved question and option order are used for multiple choices with partial
     ["C", "B", "A"],
   );
   delete sheet.order.arrayValue.values[0].mapValue.fields.options;
-  assert.equal(reviewAnswers(content, key, sheet), null);
+  assert.equal(reviewAnswers(content, key, sheet, {}), null);
 });
 
 test("list and detail each pin all subsequent database reads to the first server snapshot", async (t) => {

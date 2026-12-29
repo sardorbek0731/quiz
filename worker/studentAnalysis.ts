@@ -74,21 +74,10 @@ export async function studentAnalysis(
     key = "testKeys/" + testId;
   const get = await store.read([content, key]);
   const keys = get(key)?.fields;
-  if (
-    !keys ||
-    Number(keys.keyVersion?.integerValue) !== analysis.version ||
-    keys.gradeSet?.stringValue !== test.gradeSet?.stringValue
-  )
+  if (Number(keys?.keyVersion?.integerValue) !== analysis.version)
     return invalid();
-  const answers = reviewAnswers(get(content)?.fields, keys, sheet);
-  if (
-    !answers ||
-    answers.length !== Number(sheet.total.integerValue) ||
-    new Set(answers.map((a) => a.id)).size !== answers.length ||
-    answers.filter((a) => a.state === "correct").length !==
-      Number(sheet.score.integerValue)
-  )
-    return invalid();
+  const answers = reviewAnswers(get(content)?.fields, keys, sheet, test);
+  if (!answers) return invalid();
 
   // Xatolar rejimida variantlar, tanlovlar va kalitni brauzerga yubormaymiz.
   const questions = answers

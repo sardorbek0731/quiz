@@ -24,7 +24,6 @@ const missing = () =>
   Response.json({ error: "Urinish topilmadi" }, { status: 404 });
 const summary = [
   ...historyGradeFields,
-  "teacherId",
   "attemptNumber",
   "previousAttemptId",
   "submittedAt",

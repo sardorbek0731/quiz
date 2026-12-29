@@ -5,6 +5,7 @@ import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore, type ReadScope } from "./groups";
 import { isId } from "./draft";
+import { isCurrentAttempt } from "./attemptId";
 import {
   currentGrade,
   validGrade,
@@ -48,11 +49,17 @@ export async function analysisReview(
       return "Testga kirish yopilishini kuting.";
     if (regradeReason) return regradeReason;
     if (keyReady === null) return keyUnavailable;
-    if (!keyReady) return "Baholar va javob kaliti versiyasi mos emas.";
+    if (!keyReady)
+      return "Javob kaliti savollarga yoki baholar versiyasiga mos emas.";
     const grades = attempts.map((doc) => currentGrade(fields, doc.fields));
     if (grades.some((f) => f.status?.stringValue === "active"))
       return "Barcha urinishlar yakunlanishini kuting.";
-    if (grades.some((f) => !validGrade(fields, f)))
+    if (
+      grades.some(
+        (f, i) =>
+          !isCurrentAttempt(attempts[i], test) || !validGrade(fields, f),
+      )
+    )
       return "Baholanmagan urinishlar bor.";
     const byStudent = new Map(grades.map((f) => [f.studentId?.stringValue, f]));
     for (const { fields: slot } of slots) {

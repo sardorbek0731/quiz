@@ -304,7 +304,11 @@ export function mockFirestore(t) {
         const merged = { ...get(path)?.fields, ...fields };
         for (const key of w.updateMask.fieldPaths) {
           if (!(key in fields)) {
-            assert.ok(["nextGradeAt", "scheduleBoundary"].includes(key));
+            if (key === "needsGradeReview") {
+              assert.ok(path.startsWith("attempts/"));
+              assert.equal(fields.status?.stringValue, "submitted");
+              assert.ok(fields.score?.integerValue);
+            } else assert.ok(["nextGradeAt", "scheduleBoundary"].includes(key));
             delete merged[key];
           }
         }

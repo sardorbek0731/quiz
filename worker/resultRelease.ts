@@ -1,8 +1,9 @@
-import { readAttemptId } from "./attemptId";
+import { isCurrentAttempt, readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import type { Env } from "./auth";
 import { firestore } from "./groups";
 import { allGradesReady } from "./gradeReadiness";
+import { evaluateAnswers, gradingKey, type GradingKey } from "./evaluation";
 import { answersClosed, attemptDeadline } from "./timing";
 import {
   round,
@@ -12,9 +13,7 @@ import {
   testWrites,
 } from "./releaseRounds";
 import {
-  calculateScore,
   currentGrade,
-  gradingKeys,
   validGrade,
   versionOf,
   type GradeDoc as Doc,
@@ -132,12 +131,17 @@ async function gradingData(
     "/documents/tests/",
     "/documents/testKeys/",
   );
+  const contentName = test.name.replace(
+    "/documents/tests/",
+    "/documents/testContent/",
+  );
   const response = await firestore(env, "batchGet", {
     ...("transaction" in context
       ? context
       : { newTransaction: { readWrite: {} } }),
     documents: [
       keyName,
+      contentName,
       test.name,
       ...("member" in context ? [context.member] : []),
     ],
@@ -148,9 +152,10 @@ async function gradingData(
     transaction?: string;
   }[];
   const current = rows.find((row) => row.found?.name === test.name)?.found;
-  const keys = gradingKeys(
+  const keys = gradingKey(
     test.fields,
     rows.find((row) => row.found?.name === keyName)?.found?.fields,
+    rows.find((row) => row.found?.name === contentName)?.found?.fields,
   );
   return {
     transaction:
@@ -166,14 +171,16 @@ async function gradingData(
 
 export function gradeAttempt(
   attempt: Doc,
-  keys: Fields,
-  test: Fields,
+  keys: GradingKey,
+  testDoc: Doc,
   manualAt?: number,
 ) {
+  const test = testDoc.fields;
   const now = Date.now();
   if (
-    test.status.stringValue !== "published" ||
-    attempt.fields.status.stringValue !== "active"
+    test.status?.stringValue !== "published" ||
+    attempt.fields.status?.stringValue !== "active" ||
+    !isCurrentAttempt(attempt, testDoc)
   )
     return;
   const deadline = attemptDeadline(test, attempt.fields);
@@ -185,7 +192,7 @@ export function gradeAttempt(
   )
     return;
   const attemptId = readAttemptId(attempt.fields);
-  const grade = calculateScore(attempt.fields, keys);
+  const grade = evaluateAnswers(attempt.fields, keys);
   if (!attemptId || !grade) return;
   const fields = {
     attemptId: { stringValue: attemptId },
@@ -206,7 +213,29 @@ export function gradeAttempt(
   if (!validGrade(test, fields)) return;
   return {
     update: { name: attempt.name, fields },
-    updateMask: { fieldPaths: [...Object.keys(fields), "nextGradeAt"] },
+    updateMask: {
+      fieldPaths: [
+        ...Object.keys(fields),
+        "nextGradeAt",
+        ...(attempt.fields.needsGradeReview ? ["needsGradeReview"] : []),
+      ],
+    },
+    currentDocument: { updateTime: attempt.updateTime },
+  };
+}
+
+// Tekshiruv belgisi javoblarni va urinish muddatini o‘zgartirmaydi.
+// Muvaffaqiyatli baho yozilganda belgi ham o‘sha tranzaksiyada o‘chadi.
+export function markGradeReview(attempt: Doc, retryAt?: number) {
+  const fields = {
+    needsGradeReview: { booleanValue: true },
+    ...(retryAt !== undefined && {
+      nextGradeAt: { timestampValue: new Date(retryAt).toISOString() },
+    }),
+  };
+  return {
+    update: { name: attempt.name, fields },
+    updateMask: { fieldPaths: Object.keys(fields) },
     currentDocument: { updateTime: attempt.updateTime },
   };
 }
@@ -224,31 +253,37 @@ export async function saveGrade(
   if (!transaction) return;
   let committed = false;
   try {
-    if (!unchanged || !keys) return;
-    const write = gradeAttempt(attempt, keys, test.fields, manualAt);
-    if (!write) return;
+    if (!unchanged) return;
+    const write = keys && gradeAttempt(attempt, keys, test, manualAt);
+    if (!write && attempt.fields.needsGradeReview?.booleanValue)
+      return "review";
     const saved = await firestore(env, "commit", {
       transaction,
-      writes: [write],
+      writes: [write ?? markGradeReview(attempt)],
     });
     committed = saved.ok;
-    if (committed)
-      return {
-        fields: write.update.fields,
-        updateTime: await firstWriteTime(saved),
-      };
+    if (!committed) return;
+    if (!write) return "review";
+    return {
+      fields: write.update.fields,
+      updateTime: await firstWriteTime(saved),
+    };
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });
   }
 }
 
 type Selected = Pick<Doc, "name" | "fields">;
-function sameSubmission(selected: Selected, rows: { found?: Doc }[]) {
-  const sheet = rows.find((row) => row.found?.name === selected.name)?.found
-    ?.fields;
-  return sheet?.status?.stringValue === "submitted" &&
-    readAttemptId(sheet) === readAttemptId(selected.fields)
-    ? sheet
+function sameSubmission(
+  selected: Selected,
+  rows: { found?: Doc }[],
+  test: Doc,
+) {
+  const doc = rows.find((row) => row.found?.name === selected.name)?.found;
+  return doc?.fields.status?.stringValue === "submitted" &&
+    isCurrentAttempt(doc, test) &&
+    readAttemptId(doc.fields) === readAttemptId(selected.fields)
+    ? doc.fields
     : undefined;
 }
 
@@ -290,7 +325,7 @@ export async function resultWait(
         const current = effectiveTest(
           rows.find((row) => row.found?.name === test.name)?.found,
         )?.fields;
-        const sheet = sameSubmission(selected, rows);
+        const sheet = sameSubmission(selected, rows, test);
         if (
           !sheet ||
           current?.status.stringValue !== "published" ||
@@ -338,6 +373,7 @@ async function releaseNextBatch(
         "startedAt",
         "testId",
         "studentId",
+        "teacherId",
       ],
     },
   });
@@ -359,7 +395,7 @@ async function releaseNextBatch(
       return "conflict";
     if (!rows.some((r) => r.found?.name === gate || r.missing === gate))
       return "retry";
-    if (!sameSubmission(selected, rows)) return "retry";
+    if (!sameSubmission(selected, rows, test)) return "retry";
     const active = await firestore(env, "runQuery", {
       transaction,
       structuredQuery: attemptsQuery(testId, batchSize + 1),
@@ -376,17 +412,24 @@ async function releaseNextBatch(
     const waiting = expired.length !== pending.length;
     if (waiting && !expired.length) return "waiting";
     const writes: unknown[] = [];
+    const finishing = new Set<string>();
     if (expired.length) {
       const { unchanged, keys } = await gradingData(env, test, { transaction });
       if (!unchanged) return "conflict";
       if (!keys) return "retry";
       for (const doc of expired.slice(0, batchSize)) {
-        const write = gradeAttempt(doc, keys, test.fields);
-        if (!write) return "retry";
+        const write = gradeAttempt(doc, keys, test);
+        if (!write) {
+          if (!doc.fields.needsGradeReview?.booleanValue)
+            writes.push(markGradeReview(doc));
+          continue;
+        }
+        finishing.add(doc.name);
         writes.push(write);
       }
     }
-    const complete = !waiting && pending.length <= batchSize;
+    // Faqat yoziladigan baholarni tugallangan deb sanaymiz.
+    const complete = !waiting && finishing.size === pending.length;
     const ready =
       complete &&
       (await allGradesReady(
@@ -394,7 +437,7 @@ async function releaseNextBatch(
         testId,
         test.fields,
         { transaction },
-        new Set(expired.map((doc) => doc.name)),
+        finishing,
       ));
     if (ready) {
       writes.push(...testWrites(test, {}, { cause: "afterAll" }));
@@ -404,7 +447,7 @@ async function releaseNextBatch(
     committed = saved.ok;
     if (!committed) return "conflict";
     if (waiting) return "waiting";
-    if (!complete) return "more";
+    if (!complete) return pending.length > batchSize ? "more" : "retry";
     return ready ? "released" : "retry";
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });

@@ -124,20 +124,19 @@ export async function reviewAttempt(
       (!flag.attemptId &&
         attemptId.startsWith("legacy-") &&
         flag.startedAt?.stringValue === sheet.startedAt?.timestampValue));
-  const keys = get(key)?.fields;
-  const consistent =
-    keys &&
-    versionOf(keys) === versionOf(test) &&
-    versionOf(sheet) === versionOf(test);
+  const answers = reviewAnswers(
+    get(content)?.fields,
+    get(key)?.fields,
+    sheet,
+    test,
+  );
   const minutes = added.map((doc) => Number(doc.fields.minutes?.integerValue));
   return Response.json(
     {
       attemptId,
-      answers: consistent
-        ? reviewAnswers(get(content)?.fields, keys, sheet)
-        : null,
+      answers,
       keyVersion:
-        consistent && sheet.keyVersion?.integerValue ? versionOf(sheet) : null,
+        answers && sheet.keyVersion?.integerValue ? versionOf(sheet) : null,
       extraMinutes:
         minutes.length && minutes.every((n) => Number.isInteger(n) && n > 0)
           ? minutes.reduce((a, b) => a + b, 0)

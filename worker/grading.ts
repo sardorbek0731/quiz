@@ -3,9 +3,13 @@ import type { Env } from "./auth";
 import { readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
-import { gradeAttempt, type GradingDoc as Doc } from "./resultRelease";
+import {
+  gradeAttempt,
+  markGradeReview,
+  type GradingDoc as Doc,
+} from "./resultRelease";
 import { gradingTime } from "./timing";
-import { gradingKeys } from "./grades";
+import { gradingKey, type GradingKey } from "./evaluation";
 
 type WorkerEnv = Env & ServiceEnv;
 type Candidate = Pick<Doc, "name" | "fields">;
@@ -78,6 +82,7 @@ async function gradeBatch(
     if (!id || !/^[0-9a-f-]{36}$/.test(id)) continue;
     documents.add(`${base}/tests/${id}`);
     documents.add(`${base}/testKeys/${id}`);
+    documents.add(`${base}/testContent/${id}`);
   }
   let transaction: string | undefined;
   const docs = new Map<string, Doc>();
@@ -99,6 +104,7 @@ async function gradeBatch(
   let committed = false;
   try {
     const writes: unknown[] = [];
+    const byTest = new Map<string, GradingKey | undefined>();
     const now = Date.now();
     let deferred = 0;
     for (const { name, fields } of candidates) {
@@ -109,7 +115,8 @@ async function gradeBatch(
         continue;
       }
       const id = doc.fields.testId?.stringValue;
-      const test = effectiveTest(docs.get(`${base}/tests/${id}`))?.fields;
+      const testDoc = effectiveTest(docs.get(`${base}/tests/${id}`));
+      const test = testDoc?.fields;
       if (test?.status?.stringValue === "cancelled") {
         if (doc.fields.nextGradeAt) writes.push(reschedule(doc));
         continue;
@@ -123,15 +130,24 @@ async function gradeBatch(
           writes.push(reschedule(doc, when));
         continue;
       }
-      const keys =
-        test && gradingKeys(test, docs.get(`${base}/testKeys/${id}`)?.fields);
+      if (test && id && !byTest.has(id)) {
+        byTest.set(
+          id,
+          gradingKey(
+            test,
+            docs.get(`${base}/testKeys/${id}`)?.fields,
+            docs.get(`${base}/testContent/${id}`)?.fields,
+          ),
+        );
+      }
+      const keys = id && byTest.get(id);
       const grade =
-        Number.isFinite(when) && test && keys
-          ? gradeAttempt(doc, keys, test)
+        Number.isFinite(when) && testDoc && keys
+          ? gradeAttempt(doc, keys, testDoc)
           : undefined;
       if (grade) writes.push(grade);
       else {
-        writes.push(reschedule(doc, now + 60_000));
+        writes.push(markGradeReview(doc, now + 60_000));
         deferred++;
       }
     }

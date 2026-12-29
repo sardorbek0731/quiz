@@ -151,6 +151,7 @@ export function TakeTest({
       if (response.status === 412) return setStale(true);
       if (response.status === 409) return setMoved(true);
       if (response.status === 404) return setCancelled(true);
+      if (data.code === "GRADE_REVIEW") return setFinishError(data.error);
       if (!response.ok) throw new Error();
       if (!active.current) return;
       if (data.attemptId !== attempt.attemptId) return setStale(true);
@@ -196,6 +197,7 @@ export function TakeTest({
         );
         if (response.status === 412) return setStale(true);
         if (response.status === 404) return setCancelled(true);
+        if (data.code === "GRADE_REVIEW") return setFinishError(data.error);
         if (response.status === 409) {
           if (data.code !== "ANSWER_CHANGED") return setMoved(true);
           await sync(read);

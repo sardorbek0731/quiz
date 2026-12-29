@@ -19,6 +19,7 @@ export const scorePolicyOf = (test: GradeFields): ScorePolicy =>
 export const historyGradeFields = [
   "testId",
   "studentId",
+  "teacherId",
   "attemptId",
   "startedAt",
   "status",
@@ -36,16 +37,21 @@ export type GradeDoc = {
   fields: GradeFields;
 };
 export const list = (value?: GradeValue) => value?.arrayValue?.values ?? [];
+function integer(value?: GradeValue) {
+  const raw = value?.integerValue;
+  return typeof raw === "string" && /^(0|[1-9]\d*)$/.test(raw)
+    ? Number(raw)
+    : NaN;
+}
 export const versionOf = (fields: GradeFields) =>
-  fields.keyVersion === undefined ? 1 : Number(fields.keyVersion.integerValue);
+  fields.keyVersion === undefined ? 1 : integer(fields.keyVersion);
 
 // E’lon, tarix va o‘qituvchi ro‘yxati bir xil mezon bilan tekshiriladi.
 export function hasGrade(fields: GradeFields) {
-  const score = Number(fields.score?.integerValue);
-  const total = Number(fields.total?.integerValue);
+  const score = integer(fields.score);
+  const total = integer(fields.total);
   return (
     fields.status?.stringValue === "submitted" &&
-    !!fields.score?.integerValue &&
     Number.isSafeInteger(score) &&
     Number.isSafeInteger(total) &&
     total > 0 &&
@@ -73,15 +79,15 @@ export function validGrade(test: GradeFields, grade: GradeFields) {
 }
 
 export function keyMatches(test: GradeFields, key: GradeFields) {
+  const version = versionOf(test);
   return (
-    versionOf(key) === versionOf(test) &&
+    Number.isSafeInteger(version) &&
+    version > 0 &&
+    versionOf(key) === version &&
+    (!test.gradeSet || !!test.gradeSet.stringValue) &&
+    (!key.gradeSet || !!key.gradeSet.stringValue) &&
     key.gradeSet?.stringValue === test.gradeSet?.stringValue
   );
-}
-
-export function gradingKeys(test: GradeFields, key?: GradeFields) {
-  if (!key || !keyMatches(test, key)) return;
-  return key.answers?.mapValue?.fields;
 }
 
 // Joriy va tarixdagi baholar faqat test bilan birga faollashgan to'plamdan olinadi.
@@ -103,34 +109,6 @@ export function currentGrade(
     keyVersion: next.keyVersion,
     ...(next.correction && { correction: next.correction }),
   };
-}
-
-// Birinchi baho va qayta hisoblash uchun yagona qoida.
-export function isCorrect(
-  correct: (string | undefined)[],
-  given: (string | undefined)[],
-) {
-  return (
-    correct.length === given.length && correct.every((id) => given.includes(id))
-  );
-}
-
-export function calculateScore(sheet: GradeFields, keys: GradeFields) {
-  const questions = list(sheet.order);
-  const answers = sheet.answers?.mapValue?.fields ?? {};
-  if (!questions.length) return;
-  let score = 0;
-  const seen = new Set<string>();
-  for (const item of questions) {
-    const id = item.mapValue?.fields?.id?.stringValue;
-    if (!id || seen.has(id)) return;
-    seen.add(id);
-    const correct = list(keys[id]).map((v) => v.stringValue);
-    if (!correct.length || correct.some((c) => !c)) return;
-    const given = list(answers[id]).map((v) => v.stringValue);
-    if (isCorrect(correct, given)) score++;
-  }
-  return { score, total: questions.length };
 }
 
 // Yangi yoki tarixga ko'chgan urinish hatto so'rov sahifasidan tashqarida

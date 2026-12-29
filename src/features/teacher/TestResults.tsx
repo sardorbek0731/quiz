@@ -42,6 +42,7 @@ interface Results {
     attemptId?: string;
     name: string;
     state: "notStarted" | "active" | "expired" | "submitted" | "ungraded";
+    needsGradeReview?: boolean;
     released?: boolean;
     releaseUnavailable?: boolean;
     score: number | null;
@@ -319,6 +320,8 @@ export function TestResults({
             {s.state === "submitted"
               ? `Oxirgi urinish — ${s.score} / ${s.total}`
               : labels[s.state]}
+            {s.needsGradeReview &&
+              " · Baholash uchun urinishni tekshirish kerak."}
             {s.releaseUnavailable
               ? " (e’lon holatini tekshirib bo‘lmadi)"
               : s.released !== undefined &&

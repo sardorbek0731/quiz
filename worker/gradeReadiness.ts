@@ -1,10 +1,11 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
+import { analysisModeOf } from "./analysisPolicy";
+import { gradingKey } from "./evaluation";
 import {
   gradeRequirements,
   currentGrade,
-  keyMatches,
   validGrade,
   type GradeDoc as Doc,
   type GradeFields as Fields,
@@ -19,25 +20,34 @@ const equals = (fieldPath: string, value: Fields[string]) => ({
 const from = [{ collectionId: "attempts" }];
 class MissingIndex extends Error {}
 
-// Tayyor baholarni tekshirish uchun javob kalitining o‘zi kerak emas.
+// Yangi e’lon va tahlil uchun versiya bilan birga kalitning o‘zini ham
+// nashr qilingan savollarga solishtiramiz. O‘quvchi javoblari yuklanmaydi.
 export async function groupKeyReady(
   env: Database,
   testId: string,
   test: Fields,
   snapshot: Snapshot,
 ) {
-  if (test.results?.stringValue !== "afterAll") return true;
+  if (
+    test.results?.stringValue !== "afterAll" &&
+    test.results?.stringValue !== "manual" &&
+    analysisModeOf(test) === "closed"
+  )
+    return true;
   if ("readTime" in snapshot && !snapshot.readTime) return false;
-  const name = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/testKeys/${testId}`;
+  const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const key = `${root}/testKeys/${testId}`;
+  const content = `${root}/testContent/${testId}`;
   const response = await firestore(env, "batchGet", {
     ...snapshot,
-    documents: [name],
-    mask: { fieldPaths: ["keyVersion", "gradeSet"] },
+    documents: [key, content],
+    mask: { fieldPaths: ["keyVersion", "gradeSet", "answers", "questions"] },
   });
   if (!response.ok) throw new Error("Kalit versiyasi tekshirilmadi.");
   const rows = (await response.json()) as { found?: Doc }[];
-  const key = rows.find((row) => row.found?.name === name)?.found;
-  return !!key && keyMatches(test, key.fields);
+  const get = (name: string) =>
+    rows.find((row) => row.found?.name === name)?.found?.fields;
+  return !!gradingKey(test, get(key), get(content));
 }
 
 // E’lon qilish va tarix uchun bir xil vaqtdagi urinishlarni tekshiramiz.

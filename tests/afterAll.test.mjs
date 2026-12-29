@@ -658,9 +658,17 @@ for (const failure of ["offline", "truncated", "noCount", "duplicate"]) {
 test("one thousand grades across the entire 0 to 100 range stay in Firestore, one damaged sheet blocks the round", async (t) => {
   const f = await prepare(t);
   const test = f.testFields();
-  test.questionIds.arrayValue.values = Array.from({ length: 100 }, () => ({
-    stringValue: crypto.randomUUID(),
-  }));
+  const ids = test.questionIds.arrayValue.values;
+  const questions = f.db.get("testContent/" + f.id).fields.questions.arrayValue
+    .values;
+  const keys = f.db.get("testKeys/" + f.id).fields.answers.mapValue.fields;
+  const first = questions[0].mapValue.fields;
+  for (let i = 1; i < 100; i++) {
+    const id = { stringValue: crypto.randomUUID() };
+    ids.push(id);
+    questions.push({ mapValue: { fields: { ...first, id } } });
+    keys[id.stringValue] = keys[first.id.stringValue];
+  }
   f.fields("a").total.integerValue = "100";
   for (let i = 1; i < 1000; i++) {
     const uid = "s" + i;
@@ -670,6 +678,25 @@ test("one thousand grades across the entire 0 to 100 range stay in Firestore, on
       studentId: { stringValue: uid },
       score: { integerValue: String(i % 101) },
     });
+  }
+  const order = f.fields("a").order;
+  const template = order.arrayValue.values[0].mapValue.fields;
+  order.arrayValue.values = ids.map((id) => ({
+    mapValue: { fields: { ...template, id } },
+  }));
+  // Each peer has the same question set and the first N answers correct.
+  for (let i = 1; i < 1000; i++) {
+    const sheet = f.fields("s" + i);
+    sheet.order = order;
+    sheet.answers = {
+      mapValue: {
+        fields: Object.fromEntries(
+          ids
+            .slice(0, i === 999 ? 100 : i % 101)
+            .map(({ stringValue: id }) => [id, keys[id]]),
+        ),
+      },
+    };
   }
   f.at("11:00");
   const send = globalThis.fetch;

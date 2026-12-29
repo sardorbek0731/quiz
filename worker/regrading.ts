@@ -1,11 +1,16 @@
 import type { Env } from "./auth";
-import { attemptIdOf, historyAttemptId } from "./attemptId";
+import {
+  attemptIdOf,
+  historyAttemptId,
+  isArchivedAttempt,
+  isCurrentAttempt,
+} from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { effectiveTest, resultReleased, testWrites } from "./releaseRounds";
+import { evaluateAnswers, gradingKey, verifiedAnswers } from "./evaluation";
 import {
   attemptChange,
-  calculateScore,
   currentGrade,
   hasGrade,
   list,
@@ -474,15 +479,28 @@ export async function advance(env: WorkerEnv, state: State, job: Job) {
   if (job.phase !== "previewing" && job.phase !== "running") return stale;
   if (!fresh(state, job)) return invalidate(env, state, job);
   const keys = {
-    ...state.key.fields.answers.mapValue?.fields,
+    ...state.key.fields.answers?.mapValue?.fields,
     [job.questionId]: array(job.correct),
   };
+  const test = state.test.fields;
+  const active = gradingKey(test, state.key.fields, state.content.fields);
+  const proposed = gradingKey(
+    test,
+    { ...state.key.fields, answers: { mapValue: { fields: keys } } },
+    state.content.fields,
+  );
+  if (!active || !proposed)
+    return invalidate(
+      env,
+      state,
+      job,
+      "Kalit va savollar mos emas. Eski natijalar saqlandi.",
+    );
   const rows = await page(env, job);
   const docs = rows.slice(0, nextPageSize);
   const writes: unknown[] = [];
   const report = job.progress;
   const history = job.collection === "attemptHistory";
-  const test = state.test.fields;
   const manual = test.results?.stringValue === "manual";
   for (const doc of docs) {
     const current = currentGrade(test, doc.fields);
@@ -493,12 +511,14 @@ export async function advance(env: WorkerEnv, state: State, job: Job) {
         job,
         "Hamma urinishlar yakunlanib, baholanishini kuting.",
       );
-    const grade = calculateScore(current, keys);
+    const owned = history
+      ? isArchivedAttempt(doc, state.test)
+      : isCurrentAttempt(doc, state.test);
+    const grade = evaluateAnswers(current, proposed);
     if (
+      !owned ||
+      !verifiedAnswers(test, active, current) ||
       !grade ||
-      grade.total !== Number(current.total.integerValue) ||
-      versionOf(current) !== job.version - 1 ||
-      !current.studentId?.stringValue ||
       !current.startedAt?.timestampValue
     )
       return invalidate(
