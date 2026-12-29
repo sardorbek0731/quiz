@@ -1,4 +1,5 @@
 import { useState, type SubmitEvent } from "react";
+import { api } from "../../shared/api";
 
 type Kind = "makeup" | "retake";
 export interface Permission {
@@ -14,6 +15,18 @@ export interface Permission {
   revokeReason?: string;
   revokedBy?: string;
 }
+export type PermissionSummary =
+  | Permission
+  | {
+      permissionId: string;
+      status: Exclude<Permission["status"], "available">;
+    };
+type HistoryProps = { testId: string; studentId: string; revision: string };
+type HistoryPage = {
+  items: Permission[];
+  nextCursor: string | null;
+  byId: boolean;
+};
 const kind = { makeup: "Kechikib topshirish", retake: "Qayta ishlash" };
 const state = {
   available: "Amalda",
@@ -45,16 +58,87 @@ function PermissionRecord({ item }: { item: Permission }) {
   );
 }
 
+function PermissionHistory(props: HistoryProps) {
+  const [data, setData] = useState<HistoryPage | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function load() {
+    setBusy(true);
+    setError("");
+    const query = new URLSearchParams({
+      ...props,
+      ...(data?.nextCursor && { cursor: data.nextCursor }),
+    });
+    try {
+      const response = await api("/api/teacher/permission-history?" + query);
+      if (!response.ok) {
+        if (response.status < 500) setData(null);
+        setError(
+          (await response.json()).error ||
+            "Ruxsatlar tarixini yuklab bo‘lmadi.",
+        );
+        return;
+      }
+      const page: HistoryPage = await response.json();
+      setData(data ? { ...page, items: [...data.items, ...page.items] } : page);
+    } catch {
+      setError("Ruxsatlar tarixini yuklab bo‘lmadi. Qayta urinib ko‘ring.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        disabled={busy}
+        aria-expanded={!!data}
+        onClick={() => {
+          if (!data) return void load();
+          setData(null);
+          setError("");
+        }}
+      >
+        {data ? "Ruxsatlar tarixini yopish" : "Ruxsatlar tarixi"}
+      </button>
+      {busy && <span role="status"> Ruxsatlar yuklanmoqda…</span>}
+      {error && <p role="alert">{error}</p>}
+      {data && (
+        <section aria-label="Ruxsatlar tarixi">
+          {data.byId && <p>Arxivdagi ruxsatlar ID bo‘yicha tartiblangan.</p>}
+          {data.items.length === 0 && <p>Oldingi ruxsatlar yo‘q.</p>}
+          <ol>
+            {data.items.map((item) => (
+              <li key={item.permissionId}>
+                <PermissionRecord item={item} />
+              </li>
+            ))}
+          </ol>
+          {data.nextCursor && (
+            <button type="button" disabled={busy} onClick={load}>
+              Yana yuklash
+            </button>
+          )}
+        </section>
+      )}
+    </>
+  );
+}
+
 export function PermissionControls({
   permission,
-  history,
+  testId,
+  studentId,
+  revision,
   canGrant,
   enabled,
   busy,
   onSave,
 }: {
-  permission?: Permission;
-  history: Permission[];
+  permission?: PermissionSummary;
+  testId: string;
+  studentId: string;
+  revision?: string;
   canGrant?: Kind;
   enabled: boolean;
   busy: boolean;
@@ -78,7 +162,6 @@ export function PermissionControls({
         : { hours: Number(hours) };
     onSave({ ...base, action: "grant", type: canGrant, ...end });
   }
-  const records = permission && !revoke ? [permission, ...history] : history;
   return (
     <>
       {revoke && <PermissionRecord item={permission} />}
@@ -140,17 +223,13 @@ export function PermissionControls({
             </button>
           </form>
         ))}
-      {records.length > 0 && (
-        <details>
-          <summary>Ruxsatlar tarixi ({records.length})</summary>
-          <ol>
-            {records.map((item) => (
-              <li key={item.permissionId}>
-                <PermissionRecord item={item} />
-              </li>
-            ))}
-          </ol>
-        </details>
+      {revision && (
+        <PermissionHistory
+          key={revision}
+          testId={testId}
+          studentId={studentId}
+          revision={revision}
+        />
       )}
     </>
   );

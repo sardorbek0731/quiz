@@ -11,6 +11,7 @@ import {
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { handleMembers } from "./members";
+import { permissionRevision } from "./permissionHistory";
 import { gradeExpired } from "./grading";
 import type { Env } from "./auth";
 import { answersClosed, gradingDue } from "./timing";
@@ -184,11 +185,12 @@ export async function handleResults(
   const readFields = async (collection: "permissionHistory" | "attemptFlags") =>
     (await testDocuments(env, testId, collection, scope)).map(fieldsOf);
   const manual = test.results?.stringValue === "manual";
+  const summary = params.has("summary");
   const [archives, slots, archivedPermissions, flags, block] =
     await Promise.all([
       testDocuments(env, testId, "attemptHistory", scope),
       testDocuments(env, testId, "permissions", scope),
-      readFields("permissionHistory"),
+      summary ? [] : readFields("permissionHistory"),
       readFields("attemptFlags"),
       manual || (analysisModeOf(test) !== "closed" && !analysisLocked(test))
         ? readRegradeBlock(env, regradePath(root, testId), scope.readTime)
@@ -238,7 +240,9 @@ export async function handleResults(
 
   const attemptsOf = byStudent(current);
   const historyOf = byStudent(history);
-  const permissionsOf = byStudent(permissions);
+  const permissionsOf = new Map(
+    slots.map((doc) => [doc.fields.studentId.stringValue, doc]),
+  );
   const permissionHistoryOf = byStudent(archivedPermissions);
   const flagsOf = byStudent(flags);
   const allGraded = keyReady === true && gradesReady && !unavailable;
@@ -261,7 +265,7 @@ export async function handleResults(
     }
 
     const archived = historyOf(member.uid);
-    const previous = params.has("summary")
+    const previous = summary
       ? undefined
       : archived
           .sort((a, b) =>
@@ -274,14 +278,20 @@ export async function handleResults(
               ? `${f.score.integerValue}/${f.total.integerValue}`
               : "—",
           );
-    const slot = permissionsOf(member.uid)[0];
+    const slot = permissionsOf.get(member.uid);
     const permission =
       slot &&
-      permissionInfo(permissionState(slot, testId, member.uid, attempt, now));
-    const permissionHistory = permissionHistoryOf(member.uid)
-      .filter((p) => p.permissionId.stringValue !== permission?.permissionId)
-      .map(permissionInfo)
-      .sort((a, b) => (b.grantedAt ?? "").localeCompare(a.grantedAt ?? ""));
+      permissionInfo(
+        permissionState(slot.fields, testId, member.uid, attempt, now),
+      );
+    const permissionHistory = summary
+      ? undefined
+      : permissionHistoryOf(member.uid)
+          .filter(
+            (p) => p.permissionId.stringValue !== permission?.permissionId,
+          )
+          .map(permissionInfo)
+          .sort((a, b) => (b.grantedAt ?? "").localeCompare(a.grantedAt ?? ""));
     const canGrant =
       !damaged &&
       member.status === "approved" &&
@@ -325,7 +335,14 @@ export async function handleResults(
       finalUnavailable: releaseUnavailable || scores?.finalUnavailable,
       historyCount: archived.length + (attempt ? 1 : 0),
       previous,
-      permission,
+      permission:
+        summary && permission && permission.status !== "available"
+          ? { permissionId: permission.permissionId, status: permission.status }
+          : permission,
+      permissionRevision:
+        summary && slot && permission
+          ? permissionRevision(slot, permission.status)
+          : undefined,
       permissionHistory,
       canGrant,
       leaves,

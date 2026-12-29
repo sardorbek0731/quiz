@@ -36,6 +36,9 @@ export function permissionType(
   if (validGrade(test, grade)) return "retake";
 }
 
+export const legacyPermissionId = (testId: string, uid: string) =>
+  "legacy-" + testId + "_" + uid;
+
 // Eski ruxsat boshlangandan keyin o‘chirilmagan. Uni ikkinchi marta ishlatmaymiz.
 export function permissionState(
   fields: Fields,
@@ -46,7 +49,8 @@ export function permissionState(
 ): Fields {
   const legacy =
     !fields.permissionId?.stringValue && !fields.status?.stringValue;
-  const id = fields.permissionId?.stringValue ?? "legacy-" + testId + "_" + uid;
+  const id =
+    fields.permissionId?.stringValue ?? legacyPermissionId(testId, uid);
   const expiresAt = fields.expiresAt?.timestampValue;
   let status = fields.status?.stringValue;
   if (legacy) status = attempt ? "used" : "available";

@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { api } from "../../shared/api";
-import { PermissionControls, type Permission } from "./PermissionControls";
+import {
+  PermissionControls,
+  type Permission,
+  type PermissionSummary,
+} from "./PermissionControls";
 import {
   scoreLabels,
   type ScorePolicy,
@@ -51,8 +55,8 @@ interface Results {
     historyCount: number;
     finalResult: PublishedGrade | null;
     finalUnavailable?: boolean;
-    permission?: Permission;
-    permissionHistory: Permission[];
+    permission?: PermissionSummary;
+    permissionRevision?: string;
     canGrant?: Permission["type"];
     leaves: number;
     removed: boolean;
@@ -347,7 +351,9 @@ export function TestResults({
             )}
             <PermissionControls
               permission={s.permission}
-              history={s.permissionHistory}
+              testId={testId}
+              studentId={s.uid}
+              revision={s.permissionRevision}
               canGrant={s.canGrant}
               enabled={
                 !data.cancelled &&

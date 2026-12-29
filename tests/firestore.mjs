@@ -160,7 +160,39 @@ export function mockFirestore(t) {
           rows.push({ document: { ...document, fields } });
         }
       }
-      if (query.orderBy) {
+      if (query.orderBy?.[0].field.fieldPath === "grantedAt") {
+        assert.deepEqual(query.orderBy, [
+          { field: { fieldPath: "grantedAt" }, direction: "DESCENDING" },
+          { field: { fieldPath: "__name__" }, direction: "DESCENDING" },
+        ]);
+        const time = (doc) => doc.fields.grantedAt?.timestampValue;
+        const compare = (doc, timestamp, name) =>
+          time(doc) !== timestamp
+            ? Date.parse(timestamp) - Date.parse(time(doc))
+            : doc.name === name
+              ? 0
+              : doc.name > name
+                ? -1
+                : 1;
+        for (let i = rows.length - 1; i >= 0; i--)
+          if (!time(rows[i].document)) rows.splice(i, 1);
+        rows.sort((a, b) =>
+          compare(a.document, time(b.document), b.document.name),
+        );
+        if (query.startAt) {
+          assert.equal(query.startAt.before, false);
+          const [date, name] = query.startAt.values;
+          while (
+            rows.length &&
+            compare(
+              rows[0].document,
+              date.timestampValue,
+              name.referenceValue,
+            ) <= 0
+          )
+            rows.shift();
+        }
+      } else if (query.orderBy) {
         const [
           {
             field: { fieldPath },

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { setup, ok, req, iso, minute } from "./quiz.mjs";
 import { env } from "./firestore.mjs";
 const { handleResults } = await import("../worker/results.ts");
+const { permissionHistory } = await import("../worker/permissionHistory.ts");
 const { startAttempt } = await import("../worker/attempts.ts");
 const { handleMembers } = await import("../worker/members.ts");
 const { openAnalysis } = await import("../worker/analysisRelease.ts");
@@ -51,6 +52,267 @@ const remove = (group, uid = "b") =>
     env,
     "owner",
   );
+
+const summary = (id) =>
+  handleResults(
+    req(id, undefined, "POST", "&summary=1&confirmRelease=1"),
+    env,
+    "owner",
+  ).then(ok);
+const page = (id, revision, cursor, studentId = "a", teacherId = "owner") =>
+  permissionHistory(
+    req(
+      id,
+      undefined,
+      "GET",
+      "&" +
+        new URLSearchParams({
+          studentId,
+          revision,
+          ...(cursor && { cursor }),
+        }),
+    ),
+    env,
+    teacherId,
+  );
+
+async function grantSeries(t, count) {
+  const f = await fixture(t);
+  f.at("11:01");
+  for (let i = 0; i < count; i++) {
+    if (i) await ok(await f.revoke());
+    await ok(await f.grant({ reason: "Grant " + i }));
+  }
+  return f;
+}
+
+test("summary skips the entire permission archive and history failures stay local", async (t) => {
+  const f = await grantSeries(t, 4);
+  let reads = 0;
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      url.endsWith(":runQuery") &&
+      JSON.parse(init.body).structuredQuery.from[0].collectionId ===
+        "permissionHistory"
+    ) {
+      reads++;
+      return Response.json({}, { status: 503 });
+    }
+    return send(url, init);
+  });
+  const data = await summary(f.id);
+  const row = data.students.find((s) => s.uid === "a");
+  assert.equal(reads, 0);
+  assert.equal(row.permission.reason, "Grant 3");
+  assert.equal(row.permissionHistory, undefined);
+  assert.ok(!JSON.stringify(data).includes("Grant 2"));
+  assert.equal((await page(f.id, row.permissionRevision)).status, 503);
+  assert.equal(reads, 1);
+  assert.equal((await summary(f.id)).students.length, 3);
+  await ok(await f.revoke());
+  const next = (await summary(f.id)).students[0];
+  assert.equal(next.permission.status, "revoked");
+  assert.equal(next.permission.reason, undefined);
+  assert.equal(next.permission.revokeReason, undefined);
+});
+
+for (const active of [true, false]) {
+  test(
+    "permission pages do not skip or duplicate equal timestamps, active=" +
+      active,
+    async (t) => {
+      const f = await grantSeries(t, 24);
+      if (!active) await ok(await f.revoke());
+      const row = (await summary(f.id)).students[0];
+      const ids = new Set();
+      let cursor;
+      const sizes = [];
+      do {
+        const response = await page(f.id, row.permissionRevision, cursor);
+        assert.match(response.headers.get("Cache-Control"), /no-store/);
+        const result = await ok(response);
+        sizes.push(result.items.length);
+        for (const item of result.items) {
+          assert.equal(item.status, "revoked");
+          assert.ok(!ids.has(item.permissionId));
+          ids.add(item.permissionId);
+        }
+        cursor = result.nextCursor;
+        assert.ok(sizes.length <= 3);
+      } while (cursor);
+      assert.deepEqual(sizes, [10, 10, active ? 3 : 4]);
+      assert.equal(ids.has(row.permission.permissionId), !active);
+      assert.equal(ids.size, active ? 23 : 24);
+    },
+  );
+}
+
+test("permission history reads only the selected test and student, newest first and bounded", async (t) => {
+  const f = await grantSeries(t, 1);
+  for (let i = 1; i <= 20; i++) {
+    f.at("11:01", i * minute);
+    await ok(await f.revoke());
+    await ok(await f.grant({ reason: "Grant " + i }));
+  }
+  const row = (await summary(f.id)).students[0];
+  for (const [testId, studentId] of [
+    [f.id, "b"],
+    [crypto.randomUUID(), "a"],
+  ]) {
+    const id = crypto.randomUUID();
+    f.db.put("permissionHistory/" + id, {
+      ...f.slot(),
+      testId: { stringValue: testId },
+      studentId: { stringValue: studentId },
+      permissionId: { stringValue: id },
+      reason: { stringValue: "Unrelated" },
+    });
+    assert.equal(
+      (await page(f.id, row.permissionRevision, "date:" + id)).status,
+      412,
+    );
+  }
+  const reads = [];
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":runQuery")) reads.push(JSON.parse(init.body));
+    return send(url, init);
+  });
+  const first = await ok(await page(f.id, row.permissionRevision));
+  const next = await ok(
+    await page(f.id, row.permissionRevision, first.nextCursor),
+  );
+  assert.equal(first.items.length, 10);
+  assert.equal(next.nextCursor, null);
+  assert.deepEqual(
+    [...first.items, ...next.items].map((p) => p.reason),
+    Array.from({ length: 20 }, (_, i) => "Grant " + (19 - i)),
+  );
+  assert.equal(reads.length, 2);
+  for (const { readTime, structuredQuery: q } of reads) {
+    assert.equal(readTime, new Date(Date.now()).toISOString());
+    assert.equal(q.from[0].collectionId, "permissionHistory");
+    assert.equal(q.limit, 11);
+    assert.deepEqual(
+      Object.fromEntries(
+        q.where.compositeFilter.filters.map(({ fieldFilter: f }) => [
+          f.field.fieldPath,
+          f.value.stringValue,
+        ]),
+      ),
+      { testId: f.id, studentId: "a" },
+    );
+  }
+  await ok(await f.revoke());
+  await ok(await f.grant());
+  assert.equal(
+    (await page(f.id, row.permissionRevision, first.nextCursor)).status,
+    412,
+  );
+});
+
+test("permission history requires the teacher, a matching revision and a valid cursor", async (t) => {
+  const f = await grantSeries(t, 1);
+  const revision = (await summary(f.id)).students[0].permissionRevision;
+  const url =
+    "https://quiz.invalid/api/teacher/permission-history?testId=" + f.id;
+  assert.equal((await worker.fetch(new Request(url), env)).status, 401);
+  assert.equal(
+    (await page(f.id, revision, undefined, "a", "another")).status,
+    404,
+  );
+  assert.equal((await page(f.id, revision, undefined, "a/b")).status, 404);
+  assert.equal((await page(f.id, revision, undefined, "b")).status, 404);
+  assert.equal((await page(f.id, revision, "date:missing")).status, 412);
+  assert.equal((await page(f.id, revision, "date:../bad")).status, 412);
+  assert.deepEqual((await ok(await page(f.id, revision))).items, []);
+  await ok(await f.retake(f.id, "b"));
+  assert.equal((await page(f.id, revision, undefined, "b")).status, 412);
+  f.db.get("tests/" + f.id).fields.status.stringValue = "draft";
+  assert.equal((await page(f.id, revision)).status, 404);
+});
+
+test("an active permission expiring without a write moves into history on refresh", async (t) => {
+  const f = await fixture(t);
+  f.at("11:01");
+  await ok(await f.grant({ expiresAt: iso("11:02") }));
+  const active = (await summary(f.id)).students[0];
+  f.at("11:02");
+  assert.equal((await page(f.id, active.permissionRevision)).status, 412);
+  const expired = (await summary(f.id)).students[0];
+  const result = await ok(await page(f.id, expired.permissionRevision));
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].status, "expired");
+  assert.equal(result.items[0].permissionId, active.permission.permissionId);
+  assert.equal(result.nextCursor, null);
+});
+
+test("an undated legacy permission stays visible after ten newer archived permissions", async (t) => {
+  const f = await fixture(t);
+  f.at("11:01");
+  f.db.put("permissions/" + f.id + "_a", {
+    testId: { stringValue: f.id },
+    studentId: { stringValue: "a" },
+    expiresAt: { timestampValue: iso("11:00") },
+  });
+  const legacy = (await summary(f.id)).students[0].permission;
+  await ok(await f.grant({ permissionId: legacy.permissionId }));
+  for (let i = 0; i < 10; i++) {
+    await ok(await f.revoke());
+    await ok(await f.grant());
+  }
+  const row = (await summary(f.id)).students[0];
+  const first = await ok(await page(f.id, row.permissionRevision));
+  assert.equal(first.items.length, 10);
+  assert.ok(first.nextCursor);
+  const last = await ok(
+    await page(f.id, row.permissionRevision, first.nextCursor),
+  );
+  assert.deepEqual(
+    last.items.map((p) => p.permissionId),
+    [legacy.permissionId],
+  );
+  assert.equal(last.nextCursor, null);
+});
+
+test("permission history stays bounded and keeps its cursor order when a date index is unavailable", async (t) => {
+  const f = await grantSeries(t, 21);
+  const row = (await summary(f.id)).students[0];
+  const send = globalThis.fetch;
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":runQuery")) {
+      const q = JSON.parse(init.body).structuredQuery;
+      requests.push([q.orderBy[0].field.fieldPath, q.limit]);
+      if (requests.length === 1)
+        return Response.json(
+          {
+            error: {
+              status: "FAILED_PRECONDITION",
+              message: "The query requires an index.",
+            },
+          },
+          { status: 400 },
+        );
+    }
+    return send(url, init);
+  });
+  const first = await ok(await page(f.id, row.permissionRevision));
+  assert.ok(first.byId);
+  const last = await ok(
+    await page(f.id, row.permissionRevision, first.nextCursor),
+  );
+  assert.equal(last.nextCursor, null);
+  assert.deepEqual(requests, [
+    ["grantedAt", 11],
+    ["__name__", 11],
+    ["__name__", 11],
+  ]);
+  const ids = [...first.items, ...last.items].map((p) => p.permissionId);
+  assert.deepEqual(ids, [...new Set(ids)].sort());
+  assert.equal(ids.length, 20);
+});
 
 for (const kind of ["makeup", "retake"]) {
   test(
@@ -683,7 +945,15 @@ test("a legacy permission next to a finished sheet cannot be reused", async (t) 
   const row = await f.row();
   assert.equal(row.permission.status, "used");
   assert.equal(row.permission.attemptId, f.activeId(f.id));
+  const compact = (await summary(f.id)).students[0];
+  const old = await ok(await page(f.id, compact.permissionRevision));
+  assert.deepEqual(old.items, [row.permission]);
   await ok(await f.grant({ permissionId: row.permission.permissionId }));
   assert.equal((await f.row()).permissionHistory[0].status, "used");
+  const renewed = (await summary(f.id)).students[0];
+  assert.deepEqual(
+    (await ok(await page(f.id, renewed.permissionRevision))).items,
+    old.items,
+  );
   assert.equal((await ok(await f.start(f.id))).previousResult.score, 1);
 });

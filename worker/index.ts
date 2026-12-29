@@ -10,6 +10,7 @@ import { createTest, handleTest, listTests } from "./tests";
 import { listStudentTests } from "./studentTests";
 import { saveAnswer, startAttempt, finishAttempt } from "./attempts";
 import { handleResults } from "./results";
+import { permissionHistory } from "./permissionHistory";
 import { recordLeave } from "./flags";
 import { handleUsers } from "./adminUsers";
 import { handleKey } from "./answerKey";
@@ -168,6 +169,16 @@ async function route(
     if (!student)
       return Response.json({ error: "Ruxsat yo‘q" }, { status: 401 });
     return studentAnalysis(request, env, student.uid);
+  }
+
+  if (
+    pathname === "/api/teacher/permission-history" &&
+    request.method === "GET"
+  ) {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher)
+      return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
+    return permissionHistory(request, env, teacher.uid);
   }
 
   if (pathname === "/api/teacher/results") {
