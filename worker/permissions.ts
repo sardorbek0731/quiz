@@ -3,7 +3,12 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { attemptIdOf, isCurrentAttempt, staleAttempt } from "./attemptId";
 import { isId, validTime } from "./draft";
-import { analysisLocked, lockedMessage } from "./analysisPolicy";
+import {
+  analysisLocked,
+  analysisModeOf,
+  lockedMessage,
+} from "./analysisPolicy";
+import { regradeBlock, regradePath } from "./regradeGuard";
 import {
   currentGrade,
   validGrade,
@@ -118,6 +123,93 @@ export function permissionInfo(p: Fields) {
     revokedAt: p.revokedAt?.timestampValue,
     revokedBy: p.revokedBy?.stringValue,
     revokeReason: p.revokeReason?.stringValue,
+  };
+}
+
+// Ruxsat muddati hujjatga yozmasdan ham tugashi mumkin.
+export function permissionRevision(slot: Doc, status?: string) {
+  return [slot.name.split("/").pop(), slot.updateTime, status].join("|");
+}
+
+export function permissionSummary(
+  slot: Doc,
+  permission: ReturnType<typeof permissionInfo>,
+) {
+  const { permissionId, status } = permission;
+  return {
+    permission: status === "available" ? permission : { permissionId, status },
+    permissionRevision: permissionRevision(slot, status),
+  };
+}
+
+// Yozuv saqlangach, umumiy natijalarni qayta hisoblash kerakligini tekshiramiz.
+// Bu o‘qishdagi uzilish muvaffaqiyatli yozuvni bekor qilmaydi.
+async function permissionUpdate(
+  env: Env & ServiceEnv,
+  root: string,
+  test: Doc,
+  slotName: string,
+  fields: Fields,
+  attempt: Fields | undefined,
+  snapshot: string,
+) {
+  const [readTime, version] = snapshot.split("|");
+  const since = Date.parse(readTime);
+  const close = Date.parse(test.fields.closesAt.timestampValue!);
+  if (
+    version !== test.updateTime ||
+    !Number.isFinite(since) ||
+    !Number.isFinite(close)
+  )
+    return;
+  const id = test.name.split("/").pop()!;
+  const changes = root + "/attemptChanges/" + id;
+  const job = regradePath(root, id);
+  const manual = test.fields.results?.stringValue === "manual";
+  const response = await firestore(env, "batchGet", {
+    documents: [test.name, slotName, changes, ...(manual ? [job] : [])],
+    mask: { fieldPaths: ["status", "permissionId"] },
+  });
+  if (!response.ok) return;
+  const rows = (await response.json()) as {
+    found?: Doc;
+    missing?: string;
+    readTime?: string;
+  }[];
+  const get = (name: string) => rows.find((r) => r.found?.name === name)?.found;
+  const checkedAt = Date.parse(rows[0]?.readTime ?? "");
+  // Hisobotda faol urinish bo‘lmagan. Yangi urinishni, jumladan boshqa
+  // o‘quvchinikini ham, attemptChanges orqali aniqlaymiz.
+  const attemptsUnchanged =
+    rows.some((r) => r.missing === changes) ||
+    Date.parse(get(changes)?.updateTime ?? "") < since;
+  if (
+    !(checkedAt >= since) ||
+    !attemptsUnchanged ||
+    get(test.name)?.updateTime !== test.updateTime ||
+    (since < close && checkedAt >= close) ||
+    (analysisModeOf(test.fields) !== "closed" && checkedAt >= close) ||
+    (manual && regradeBlock(rows, job))
+  )
+    return;
+
+  // O‘quvchi saqlangan ruxsatni shu orada ishlatgan bo‘lishi mumkin.
+  const slot = get(slotName);
+  if (
+    !slot?.updateTime ||
+    slot.fields.permissionId?.stringValue !== fields.permissionId.stringValue ||
+    slot.fields.status?.stringValue !== fields.status.stringValue ||
+    (fields.status.stringValue === "available" &&
+      !(checkedAt < Date.parse(fields.expiresAt.timestampValue!)))
+  )
+    return;
+  return {
+    ...permissionSummary(slot, permissionInfo(fields)),
+    checkedAt,
+    canGrant:
+      fields.status.stringValue === "revoked"
+        ? permissionType(test.fields, attempt, checkedAt)
+        : undefined,
   };
 }
 
@@ -379,7 +471,24 @@ export async function changePermission(
     committed = saved.ok;
     if (saved.status === 409 || saved.status === 400) return staleAttempt();
     if (!saved.ok) return fail("Ruxsat saqlanmadi, qayta urinib ko‘ring.", 503);
-    return Response.json({ ok: true, permission: permissionInfo(fields) });
+    const snapshot = request.headers.get("X-Results-Snapshot");
+    const update =
+      snapshot && !orphan && (!doc || attempt)
+        ? await permissionUpdate(
+            env,
+            root,
+            test,
+            name,
+            fields,
+            attempt,
+            snapshot,
+          ).catch(() => undefined)
+        : undefined;
+    return Response.json({
+      ok: true,
+      permission: permissionInfo(fields),
+      update,
+    });
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });
   }

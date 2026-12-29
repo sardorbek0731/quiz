@@ -29,6 +29,7 @@ interface ManualReview {
 }
 
 interface Results {
+  permissionSnapshot?: string;
   analysis: {
     conflicts: Conflict[];
     mode: AnalysisMode;
@@ -62,6 +63,14 @@ interface Results {
     removed: boolean;
   }[];
 }
+
+type Student = Results["students"][number];
+type PermissionUpdate = {
+  permission: PermissionSummary;
+  permissionRevision: string;
+  canGrant?: Student["canGrant"];
+  checkedAt: number;
+};
 
 const labels = {
   notStarted: "Boshlamagan",
@@ -220,6 +229,7 @@ export function TestResults({
 }) {
   const [data, setData] = useState<Results | null>(null);
   const [version, setVersion] = useState(0);
+  const currentVersion = useRef(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showKey, setShowKey] = useState(false);
@@ -230,7 +240,7 @@ export function TestResults({
     setAnswersFor(null);
     setError("");
     setData(null);
-    setVersion((v) => v + 1);
+    setVersion(++currentVersion.current);
   };
 
   useEffect(() => {
@@ -249,8 +259,15 @@ export function TestResults({
     };
   }, [url, version]);
 
-  async function post(path: string, body?: unknown, attemptId?: string) {
+  async function post(
+    path: string,
+    body?: unknown,
+    attemptId?: string,
+    student?: Student,
+  ) {
     if (busy) return;
+    const snapshot =
+      student && !student.removed ? data?.permissionSnapshot : undefined;
     setBusy(true);
     setError("");
     try {
@@ -259,19 +276,57 @@ export function TestResults({
         headers: {
           "Content-Type": "application/json",
           ...(attemptId && { "X-Attempt-Id": attemptId }),
+          ...(snapshot && { "X-Results-Snapshot": snapshot }),
         },
         body: body ? JSON.stringify(body) : undefined,
       });
       if (!response.ok) {
-        if (path === url || path === analysisUrl || response.status === 412)
+        if (student && [404, 409, 412].includes(response.status)) reload();
+        else if (
+          path === url ||
+          path === analysisUrl ||
+          response.status === 412
+        )
           setData(null);
         setError(((await response.json()) as { error: string }).error);
         return;
       }
+      if (data && student && snapshot) {
+        const result = (await response.json().catch(() => null)) as {
+          update?: PermissionUpdate;
+        } | null;
+        const update = result?.update;
+        // Kalitni saqlash ham hisobotni yangilashi mumkin. Eski javob bilan
+        // yangi hisobotni almashtirmaymiz.
+        if (
+          update?.permissionRevision &&
+          update.permission?.permissionId &&
+          Number.isFinite(update.checkedAt) &&
+          version === currentVersion.current &&
+          !data.students.some(
+            (s) =>
+              s !== student &&
+              s.permission?.status === "available" &&
+              Date.parse(s.permission.expiresAt) <= update.checkedAt,
+          )
+        ) {
+          const { permission, permissionRevision, canGrant } = update;
+          setData({
+            ...data,
+            students: data.students.map((s) =>
+              s === student
+                ? { ...s, permission, permissionRevision, canGrant }
+                : s,
+            ),
+          });
+          return;
+        }
+      }
       if (path === analysisUrl) onAnalysisOpened();
       reload();
     } catch {
-      if (path === url || path === analysisUrl) setData(null);
+      if (student) reload();
+      else if (path === url || path === analysisUrl) setData(null);
       setError("Server bilan bog'lanib bo'lmadi. Natijalarni yangilang.");
     } finally {
       setBusy(false);
@@ -350,6 +405,7 @@ export function TestResults({
               )
             )}
             <PermissionControls
+              key={s.permissionRevision ?? "none"}
               permission={s.permission}
               testId={testId}
               studentId={s.uid}
@@ -361,7 +417,12 @@ export function TestResults({
               }
               busy={busy}
               onSave={(body) =>
-                post(`${url}&studentId=${s.uid}`, body, s.attemptId ?? "none")
+                post(
+                  `${url}&studentId=${s.uid}`,
+                  body,
+                  s.attemptId ?? "none",
+                  s,
+                )
               }
             />
             {!data.cancelled &&

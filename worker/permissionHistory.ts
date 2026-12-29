@@ -7,6 +7,7 @@ import { historyStore, type HistoryStore } from "./historyStore";
 import {
   legacyPermissionId,
   permissionInfo,
+  permissionRevision,
   permissionState,
 } from "./permissions";
 
@@ -23,12 +24,6 @@ const unavailable = () =>
     { error: "Ruxsatlar tarixini yuklab bo‘lmadi. Qayta urinib ko‘ring." },
     { status: 503 },
   );
-
-// Yangi ruxsat berish eski yozuvni arxivlash bilan birga bajariladi.
-// Muddat tugashi esa hujjatga yozmasdan ham holatni o‘zgartiradi.
-export function permissionRevision(slot: Doc, status?: string) {
-  return [slot.name.split("/").pop(), slot.updateTime, status].join("|");
-}
 
 async function readArchive(
   env: Env & ServiceEnv,

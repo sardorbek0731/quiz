@@ -6,12 +6,12 @@ import {
   changePermission,
   permissionInfo,
   permissionState,
+  permissionSummary,
   permissionType,
 } from "./permissions";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { handleMembers } from "./members";
-import { permissionRevision } from "./permissionHistory";
 import { gradeExpired } from "./grading";
 import type { Env } from "./auth";
 import { answersClosed, gradingDue } from "./timing";
@@ -335,14 +335,9 @@ export async function handleResults(
       finalUnavailable: releaseUnavailable || scores?.finalUnavailable,
       historyCount: archived.length + (attempt ? 1 : 0),
       previous,
-      permission:
-        summary && permission && permission.status !== "available"
-          ? { permissionId: permission.permissionId, status: permission.status }
-          : permission,
-      permissionRevision:
-        summary && slot && permission
-          ? permissionRevision(slot, permission.status)
-          : undefined,
+      ...(summary && slot && permission
+        ? permissionSummary(slot, permission)
+        : { permission }),
       permissionHistory,
       canGrant,
       leaves,
@@ -370,6 +365,19 @@ export async function handleResults(
     : undefined;
   return Response.json({
     cancelled: test.status.stringValue === "cancelled",
+    // Faol yoki tekshirilmagan urinishlar bo‘lsa, hisobotni qayta ochish
+    // baholash va e’lon holatini ham yangilaydi.
+    permissionSnapshot:
+      summary &&
+      allGraded &&
+      !gradingDeferred &&
+      !block &&
+      test.status.stringValue === "published" &&
+      (analysisModeOf(test) === "closed" ||
+        now < Date.parse(test.closesAt.timestampValue!)) &&
+      !students.some((s) => s.finalUnavailable)
+        ? [scope.readTime, testDoc.updateTime].join("|")
+        : undefined,
     gradingDeferred,
     canPublish: Boolean(review?.revision),
     scorePolicy: scorePolicyOf(test),

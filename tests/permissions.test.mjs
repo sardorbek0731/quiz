@@ -59,6 +59,22 @@ const summary = (id) =>
     env,
     "owner",
   ).then(ok);
+const changeFromReport = (id, row, snapshot, action = "grant") => {
+  const request = req(
+    id,
+    {
+      action,
+      type: row.canGrant,
+      permissionId: row.permission?.permissionId,
+      reason: "Teacher decision",
+    },
+    "POST",
+    "&studentId=" + row.uid,
+    row.attemptId ?? "none",
+  );
+  if (snapshot) request.headers.set("X-Results-Snapshot", snapshot);
+  return handleResults(request, env, "owner");
+};
 const page = (id, revision, cursor, studentId = "a", teacherId = "owner") =>
   permissionHistory(
     req(
@@ -85,6 +101,246 @@ async function grantSeries(t, count) {
   }
   return f;
 }
+
+for (const policy of ["instant", "afterAll", "manual", "afterClose"]) {
+  test(
+    "permission updates agree with a fresh " + policy + " report and history",
+    async (t) => {
+      const f = await fixture(t, policy);
+      f.at("10:10");
+      await f.submit();
+      f.at("11:05");
+      const report = await summary(f.id);
+      assert.ok(report.permissionSnapshot);
+      for (const index of [0, 1]) {
+        const row = report.students[index];
+        assert.equal(row.canGrant, index ? "makeup" : "retake");
+        for (const [action, count] of [
+          ["grant", 0],
+          ["revoke", 1],
+          ["grant", 1],
+        ]) {
+          const change = await ok(
+            await changeFromReport(
+              f.id,
+              row,
+              report.permissionSnapshot,
+              action,
+            ),
+          );
+          assert.ok(change.update);
+          const { checkedAt, ...update } = change.update;
+          assert.equal(checkedAt, Date.now());
+          delete row.canGrant;
+          Object.assign(row, update);
+          const actual = await summary(f.id);
+          assert.deepEqual(actual, report);
+          const history = await ok(
+            await page(f.id, row.permissionRevision, null, row.uid),
+          );
+          assert.equal(history.items.length, count);
+          assert.equal(
+            row.permission.permissionId,
+            change.permission.permissionId,
+          );
+        }
+      }
+      if (policy === "manual")
+        await ok(await f.release(f.id, report.manual.revision));
+    },
+  );
+}
+
+test("a stable permission change checks only the test, slot and attempt marker after commit", async (t) => {
+  const f = await fixture(t, "instant");
+  f.at("11:01");
+  const report = await summary(f.id);
+  const calls = [];
+  let committed = false;
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (committed) calls.push({ url, body: JSON.parse(init.body) });
+    const response = await send(url, init);
+    if (url.endsWith(":commit") && response.ok) committed = true;
+    return response;
+  });
+  const row = report.students[0];
+  for (const action of ["grant", "revoke"]) {
+    committed = false;
+    calls.length = 0;
+    const saved = await ok(
+      await changeFromReport(f.id, row, report.permissionSnapshot, action),
+    );
+    assert.ok(saved.update);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].url.endsWith(":batchGet"));
+    assert.deepEqual(
+      calls[0].body.documents
+        .map((name) => name.split("/documents/")[1])
+        .sort(),
+      ["attemptChanges/" + f.id, "permissions/" + f.id + "_a", "tests/" + f.id],
+    );
+    row.permission = saved.update.permission;
+  }
+});
+
+test("a permission never bypasses pending grading or opening analysis after the last revoke", async (t) => {
+  const f = await setup(t, "instant", "best", "full");
+  const id = await f.make("fixed");
+  f.at("10:10");
+  await ok(await f.start(id));
+  assert.equal((await summary(id)).permissionSnapshot, undefined);
+  await ok(await f.finish(id));
+  f.at("11:05");
+  const ready = await summary(id);
+  assert.ok(ready.analysis.revision);
+  assert.equal(ready.permissionSnapshot, undefined);
+  const grant = await ok(
+    await changeFromReport(id, ready.students[0], ready.permissionSnapshot),
+  );
+  assert.equal(grant.update, undefined);
+  const waiting = await summary(id);
+  assert.equal(waiting.analysis.revision, null);
+  const revoke = await ok(
+    await changeFromReport(
+      id,
+      waiting.students[0],
+      waiting.permissionSnapshot,
+      "revoke",
+    ),
+  );
+  assert.equal(revoke.update, undefined);
+  assert.ok((await summary(id)).analysis.revision);
+});
+
+test("changed attempts, schedule or regrading require a fresh report without losing the saved grant", async (t) => {
+  const f = await fixture(t);
+  f.at("10:10");
+  await f.submit();
+  f.at("10:15");
+  const before = await summary(f.id);
+  assert.ok(before.permissionSnapshot);
+  f.at("10:20");
+  await f.submit("b");
+  f.at("10:21");
+  const saved = await ok(
+    await changeFromReport(f.id, before.students[0], before.permissionSnapshot),
+  );
+  assert.equal(saved.update, undefined);
+  const during = await summary(f.id);
+  assert.ok(during.permissionSnapshot);
+  f.at("11:00");
+  const revoked = await ok(
+    await changeFromReport(
+      f.id,
+      during.students[0],
+      during.permissionSnapshot,
+      "revoke",
+    ),
+  );
+  assert.equal(revoked.update, undefined);
+  const after = await summary(f.id);
+  f.at("11:01");
+  f.db.put("regradeJobs/" + f.id, { status: { stringValue: "running" } });
+  const grant = await ok(
+    await changeFromReport(f.id, after.students[0], after.permissionSnapshot),
+  );
+  assert.equal(grant.update, undefined);
+  assert.equal(
+    f.slot().permissionId.stringValue,
+    grant.permission.permissionId,
+  );
+  assert.equal((await summary(f.id)).permissionSnapshot, undefined);
+});
+
+for (const event of [
+  "used",
+  "unavailable",
+  "incomplete",
+  "expired",
+  "test changed",
+]) {
+  test(
+    "permission save succeeds once but requires a refresh when " + event,
+    async (t) => {
+      const f = await fixture(t, "instant");
+      f.at("11:05");
+      const report = await summary(f.id);
+      const send = globalThis.fetch;
+      let checks = 0;
+      let grants = 0;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const body = init.body && JSON.parse(init.body);
+        if (
+          url.endsWith(":commit") &&
+          body.writes.some(
+            (w) => w.update?.fields?.status?.stringValue === "available",
+          )
+        )
+          grants++;
+        if (
+          url.endsWith(":batchGet") &&
+          body.mask?.fieldPaths.includes("permissionId") &&
+          body.documents.some((n) => n.endsWith("/attemptChanges/" + f.id))
+        ) {
+          checks++;
+          if (event === "unavailable")
+            return Response.json({}, { status: 503 });
+          if (event === "incomplete")
+            return Response.json(
+              (await (await send(url, init)).json()).filter(
+                (row) => !row.missing,
+              ),
+            );
+          if (event === "expired") f.at("11:05", 24 * 60 * minute);
+          if (event === "test changed")
+            f.db.put("tests/" + f.id, f.db.get("tests/" + f.id).fields);
+          if (event === "used") await ok(await f.start(f.id));
+        }
+        return send(url, init);
+      });
+      const saved = await ok(
+        await changeFromReport(
+          f.id,
+          report.students[0],
+          report.permissionSnapshot,
+        ),
+      );
+      assert.equal(checks, 1);
+      assert.equal(grants, 1);
+      assert.equal(saved.update, undefined);
+      assert.equal(
+        f.slot().permissionId.stringValue,
+        saved.permission.permissionId,
+      );
+      const row = (await summary(f.id)).students[0];
+      assert.equal(
+        row.permission.status,
+        ["used", "expired"].includes(event) ? event : "available",
+      );
+    },
+  );
+}
+
+test("a manual release between the report and the grant invalidates the earlier snapshot", async (t) => {
+  const f = await fixture(t);
+  f.at("10:15");
+  await f.submit();
+  f.at("11:01");
+  const report = await summary(f.id);
+  assert.ok(report.permissionSnapshot);
+  await ok(await f.release(f.id, report.manual.revision));
+  const saved = await ok(
+    await changeFromReport(f.id, report.students[0], report.permissionSnapshot),
+  );
+  assert.equal(saved.update, undefined);
+  const fresh = await summary(f.id);
+  assert.equal(fresh.students[0].released, true);
+  assert.equal(
+    fresh.students[0].permission.permissionId,
+    saved.permission.permissionId,
+  );
+});
 
 test("summary skips the entire permission archive and history failures stay local", async (t) => {
   const f = await grantSeries(t, 4);
