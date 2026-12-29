@@ -404,6 +404,78 @@ for (const active of [true, false]) {
   );
 }
 
+for (const byId of [false, true]) {
+  test(
+    "interrupted permission history rejects partial pages and retries the same cursor, byId=" +
+      byId,
+    async (t) => {
+      const f = await grantSeries(t, 17);
+      const before = (await summary(f.id)).students;
+      const revision = before[0].permissionRevision;
+      const send = globalThis.fetch;
+      let interrupt = true;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const query = JSON.parse(init.body || "{}").structuredQuery;
+        if (query?.from[0].collectionId !== "permissionHistory")
+          return send(url, init);
+        if (byId && query.orderBy[0].field.fieldPath === "grantedAt")
+          return Response.json(
+            {
+              error: {
+                status: "FAILED_PRECONDITION",
+                message: "The query requires an index.",
+              },
+            },
+            { status: 400 },
+          );
+        const response = await send(url, init);
+        if (!interrupt) return response;
+        interrupt = false;
+        const [first] = await response.json();
+        assert.ok(first.document);
+        return Response.json([first, { error: { status: "UNAVAILABLE" } }]);
+      });
+      const ids = new Set();
+      let cursor;
+      for (const size of [10, 6]) {
+        interrupt = true;
+        const failed = await page(f.id, revision, cursor);
+        assert.equal(failed.status, 503);
+        assert.equal((await failed.json()).items, undefined);
+        const retry = await ok(await page(f.id, revision, cursor));
+        assert.equal(retry.items.length, size);
+        assert.equal(retry.byId, byId);
+        retry.items.forEach((p) => ids.add(p.permissionId));
+        cursor = retry.nextCursor;
+        assert.equal(!!cursor, size === 10);
+      }
+      assert.equal(ids.size, 16);
+      assert.deepEqual((await summary(f.id)).students, before);
+    },
+  );
+}
+
+test("permission history distinguishes interrupted lookups from a missing legacy record", async (t) => {
+  const f = await grantSeries(t, 2);
+  const revision = (await summary(f.id)).students[0].permissionRevision;
+  const send = globalThis.fetch;
+  let failure;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const [path] = JSON.parse(init.body || "{}").documents ?? [];
+    if (failure === "slot" && path?.includes("/permissions/"))
+      return Response.json([{ error: { status: "UNAVAILABLE" } }]);
+    if (failure === "legacy" && path?.includes("/permissionHistory/legacy-"))
+      return Response.json([]);
+    return send(url, init);
+  });
+  for (failure of ["slot", "legacy"])
+    assert.equal((await page(f.id, revision)).status, 503, failure);
+  failure = undefined;
+  const retry = await ok(await page(f.id, revision));
+  assert.equal(retry.items.length, 1);
+  assert.equal(retry.nextCursor, null);
+});
+
 test("permission history reads only the selected test and student, newest first and bounded", async (t) => {
   const f = await grantSeries(t, 1);
   for (let i = 1; i <= 20; i++) {

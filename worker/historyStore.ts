@@ -3,7 +3,7 @@ import { effectiveTest } from "./releaseRounds";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc, GradeFields as Fields } from "./grades";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 
 type Database = Env & ServiceEnv;
 
@@ -19,22 +19,27 @@ export async function historyStore(
   let readTime: string | undefined;
 
   async function read(paths: string[], fieldPaths?: string[]) {
+    const pending = new Set(paths.map(path));
     const response = await firestore(env, "batchGet", {
-      documents: paths.map(path),
+      documents: [...pending],
       readTime,
       ...(fieldPaths && { mask: { fieldPaths } }),
     });
-    if (!response.ok) throw new Error("Tarix o‘qilmadi");
-    const rows = (await response.json()) as {
+    const rows = await firestoreRows<{
       found?: Doc;
+      missing?: string;
       readTime?: string;
-    }[];
+    }>(response);
     readTime ??= rows[0]?.readTime;
-    const docs = new Map(
-      rows.flatMap(({ found }) =>
-        found ? [[found.name, found] as const] : [],
-      ),
-    );
+    // Faqat aniq "missing" javobi hujjat yo‘qligini bildiradi.
+    const docs = new Map<string, Doc>();
+    for (const { found, missing } of rows) {
+      const name = found?.name ?? missing;
+      if (!name || !pending.delete(name))
+        throw new Error("Tarix hujjati mos emas.");
+      if (found) docs.set(name, found);
+    }
+    if (pending.size) throw new Error("Tarix to‘liq o‘qilmadi.");
     return (name: string) => docs.get(path(name));
   }
 

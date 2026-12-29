@@ -2,7 +2,7 @@ import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc } from "./grades";
 import { isId } from "./draft";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 import { historyStore, type HistoryStore } from "./historyStore";
 import {
   legacyPermissionId,
@@ -89,8 +89,7 @@ async function readArchive(
       response = await query(true);
     }
   }
-  if (!response.ok) throw new Error("Ruxsatlar tarixi o‘qilmadi");
-  const rows = (await response.json()) as { document?: Doc }[];
+  const rows = await firestoreRows<{ document?: Doc }>(response);
   const docs = rows.flatMap((row) => (row.document ? [row.document] : []));
 
   if (docs.length < limit) {
