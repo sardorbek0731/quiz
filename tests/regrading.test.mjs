@@ -738,48 +738,52 @@ test("a confirmed correction only blocks actions on the selected test", async (t
 // first must invalidate the competing operation's earlier read.
 for (const action of ["release", "reopen", "retake", "makeup", "analysis"]) {
   for (const first of ["confirm", "action"]) {
-    test("confirmation racing " + action + ", " + first + " wins", async (t) => {
-      const mode = action === "release" ? "manual" : "instant";
-      const f = await prepare(t, mode, true, "best", "full");
-      const id = f.id;
-      const uid = action === "retake" ? "a" : "b";
-      if (action === "retake" || action === "makeup")
-        await ok(await f.retake(id, uid));
-      const job = await f.preview();
-      const review = await f.review(id);
-      const act = () => {
-        if (action === "release") return f.release(id, review.manual.revision);
-        if (action === "reopen") return f.edit(id, "12:00");
-        if (action === "analysis")
-          return openAnalysis(req(id, review.analysis), env, "owner");
-        return f.start(id, uid);
-      };
-      const confirm = () => f.confirm(job);
-      const [winner, loser] =
-        first === "confirm" ? [confirm, act] : [act, confirm];
-      const send = globalThis.fetch;
-      let injected = false;
-      t.mock.method(globalThis, "fetch", async (url, init) => {
-        if (!injected && url.endsWith(":commit")) {
-          injected = true;
-          await ok(await winner());
+    test(
+      "confirmation racing " + action + ", " + first + " wins",
+      async (t) => {
+        const mode = action === "release" ? "manual" : "instant";
+        const f = await prepare(t, mode, true, "best", "full");
+        const id = f.id;
+        const uid = action === "retake" ? "a" : "b";
+        if (action === "retake" || action === "makeup")
+          await ok(await f.retake(id, uid));
+        const job = await f.preview();
+        const review = await f.review(id);
+        const act = () => {
+          if (action === "release")
+            return f.release(id, review.manual.revision);
+          if (action === "reopen") return f.edit(id, "12:00");
+          if (action === "analysis")
+            return openAnalysis(req(id, review.analysis), env, "owner");
+          return f.start(id, uid);
+        };
+        const confirm = () => f.confirm(job);
+        const [winner, loser] =
+          first === "confirm" ? [confirm, act] : [act, confirm];
+        const send = globalThis.fetch;
+        let injected = false;
+        t.mock.method(globalThis, "fetch", async (url, init) => {
+          if (!injected && url.endsWith(":commit")) {
+            injected = true;
+            await ok(await winner());
+          }
+          return send(url, init);
+        });
+        const response = await loser();
+        assert.ok(injected);
+        assert.ok([409, 412].includes(response.status));
+        if (first === "confirm") {
+          await f.complete(await ok(await f.advance(job)));
+          assert.equal((await f.read()).version, 2);
+          assert.equal((await f.view()).score, mode === "manual" ? null : 0);
+        } else {
+          const key = await f.read();
+          assert.equal(key.job.phase, "ready");
+          assert.equal(key.history.length, 0);
+          assert.equal((await f.confirm(job)).status, 409);
         }
-        return send(url, init);
-      });
-      const response = await loser();
-      assert.ok(injected);
-      assert.ok([409, 412].includes(response.status));
-      if (first === "confirm") {
-        await f.complete(await ok(await f.advance(job)));
-        assert.equal((await f.read()).version, 2);
-        assert.equal((await f.view()).score, mode === "manual" ? null : 0);
-      } else {
-        const key = await f.read();
-        assert.equal(key.job.phase, "ready");
-        assert.equal(key.history.length, 0);
-        assert.equal((await f.confirm(job)).status, 409);
-      }
-    });
+      },
+    );
   }
 }
 

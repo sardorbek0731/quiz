@@ -19,7 +19,10 @@ function lastAnswer(t, remaining = 2550) {
       async (read) => {
         const { data } = await read(
           "/attempt",
-          { method: "PUT", body: JSON.stringify({ changeId, optionIds: ["b"] }) },
+          {
+            method: "PUT",
+            body: JSON.stringify({ changeId, optionIds: ["b"] }),
+          },
           { changeId, remaining },
         );
         assert.equal(data.revision, changeId);
@@ -132,31 +135,34 @@ for (const failure of ["503", "offline"]) {
     },
   );
 
-  test("a slow " + failure + " does not cost the next retry before cutoff", async (t) => {
-    const { calls, requests, save, tick } = lastAnswer(t, 2500);
-    const id = crypto.randomUUID();
-    const saving = save(id);
-    const fail = (call) => {
-      if (failure === "503") call.resolve(Response.json({}, { status: 503 }));
-      else call.reject(new TypeError("Failed to fetch"));
-    };
-    await tick(1000);
-    assert.equal(calls.length, 2);
-    await tick(250);
-    fail(calls[0]);
-    await tick(750);
-    const replay = requests.replay(["q"], () => save(id));
-    await tick(0);
-    assert.equal(calls.length, 3);
-    assert.equal(calls[2].body, calls[0].body);
-    assert.equal(calls[1].signal.aborted, false);
-    await tick(250);
-    fail(calls[1]);
-    calls[2].resolve(Response.json({ revision: id }));
-    await Promise.all([saving, replay]);
-    await tick(1000);
-    assert.equal(calls.length, 3);
-  });
+  test(
+    "a slow " + failure + " does not cost the next retry before cutoff",
+    async (t) => {
+      const { calls, requests, save, tick } = lastAnswer(t, 2500);
+      const id = crypto.randomUUID();
+      const saving = save(id);
+      const fail = (call) => {
+        if (failure === "503") call.resolve(Response.json({}, { status: 503 }));
+        else call.reject(new TypeError("Failed to fetch"));
+      };
+      await tick(1000);
+      assert.equal(calls.length, 2);
+      await tick(250);
+      fail(calls[0]);
+      await tick(750);
+      const replay = requests.replay(["q"], () => save(id));
+      await tick(0);
+      assert.equal(calls.length, 3);
+      assert.equal(calls[2].body, calls[0].body);
+      assert.equal(calls[1].signal.aborted, false);
+      await tick(250);
+      fail(calls[1]);
+      calls[2].resolve(Response.json({ revision: id }));
+      await Promise.all([saving, replay]);
+      await tick(1000);
+      assert.equal(calls.length, 3);
+    },
+  );
 }
 
 test("a queued save can recover once without replacing a valid backup", async (t) => {
