@@ -7,6 +7,7 @@ import type {
   StudentScores,
 } from "../../shared/scorePolicy";
 import { StudentAnalysis } from "./StudentAnalysis";
+import { useResultView } from "../../shared/useResultView";
 
 function attemptLabel(number: number | undefined, fallback: string) {
   return number ? `${number}-urinish` : fallback;
@@ -192,6 +193,17 @@ export function StudentResult({
   const [historyVersion, setHistoryVersion] = useState(0);
   const [error, setError] = useState("");
   const { testId, attemptId, unconfirmed } = initial;
+  const shown = result.score !== null ? result : result.previousResult;
+  useResultView(
+    testId,
+    attemptId,
+    "result",
+    shown?.keyVersion &&
+      !result.finalUnavailable &&
+      result.waitingFor !== "retry"
+      ? { resultId: shown.attemptId, version: shown.keyVersion }
+      : undefined,
+  );
 
   async function refresh() {
     setRefreshing(true);

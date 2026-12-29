@@ -54,6 +54,7 @@ const resultFields = {
     "keyVersion",
     "total",
     "resultsRound",
+    "gradedAt",
     "previousReleasedId",
     "correction",
   ],

@@ -1,5 +1,5 @@
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 import type { Env } from "./auth";
 import { list, versionOf, type GradeDoc } from "./grades";
 import { gradingKey } from "./evaluation";
@@ -30,57 +30,80 @@ export async function handleKey(
   const reason = blocked(test.fields);
   if (request.method === "GET") {
     if (!questions) return fail("Javoblar kalitini tekshirib bo‘lmadi.", 409);
-    const history = await firestore(env, "runQuery", {
-      structuredQuery: {
-        from: [{ collectionId: "auditLog" }],
-        where: {
-          compositeFilter: {
-            op: "AND",
-            filters: [
-              {
-                fieldFilter: {
-                  field: { fieldPath: "testId" },
-                  op: "EQUAL",
-                  value: { stringValue: testId },
+    const readHistory = async () => {
+      const history = await firestore(env, "runQuery", {
+        readTime: state.readTime,
+        structuredQuery: {
+          from: [{ collectionId: "auditLog" }],
+          where: {
+            compositeFilter: {
+              op: "AND",
+              filters: [
+                {
+                  fieldFilter: {
+                    field: { fieldPath: "testId" },
+                    op: "EQUAL",
+                    value: { stringValue: testId },
+                  },
                 },
-              },
-              {
-                fieldFilter: {
-                  field: { fieldPath: "action" },
-                  op: "EQUAL",
-                  value: { stringValue: "changeKey" },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: "action" },
+                    op: "EQUAL",
+                    value: { stringValue: "changeKey" },
+                  },
                 },
-              },
-            ],
+              ],
+            },
           },
         },
-      },
-    });
-    if (!history.ok) throw new Error("Kalit tarixi olinmadi");
-    const rows = (await history.json()) as { document?: GradeDoc }[];
-    const changes = rows
-      .flatMap(({ document }) => {
-        const fields = document?.fields;
-        if (fields?.action?.stringValue !== "changeKey") return [];
-        return [
-          {
-            questionId: fields.questionId.stringValue,
-            before: list(fields.before).map((v) => v.stringValue),
-            after: list(fields.after).map((v) => v.stringValue),
-            reason: fields.reason?.stringValue,
-            at: fields.at.timestampValue!,
-            version: fields.keyVersion ? versionOf(fields) : null,
-            status: fields.status?.stringValue ?? "legacy",
-            count: fields.report?.mapValue?.fields?.total?.integerValue,
-          },
-        ];
-      })
-      .sort((a, b) => b.at.localeCompare(a.at));
+      });
+      const rows = await firestoreRows<{ document?: GradeDoc }>(history);
+      const active = test.fields.gradeSet?.stringValue;
+      if (
+        active &&
+        !rows.some(
+          ({ document: d }) =>
+            d?.fields.jobId?.stringValue === active &&
+            d.fields.status?.stringValue === "done" &&
+            versionOf(d.fields) === versionOf(key.fields),
+        )
+      )
+        throw new Error("Faol kalit tarixi topilmadi");
+      return rows
+        .flatMap(({ document }) => {
+          const fields = document?.fields;
+          if (!document) return [];
+          if (
+            fields?.action?.stringValue !== "changeKey" ||
+            fields.testId?.stringValue !== testId ||
+            (fields.teacherId && fields.teacherId.stringValue !== teacherId) ||
+            !fields.at?.timestampValue
+          )
+            throw new Error("Kalit tarixi mos emas");
+          return [
+            {
+              questionId: fields.questionId.stringValue,
+              before: list(fields.before).map((v) => v.stringValue),
+              after: list(fields.after).map((v) => v.stringValue),
+              reason: fields.reason?.stringValue,
+              at: fields.at.timestampValue!,
+              finishedAt: fields.finishedAt?.timestampValue,
+              version: fields.keyVersion ? versionOf(fields) : null,
+              status: fields.status?.stringValue ?? "legacy",
+              count: fields.report?.mapValue?.fields?.total?.integerValue,
+            },
+          ];
+        })
+        .sort((a, b) => b.at.localeCompare(a.at));
+    };
+    const changes = await readHistory().catch(() => null);
     return Response.json({
       version: versionOf(key.fields),
       revision: key.updateTime,
       blocked: reason,
-      history: changes,
+      history: changes ?? [],
+      ...(!changes && { historyUnavailable: true }),
       job: job && describeJob(job),
       questions: Array.from(questions, ([id, q]) => ({
         id,

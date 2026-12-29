@@ -11,6 +11,7 @@ import {
   type PublishedGrade,
 } from "../../shared/scorePolicy";
 import { AnswerKey } from "./AnswerKey";
+import { ReleaseHistory } from "../../shared/ResultHistory";
 import { AttemptHistory } from "../../shared/AttemptHistory";
 import { StudentAnswers } from "./StudentAnswers";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
@@ -428,6 +429,7 @@ export function TestResults({
           }
         />
       )}
+      {data && <ReleaseHistory key={version} testId={testId} />}
       <button onClick={() => setShowKey(!showKey)}>Javoblar kaliti</button>
       {showKey && <AnswerKey testId={testId} onSaved={reload} />}
       {error && <p role="alert">{error}</p>}

@@ -4,6 +4,8 @@ import { scoreLabels, type Result, type ScorePolicy } from "./scorePolicy";
 import { AttemptReview } from "../features/teacher/AttemptReview";
 import { StudentAnalysis } from "../features/student/StudentAnalysis";
 import type { AvailableAnalysis } from "./analysisMode";
+import { useResultView, type Receipt, type ViewKind } from "./useResultView";
+import { ResultHistory } from "./ResultHistory";
 
 const labels = {
   active: "Davom etmoqda",
@@ -31,6 +33,7 @@ interface Row {
   finishReason?: "manual" | "expired" | null;
 }
 interface History {
+  receipt?: Receipt;
   items: Row[];
   count: number;
   scorePolicy: ScorePolicy;
@@ -56,9 +59,11 @@ export function AttemptHistory({
   studentId,
   attemptId,
   resultView,
+  onViewed,
 }: {
   testId: string;
   studentId?: string;
+  onViewed?: (kind: ViewKind) => void;
   attemptId: string;
   resultView?: {
     refreshing: boolean;
@@ -71,6 +76,22 @@ export function AttemptHistory({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const disabled = busy || resultView?.refreshing;
+  useResultView(
+    testId,
+    attemptId,
+    "result",
+    !studentId &&
+      !resultView &&
+      !data?.finalUnavailable &&
+      data?.items.some(
+        (item) =>
+          item.attemptId === data.receipt?.resultId &&
+          item.state === "released",
+      )
+      ? data?.receipt
+      : undefined,
+    onViewed,
+  );
   const url = studentId
     ? `/api/teacher/history?testId=${testId}&studentId=${studentId}`
     : `/api/student/history?testId=${testId}`;
@@ -224,6 +245,7 @@ export function AttemptHistory({
                                 attemptId={item.attemptId}
                                 title={title}
                                 analysis={item.analysis}
+                                onViewed={onViewed}
                               />
                             )}
                         </td>
@@ -286,6 +308,17 @@ export function AttemptHistory({
               Oldingi urinishlarni yuklash
             </button>
           )}
+          <ResultHistory
+            key={data.revision}
+            url={url}
+            revision={data.revision}
+            attemptId={attemptId}
+            testId={testId}
+            policy={data.scorePolicy}
+            final={data.finalUnavailable ? null : data.finalResult}
+            receipt={data.receipt}
+            onViewed={onViewed}
+          />
           <button type="button" disabled={disabled} onClick={() => load()}>
             Tarixni yangilash
           </button>

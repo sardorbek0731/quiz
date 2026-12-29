@@ -473,6 +473,8 @@ test("one thousand completed sheets require no per-student rewrite or read of ev
         assert.equal(q.limit, 100);
         assert.deepEqual(q.select.fields.map((f) => f.fieldPath).sort(), [
           "attemptId",
+          "gradedAt",
+          "resultsRound",
           "startedAt",
           "studentId",
           "teacherId",
@@ -488,6 +490,8 @@ test("one thousand completed sheets require no per-student rewrite or read of ev
   await ok(await f.edit(f.id, "12:00"));
   monitor.mock.restore();
   assert.equal(ownerPages, 10);
+  assert.equal(f.record().count.integerValue, "1000");
+  assert.equal(f.record().releasedAt.timestampValue, iso("11:00"));
   assert.equal(writes.length, 4);
   assert.ok(!writes.some((w) => w.update.name.includes("/attempts/")));
   assert.equal(f.fields().resultsRound.integerValue, "1");

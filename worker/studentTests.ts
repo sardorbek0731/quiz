@@ -1,31 +1,40 @@
-import { effectiveTest } from "./releaseRounds";
+import { effectiveTest, snapshotTime } from "./releaseRounds";
+import { resultNotices } from "./resultViews";
 import { usablePermission } from "./permissions";
 import { attemptIdOf } from "./attemptId";
+import { isReleased } from "./resultRelease";
 import { scorePolicyOf } from "./grades";
 import { analysisModeOf } from "./analysisPolicy";
 import { testKindOf } from "./questionUsage";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
+import { orderedStudentRows } from "./members";
+import type { GradeDoc as Doc } from "./grades";
 import type { Env } from "./auth";
 import { attemptDeadline, finalizing, timingMode } from "./timing";
 
-type Value = {
-  stringValue?: string;
-  integerValue?: string;
-  timestampValue?: string;
-  arrayValue?: { values?: Value[] };
-};
-type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
-
-export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
+export async function listStudentTests(
+  env: Env & ServiceEnv,
+  uid: string,
+  confirmRelease = false,
+) {
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
+  let readTime: string | undefined;
   async function readMany(paths: string[]) {
+    const documents = paths.map((path) => `${root}/${path}`);
     const response = await firestore(env, "batchGet", {
-      documents: paths.map((path) => `${root}/${path}`),
+      documents,
+      readTime,
     });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const rows = (await response.json()) as { found?: Doc }[];
+    const rows = await firestoreRows<{
+      found?: Doc;
+      missing?: string;
+      readTime?: string;
+    }>(response);
+    if (!orderedStudentRows(documents, rows))
+      throw new Error("Ro‘yxat to‘liq olinmadi");
+    readTime ??= rows[0]?.readTime;
     return new Map(
       rows.flatMap(({ found }) =>
         found ? [[found.name, found.fields] as const] : [],
@@ -47,6 +56,7 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
 
       const group = await read(`groups/${groupId}`);
       const response = await firestore(env, "runQuery", {
+        readTime,
         structuredQuery: {
           from: [{ collectionId: "tests" }],
           where: {
@@ -58,8 +68,7 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
           },
         },
       });
-      if (!response.ok) throw new Error("Firestore o'qilmadi");
-      const rows = (await response.json()) as { document?: Doc }[];
+      const rows = await firestoreRows<{ document?: Doc }>(response);
 
       return rows.flatMap(({ document }) => {
         if (document?.fields.status.stringValue !== "published") return [];
@@ -77,6 +86,7 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
             analysisMode: analysisModeOf(f),
             testKind: testKindOf(f),
             fields: f,
+            updateTime: document.updateTime,
           },
         ];
       });
@@ -93,44 +103,77 @@ export async function listStudentTests(env: Env & ServiceEnv, uid: string) {
       `permissions/${t.id}_${uid}`,
     ]),
   );
-  // Holat server vaqti bo'yicha aniqlanadi
-  const now = Date.now();
+  const now = snapshotTime(readTime);
+  const viewPaths = tests
+    .filter((t) => {
+      const sheet = docs.get(`${root}/attempts/${t.id}_${uid}`);
+      return (
+        (sheet?.status?.stringValue === "submitted" &&
+          isReleased(t.fields, sheet, now, true)) ||
+        sheet?.previousReleasedId
+      );
+    })
+    .map((t) => `resultViews/${t.id}_${uid}`);
+  const views = viewPaths.length
+    ? await readMany(viewPaths).catch(() => null)
+    : new Map();
 
   return Response.json(
-    tests.map(({ fields, ...test }) => {
-      const attempt = docs.get(`${root}/attempts/${test.id}_${uid}`);
-      const permission = usablePermission(
-        fields,
-        test.id,
-        uid,
-        attempt,
-        docs.get(`${root}/permissions/${test.id}_${uid}`),
-        now,
-      );
+    await Promise.all(
+      tests.map(async ({ fields, updateTime, ...test }) => {
+        const attempt = docs.get(`${root}/attempts/${test.id}_${uid}`);
+        const permission = usablePermission(
+          fields,
+          test.id,
+          uid,
+          attempt,
+          docs.get(`${root}/permissions/${test.id}_${uid}`),
+          now,
+        );
 
-      let state: "upcoming" | "open" | "resume" | "done" | "missed";
-      if (permission) state = "open";
-      else if (attempt) {
-        const running =
-          attempt.status.stringValue === "active" &&
-          now < attemptDeadline(fields, attempt);
-        state = running ? "resume" : "done";
-      } else if (now >= Date.parse(test.closesAt)) state = "missed";
-      else state = now < Date.parse(test.opensAt) ? "upcoming" : "open";
+        let state: "upcoming" | "open" | "resume" | "done" | "missed";
+        if (permission) state = "open";
+        else if (attempt) {
+          const running =
+            attempt.status.stringValue === "active" &&
+            now < attemptDeadline(fields, attempt);
+          state = running ? "resume" : "done";
+        } else if (now >= Date.parse(test.closesAt)) state = "missed";
+        else state = now < Date.parse(test.opensAt) ? "upcoming" : "open";
 
-      return {
-        ...test,
-        state,
-        ...(attempt &&
-          finalizing(fields, attempt, now) && { finalizing: true }),
-        retake: permission?.type.stringValue === "retake",
-        permissionType: permission?.type.stringValue,
-        permissionId: permission?.permissionId.stringValue,
-        expiresAt: permission?.expiresAt.timestampValue,
-        timingMode:
-          permission || attempt?.permissionId ? "full" : test.timingMode,
-        attemptId: attempt ? attemptIdOf(attempt) : undefined,
-      };
-    }),
+        const notices =
+          attempt && views && readTime
+            ? await resultNotices(
+                env,
+                root,
+                uid,
+                test.id,
+                fields,
+                attempt,
+                views.get(`${root}/resultViews/${test.id}_${uid}`),
+                readTime,
+                confirmRelease ? updateTime : undefined,
+              ).catch(() => null)
+            : [];
+        return {
+          ...test,
+          ...(notices?.length && { notices }),
+          ...(((!views && attempt) || !notices) && {
+            noticesUnavailable: true,
+          }),
+          state,
+          ...(attempt &&
+            finalizing(fields, attempt, now) && { finalizing: true }),
+          retake: permission?.type.stringValue === "retake",
+          permissionType: permission?.type.stringValue,
+          permissionId: permission?.permissionId.stringValue,
+          expiresAt: permission?.expiresAt.timestampValue,
+          timingMode:
+            permission || attempt?.permissionId ? "full" : test.timingMode,
+          attemptId: attempt ? attemptIdOf(attempt) : undefined,
+        };
+      }),
+    ),
+    { headers: { "Cache-Control": "private, no-store" } },
   );
 }

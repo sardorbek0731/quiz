@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 import { attemptIdOf, belongsTo } from "./attemptId";
 import {
   attemptNumberOf,
@@ -117,17 +117,18 @@ export function finalScores(
   };
 }
 
-async function releasedHistory(
+export async function releasedHistory(
   env: Env & ServiceEnv,
   root: string,
   test: Fields,
   attempt: Fields,
   justArchived?: Fields,
   readTime?: string,
+  all = false,
 ) {
   const id = attempt.previousReleasedId?.stringValue;
   if (!id) return [];
-  const latest = scorePolicyOf(test) === "latest";
+  const latest = !all && scorePolicyOf(test) === "latest";
   if (
     justArchived &&
     attemptIdOf(justArchived) === id &&
@@ -174,8 +175,7 @@ async function releasedHistory(
       },
     },
   });
-  if (!response.ok) throw new Error("Arxiv o‘qilmadi");
-  const rows = (await response.json()) as { document?: Doc }[];
+  const rows = await firestoreRows<{ document?: Doc }>(response);
   return rows.flatMap((row) => (row.document ? [row.document.fields] : []));
 }
 

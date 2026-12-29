@@ -11,6 +11,229 @@ const { default: worker } = await import("../worker/index.ts");
 const tick = () =>
   worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, env);
 const reason = "Savol kalitini tekshirib, xatoni tuzatdik.";
+const { recordResultView } = await import("../worker/resultViews.ts");
+const { scoreTimeline } = await import("../src/shared/scoreTimeline.ts");
+
+async function publicEvents(f) {
+  const id = f.activeId(f.id);
+  const read = (query) =>
+    attemptHistory(req(f.id, undefined, "GET", query, id), env, "student", "a");
+  const page = await ok(await read(""));
+  return read("&events=1&revision=" + encodeURIComponent(page.revision));
+}
+function acknowledge(f, version, kind = "result") {
+  const resultId = f.activeId(f.id);
+  return recordResultView(
+    req(f.id, { kind, resultId, version }, "POST", "", resultId),
+    env,
+    "a",
+  );
+}
+test("public changes survive repeated regrades, version races and stale acknowledgements", async (t) => {
+  const f = await prepare(t);
+  await ok(await acknowledge(f, 1));
+  const job = await f.preview();
+  await ok(await f.confirm(job));
+  await ok(await f.advance(job));
+  assert.equal((await f.list())[0].notices, undefined);
+  assert.deepEqual((await ok(await publicEvents(f))).items[0].changes, []);
+  f.at("11:03");
+  await f.complete(await ok(await f.advance(job)));
+  assert.equal((await acknowledge(f, 1)).status, 412);
+  assert.deepEqual((await f.list())[0].notices, ["grade"]);
+  await ok(await acknowledge(f, 2));
+  assert.equal((await f.list())[0].notices, undefined);
+  f.at("11:18");
+  await f.run(
+    await f.preview({ revision: (await f.read()).revision, correct: ["b"] }),
+  );
+  const history = await ok(await publicEvents(f));
+  assert.doesNotMatch(
+    JSON.stringify(history),
+    /reason|jobId|auditLog|teacherId|correct|studentId|tuzatdik|answers|keyVersion/,
+  );
+  assert.equal(history.items[0].score, 1);
+  assert.deepEqual(
+    history.items[0].changes.map((c) => [
+      c.version,
+      c.before,
+      c.after,
+      c.at.slice(11, 16),
+    ]),
+    [
+      [2, 1, 0, "11:03"],
+      [3, 0, 1, "11:18"],
+    ],
+  );
+  assert.deepEqual((await f.list())[0].notices, ["grade"]);
+  assert.equal((await acknowledge(f, 2)).status, 412);
+  const saved = (await f.read()).history.find((r) => r.version === 2);
+  assert.notEqual(saved.at, saved.finishedAt);
+  await ok(await acknowledge(f, 3));
+  assert.equal((await f.list())[0].notices, undefined);
+  assert.deepEqual((await ok(await publicEvents(f))).items, history.items);
+});
+
+test("a correction before manual publication never leaks the first grade or triggers a changed-grade notice", async (t) => {
+  const f = await prepare(t, "manual");
+  await f.run(await f.preview());
+  assert.deepEqual((await ok(await publicEvents(f))).items, []);
+  assert.equal((await f.list())[0].notices, undefined);
+  await ok(await f.release(f.id));
+  assert.deepEqual((await f.list())[0].notices, ["result"]);
+  const [row] = (await ok(await publicEvents(f))).items;
+  assert.equal(row.score, 0);
+  assert.deepEqual(row.changes, []);
+  assert.equal(row.version, 2);
+});
+
+test("a changed archived grade is signalled independently even under latest and survives a result-only view", async (t) => {
+  const f = await prepare(t, "instant", true, "latest");
+  await ok(await f.retake(f.id, "a"));
+  await f.answer("a", null);
+  await ok(await acknowledge(f, 1));
+  await f.run(await f.preview());
+  const history = await ok(await publicEvents(f));
+  const timeline = scoreTimeline(
+    history.items,
+    "latest",
+    (await f.view()).finalResult,
+  );
+  assert.ok(timeline.known);
+  const last = timeline.events.at(-1);
+  assert.deepEqual(last.before, last.after);
+  assert.deepEqual(
+    last.changes.map((c) => c.number),
+    [1],
+  );
+  assert.deepEqual((await f.list())[0].notices, ["history"]);
+  await ok(await acknowledge(f, 2));
+  assert.deepEqual((await f.list())[0].notices, ["history"]);
+  await ok(await acknowledge(f, 2, "history"));
+  assert.equal((await f.list())[0].notices, undefined);
+});
+
+test("one activation changes the winning attempt atomically even if the winning score is the same", async (t) => {
+  const f = await prepare(t, "instant", true, "best");
+  await ok(await f.retake(f.id, "a"));
+  await f.answer("a", "a");
+  await ok(await acknowledge(f, 1));
+  await f.run(await f.preview());
+  const { items } = await ok(await publicEvents(f));
+  const timeline = scoreTimeline(items, "best", (await f.view()).finalResult);
+  assert.ok(timeline.known);
+  assert.equal(timeline.events.length, 3);
+  const last = timeline.events.at(-1);
+  assert.equal(last.changes.length, 2);
+  assert.deepEqual(
+    [
+      last.before.number,
+      last.before.score,
+      last.after.number,
+      last.after.score,
+    ],
+    [1, 1, 2, 1],
+  );
+  assert.deepEqual((await f.list())[0].notices, ["grade", "history", "source"]);
+  await ok(await acknowledge(f, 2));
+  assert.deepEqual((await f.list())[0].notices, ["history"]);
+  await ok(await acknowledge(f, 2, "history"));
+  assert.equal((await f.list())[0].notices, undefined);
+  assert.equal(scoreTimeline(items, "best", null).known, false);
+});
+
+test("missing batch index falls back to the selected student's visible attempts only", async (t) => {
+  const f = await prepare(t, "instant", true, "best");
+  await ok(await f.retake(f.id, "a"));
+  await f.answer("a", "a");
+  await f.run(await f.preview());
+  const expected = await ok(await publicEvents(f));
+  const send = globalThis.fetch;
+  let single = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const { structuredQuery: q, readTime } = JSON.parse(init.body);
+    if (q?.from[0].collectionId === "gradeChanges") {
+      const filters = q.where.compositeFilter.filters.map((f) => f.fieldFilter);
+      assert.ok(readTime);
+      assert.equal(
+        filters.find((f) => f.field.fieldPath === "studentId").value
+          .stringValue,
+        "a",
+      );
+      if (filters.some((f) => f.op === "IN"))
+        return Response.json(
+          {
+            error: {
+              status: "FAILED_PRECONDITION",
+              message: "This query requires an index.",
+            },
+          },
+          { status: 400 },
+        );
+      single++;
+    }
+    return send(url, init);
+  });
+  assert.deepEqual(await ok(await publicEvents(f)), expected);
+  assert.equal(single, 2);
+});
+
+test("a key activation between receipt read and commit cannot acknowledge the newer grade", async (t) => {
+  const f = await prepare(t);
+  const job = await f.preview();
+  const send = globalThis.fetch;
+  let raced = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (
+      !raced &&
+      body.writes?.some((w) => w.update?.name.includes("/resultViews/"))
+    ) {
+      raced = true;
+      await f.run(job);
+    }
+    return send(url, init);
+  });
+  assert.equal((await acknowledge(f, 1)).status, 412);
+  assert.equal(raced, true);
+  assert.equal(f.db.get("resultViews/" + f.id + "_a"), undefined);
+  assert.deepEqual((await f.list())[0].notices, ["result", "grade"]);
+});
+
+test("an unchanged regrade adds no badge and no fictitious public change", async (t) => {
+  const f = await prepare(t, "instant", false);
+  await f.answer("a", null);
+  f.at("11:01");
+  await ok(await acknowledge(f, 1));
+  await f.run(await f.preview());
+  assert.equal((await f.list())[0].notices, undefined);
+  assert.deepEqual((await ok(await publicEvents(f))).items[0].changes, []);
+});
+
+test("an incomplete grade chain has no partial public timeline and can be retried", async (t) => {
+  const f = await prepare(t);
+  await f.run(await f.preview());
+  const send = globalThis.fetch;
+  const hook = t.mock.method(globalThis, "fetch", async (url, init) => {
+    const q = JSON.parse(init.body).structuredQuery;
+    if (q?.from[0].collectionId === "gradeChanges") return Response.json([]);
+    return send(url, init);
+  });
+  assert.equal((await publicEvents(f)).status, 503);
+  const review = await ok(
+    await attemptHistory(
+      req(f.id, undefined, "GET", "&studentId=a&detail=1", f.activeId(f.id)),
+      env,
+      "teacher",
+      "owner",
+    ),
+  );
+  assert.equal(review.historyUnavailable, true);
+  assert.equal((await f.view()).score, 0);
+  hook.mock.restore();
+  assert.equal((await ok(await publicEvents(f))).items[0].changes.length, 1);
+});
+
 test("the first afterAll result view during a regrade sees the current version and does not invalidate it", async (t) => {
   const f = await prepare(t, "afterAll");
   const job = await f.preview();
@@ -21,6 +244,70 @@ test("the first afterAll result view during a regrade sees the current version a
   const grade = await f.view();
   assert.equal(grade.score, 0);
   assert.equal(grade.correction.before, 1);
+});
+
+test("teacher reads the key and its audit at the same snapshot during activation", async (t) => {
+  const f = await prepare(t);
+  const job = await f.preview();
+  const send = globalThis.fetch;
+  let running = false;
+  const hook = t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (!running && body.structuredQuery?.from[0].collectionId === "auditLog") {
+      running = true;
+      if (body.readTime) f.db.snapshot(body.readTime);
+      f.at("11:15");
+      await f.run(job);
+    }
+    return send(url, init);
+  });
+  const key = await f.read();
+  hook.mock.restore();
+  assert.equal(key.version, 1);
+  assert.equal(key.history.length, 0);
+  assert.equal((await f.read()).version, 2);
+});
+
+test("partial audit and change streams keep the grade but report an unavailable history", async (t) => {
+  const f = await prepare(t);
+  await f.run(await f.preview());
+  const send = globalThis.fetch;
+  const detail = () =>
+    attemptHistory(
+      req(f.id, undefined, "GET", "&studentId=a&detail=1", f.activeId(f.id)),
+      env,
+      "teacher",
+      "owner",
+    ).then(ok);
+  const hook = t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    const res = await send(url, init);
+    if (
+      ["auditLog", "gradeChanges"].includes(
+        body.structuredQuery?.from[0].collectionId,
+      )
+    ) {
+      const rows = await res.json();
+      return Response.json([...rows, { error: { status: "UNAVAILABLE" } }]);
+    }
+    return res;
+  });
+  const key = await f.read();
+  assert.equal(key.version, 2);
+  assert.equal(key.historyUnavailable, true);
+  assert.deepEqual(key.history, []);
+  assert.equal((await detail()).historyUnavailable, true);
+  hook.mock.restore();
+  const missing = t.mock.method(globalThis, "fetch", async (url, init) => {
+    const docs = JSON.parse(init.body).documents;
+    if (docs?.some((p) => p.includes("/auditLog/")))
+      return Response.json(docs.map((name) => ({ missing: name })));
+    return send(url, init);
+  });
+  assert.equal((await detail()).historyUnavailable, true);
+  missing.mock.restore();
+  assert.equal((await detail()).regrades.length, 1);
+  assert.equal((await f.view()).score, 0);
 });
 
 test("a cancelled preview never runs, even on a cron tick", async (t) => {

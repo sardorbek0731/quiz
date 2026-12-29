@@ -6,7 +6,7 @@ import {
   isCurrentAttempt,
 } from "./attemptId";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 import { effectiveTest, resultReleased, testWrites } from "./releaseRounds";
 import { evaluateAnswers, gradingKey, verifiedAnswers } from "./evaluation";
 import {
@@ -68,6 +68,7 @@ type Job = {
   confirmedAt?: string;
 };
 export type State = {
+  readTime: string;
   root: string;
   test: Doc;
   key: Doc;
@@ -90,8 +91,17 @@ export async function loadState(
     "regradeJobs",
   ].map((c) => root + "/" + c + "/" + id);
   const response = await firestore(env, "batchGet", { documents: paths });
-  if (!response.ok) throw new Error("Kalit ma’lumotlari olinmadi");
-  const rows = (await response.json()) as { found?: Doc }[];
+  const rows = await firestoreRows<{
+    found?: Doc;
+    missing?: string;
+    readTime?: string;
+  }>(response);
+  const readTime = rows[0]?.readTime;
+  if (
+    !readTime ||
+    paths.some((p) => !rows.some((r) => (r.found?.name ?? r.missing) === p))
+  )
+    throw new Error("Kalit ma’lumotlari to‘liq olinmadi");
   const [test, key, content, changes, saved] = paths.map(
     (path) => rows.find((r) => r.found?.name === path)?.found,
   );
@@ -99,7 +109,16 @@ export async function loadState(
   const job: Job | undefined = saved
     ? JSON.parse(saved.fields.data.stringValue!)
     : undefined;
-  return { root, test: effectiveTest(test), key, content, changes, saved, job };
+  return {
+    root,
+    readTime,
+    test: effectiveTest(test),
+    key,
+    content,
+    changes,
+    saved,
+    job,
+  };
 }
 
 export function blocked(test: Fields) {

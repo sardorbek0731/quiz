@@ -73,6 +73,7 @@ export async function allGradesReady(
   test: Fields,
   snapshot: Snapshot,
   finishing: ReadonlySet<string> = new Set(),
+  include?: (sheet: Fields) => void,
 ) {
   const { total, version } = gradeRequirements(test);
   if (!Number.isSafeInteger(version) || version < 1 || total === 0)
@@ -132,7 +133,16 @@ export async function allGradesReady(
   if (size === 0 || size < finishing.size) return false;
   const testDoc = { name: "tests/" + testId, fields: test };
   const fallback = () =>
-    checkPages(env, matchTest, testDoc, snapshot, finishing, size, "grades");
+    checkPages(
+      env,
+      matchTest,
+      testDoc,
+      snapshot,
+      finishing,
+      size,
+      "grades",
+      include,
+    );
   if (total === undefined || total > 100) return fallback();
   try {
     const baseVersion = equals("keyVersion", int(version));
@@ -186,6 +196,7 @@ export async function allGradesReady(
         finishing,
         size,
         "owners",
+        include,
       );
     }
     // 1-versiya belgisi yo‘q eski urinishlarni boshqa xatolardan ajratamiz.
@@ -213,9 +224,11 @@ async function checkPages(
   finishing: ReadonlySet<string>,
   size: number,
   check: "owners" | "grades",
+  include?: (sheet: Fields) => void,
 ) {
   const limit = 100;
   const fields = ["testId", "studentId", "teacherId", "attemptId", "startedAt"];
+  if (include) fields.push("resultsRound", "gradedAt");
   if (check === "grades")
     fields.push("status", "score", "total", "keyVersion", "stagedGrade");
   const select = { fields: fields.map((fieldPath) => ({ fieldPath })) };
@@ -253,6 +266,7 @@ async function checkPages(
           : !validGrade(test.fields, currentGrade(test.fields, doc.fields)))
       )
         return false;
+      if (!finishing.has(doc.name)) include?.(doc.fields);
       cursor = doc.name;
     }
     seen += docs.length;

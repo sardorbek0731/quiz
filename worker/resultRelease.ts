@@ -8,6 +8,7 @@ import { attemptDeadline, gradingDue } from "./timing";
 import {
   round,
   resultReleased,
+  releaseStats,
   effectiveTest,
   firstWriteTime,
   testWrites,
@@ -109,6 +110,7 @@ export async function preserveRound(
   testId: string,
   test: Fields,
   transaction: string,
+  include?: (sheet: Fields) => void,
 ): Promise<boolean | "retry"> {
   const mode = test.results?.stringValue ?? "afterClose";
   if (mode !== "afterClose" && mode !== "afterAll") return false;
@@ -121,7 +123,14 @@ export async function preserveRound(
       return false;
     return (
       mode === "afterClose" ||
-      (await allGradesReady(env, testId, test, { transaction }))
+      (await allGradesReady(
+        env,
+        testId,
+        test,
+        { transaction },
+        undefined,
+        include,
+      ))
     );
   } catch {
     // Tekshiruv uzilganda oldingi davr yopiq deb taxmin qilmaymiz.
@@ -208,6 +217,7 @@ export function gradeAttempt(
     score: { integerValue: String(grade.score) },
     total: { integerValue: String(grade.total) },
     keyVersion: { integerValue: String(versionOf(test)) },
+    initialKeyVersion: { integerValue: String(versionOf(test)) },
     deadline: { timestampValue: new Date(deadline).toISOString() },
     submittedAt: {
       timestampValue: new Date(manualAt ?? deadline).toISOString(),
@@ -434,6 +444,7 @@ async function releaseNextBatch(
     if (waiting && !expired.length) return "waiting";
     const writes: unknown[] = [];
     const finishing = new Set<string>();
+    const stats = releaseStats(test.fields);
     if (expired.length) {
       const { unchanged, keys } = await gradingData(env, test, { transaction });
       if (!unchanged) return "conflict";
@@ -446,6 +457,7 @@ async function releaseNextBatch(
           continue;
         }
         finishing.add(doc.name);
+        stats.include(write.update.fields);
         writes.push(write);
       }
     }
@@ -459,9 +471,12 @@ async function releaseNextBatch(
         test.fields,
         { transaction },
         finishing,
+        stats.include,
       ));
     if (ready) {
-      writes.push(...testWrites(test, {}, { cause: "afterAll" }));
+      writes.push(
+        ...testWrites(test, {}, { cause: "afterAll", stats: stats.data }),
+      );
     }
     if (!writes.length) return "retry";
     const saved = await firestore(env, "commit", { transaction, writes });

@@ -50,16 +50,22 @@ export async function historyStore(
 
   async function query(
     collectionId: "attemptHistory" | "auditLog" | "gradeChanges",
-    conditions: Record<string, string>,
+    conditions: Record<string, string | string[]>,
     fields: string[],
     limit?: number,
-  ) {
+  ): Promise<Doc[]> {
     const filters = Object.entries({ testId, studentId, ...conditions }).map(
       ([fieldPath, stringValue]) => ({
         fieldFilter: {
           field: { fieldPath },
-          op: "EQUAL",
-          value: { stringValue },
+          op: Array.isArray(stringValue) ? "IN" : "EQUAL",
+          value: Array.isArray(stringValue)
+            ? {
+                arrayValue: {
+                  values: stringValue.map((s) => ({ stringValue: s })),
+                },
+              }
+            : { stringValue },
         },
       }),
     );
@@ -72,8 +78,23 @@ export async function historyStore(
         limit,
       },
     });
-    if (!response.ok) throw new Error("Tarix o‘qilmadi");
-    const rows = (await response.json()) as { document?: Doc }[];
+    if (response.status === 400 && Array.isArray(conditions.attemptId)) {
+      const { error } = (await response.json()) as {
+        error?: { status?: string; message?: string };
+      };
+      if (
+        error?.status === "FAILED_PRECONDITION" &&
+        /requires an index/i.test(error.message ?? "")
+      ) {
+        const batches = await Promise.all(
+          conditions.attemptId.map((attemptId) =>
+            query(collectionId, { ...conditions, attemptId }, fields),
+          ),
+        );
+        return batches.flat();
+      }
+    }
+    const rows = await firestoreRows<{ document?: Doc }>(response);
     return rows.flatMap(({ document }) => (document ? [document] : []));
   }
 

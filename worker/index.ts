@@ -14,6 +14,7 @@ import {
 } from "./questions";
 import { createTest, handleTest, listTests } from "./tests";
 import { listStudentTests } from "./studentTests";
+import { recordResultView } from "./resultViews";
 import { saveAnswer, startAttempt, finishAttempt } from "./attempts";
 import { handleResults } from "./results";
 import { permissionHistory } from "./permissionHistory";
@@ -141,12 +142,23 @@ async function route(
     return handleTest(request, env, teacher.uid);
   }
 
-  if (pathname === "/api/student/tests" && request.method === "GET") {
+  if (
+    pathname === "/api/student/tests" &&
+    (request.method === "GET" ||
+      (request.method === "POST" && searchParams.get("confirmRelease") === "1"))
+  ) {
     const student = await getUser(request, env, "student");
     if (!student) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
-    return listStudentTests(env, student.uid);
+    return listStudentTests(env, student.uid, request.method === "POST");
+  }
+
+  if (pathname === "/api/student/result-view" && request.method === "POST") {
+    const student = await getUser(request, env, "student");
+    if (!student)
+      return Response.json({ error: "Ruxsat yo‘q" }, { status: 401 });
+    return recordResultView(request, env, student.uid);
   }
 
   if (pathname === "/api/student/attempt") {

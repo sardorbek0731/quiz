@@ -9,6 +9,7 @@ import {
   historyPageSize,
   scorePolicyOf,
   validGrade,
+  versionOf,
   hasGrade,
   type GradeDoc as Doc,
   type GradeFields as Fields,
@@ -24,6 +25,7 @@ import { snapshotTime } from "./releaseRounds";
 import { answersClosed, finalizing } from "./timing";
 import { historyStore, type HistoryStore } from "./historyStore";
 import { reviewAttempt } from "./reviewAttempt";
+import { releaseHistory, resultHistory } from "./resultHistory";
 import { availableAnalysis } from "./analysisPolicy";
 
 const missing = () =>
@@ -32,6 +34,10 @@ const summary = [
   ...historyGradeFields,
   "previousAttemptId",
   "submittedAt",
+  "gradedAt",
+  "resultsRound",
+  "initialKeyVersion",
+  "releaseClose",
   "finishReason",
 ];
 const numberOf = (doc: Doc) => Number(doc.fields.attemptNumber?.integerValue);
@@ -164,7 +170,11 @@ export async function attemptHistory(
   const params = new URL(request.url).searchParams;
   const teacher = role === "teacher";
   const testId = params.get("testId") ?? "";
-  const studentId = teacher ? (params.get("studentId") ?? "") : uid;
+  const releases =
+    teacher && request.method === "GET" && params.get("releases") === "1";
+  const events = params.get("events") === "1";
+  const studentId =
+    teacher && !releases ? (params.get("studentId") ?? "") : uid;
   const selected = request.headers.get("X-Attempt-Id");
   const opening =
     request.method === "POST" &&
@@ -172,6 +182,9 @@ export async function attemptHistory(
     !!selected &&
     !["cursor", "revision", "detail", "archiveId"].some((p) => params.has(p));
   if (
+    (events &&
+      (request.method !== "GET" || !selected || !params.has("revision"))) ||
+    (params.has("releases") && !releases) ||
     (request.method !== "GET" && !opening) ||
     !/^[0-9a-f-]{36}$/.test(testId) ||
     !/^[A-Za-z0-9]{1,128}$/.test(studentId)
@@ -192,6 +205,7 @@ export async function attemptHistory(
       test.status?.stringValue === "draft"
     )
       return missing();
+    if (releases) return releaseHistory(store, params);
   } else {
     if (test.status?.stringValue !== "published") return missing();
     const path = `groups/${test.groupId.stringValue}/members/${uid}`;
@@ -200,7 +214,6 @@ export async function attemptHistory(
   }
   const current = await store.readOne(currentPath, [
     ...summary,
-    "resultsRound",
     "timingMode",
     "deadline",
     "extraUntil",
@@ -267,6 +280,14 @@ export async function attemptHistory(
   const { count, page, rows, all } = loaded;
   if (!count) return missing();
   if (cursor === null && current) rows.unshift({ doc: current, number: count });
+  if (events) {
+    if (visibility === null)
+      return Response.json(
+        { error: "E’lon holatini tekshirib bo‘lmadi. Tarixni yangilang." },
+        { status: 503 },
+      );
+    return resultHistory(store, rows, current, released, page, teacher);
+  }
   const items = rows.map(({ doc, number }) => {
     const archived = doc !== current;
     const f = currentGrade(test, doc.fields);
@@ -349,6 +370,18 @@ export async function attemptHistory(
   return Response.json(
     {
       result,
+      ...(!teacher &&
+        cursor === null &&
+        current &&
+        visibility !== null &&
+        final && {
+          receipt: {
+            resultId: released
+              ? readAttemptId(current.fields)
+              : current.fields.previousReleasedId?.stringValue,
+            version: versionOf(test),
+          },
+        }),
       items,
       count,
       revision,

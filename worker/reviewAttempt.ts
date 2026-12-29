@@ -2,63 +2,11 @@ import { historyAttemptId, readAttemptId, staleAttempt } from "./attemptId";
 import { currentGrade, versionOf, type GradeFields as Fields } from "./grades";
 import type { HistoryStore } from "./historyStore";
 import { reviewAnswers } from "./studentAnswers";
+import { gradeHistory, checkedChanges } from "./gradeHistory";
 
 const missing = () =>
   Response.json({ error: "Urinish topilmadi" }, { status: 404 });
 const validId = (id: string) => /^[\w-]{1,250}$/.test(id);
-
-async function changes(store: HistoryStore, test: Fields, attemptId: string) {
-  const docs = await store.query("gradeChanges", { attemptId }, [
-    "before",
-    "after",
-    "keyVersion",
-    "jobId",
-  ]);
-  // Tugallanmagan yoki eskirgan ish ham vaqtincha gradeChanges yozishi mumkin.
-  const rows = docs
-    .map((doc) => doc.fields)
-    .filter(
-      (f) =>
-        versionOf(f) <= versionOf(test) && validId(f.jobId?.stringValue ?? ""),
-    );
-  const paths = [
-    ...new Set(rows.map((f) => "auditLog/" + f.jobId.stringValue)),
-  ];
-  if (!paths.length) return [];
-  const audits = await store.read(paths, [
-    "action",
-    "testId",
-    "teacherId",
-    "jobId",
-    "status",
-    "reason",
-    "keyVersion",
-    "finishedAt",
-  ]);
-  return rows
-    .flatMap((f) => {
-      const audit = audits("auditLog/" + f.jobId.stringValue)?.fields;
-      if (
-        audit?.action?.stringValue !== "changeKey" ||
-        audit.status?.stringValue !== "done" ||
-        audit.testId?.stringValue !== store.testId ||
-        audit.teacherId?.stringValue !== test.teacherId.stringValue ||
-        audit.jobId?.stringValue !== f.jobId.stringValue ||
-        versionOf(audit) !== versionOf(f)
-      )
-        return [];
-      return [
-        {
-          version: versionOf(f),
-          before: Number(f.before?.integerValue),
-          after: Number(f.after?.integerValue),
-          reason: audit.reason?.stringValue,
-          at: audit.finishedAt?.timestampValue,
-        },
-      ];
-    })
-    .sort((a, b) => a.version - b.version);
-}
 
 // Bu funksiya faqat test egasi tekshirilgandan so‘ng chaqiriladi.
 export async function reviewAttempt(
@@ -101,12 +49,20 @@ export async function reviewAttempt(
       flagPath,
       ...(permissionId && validId(permissionId) ? [slot, permissionPath] : []),
     ]),
-    store.query(
-      "auditLog",
-      { action: "addTime", attemptId, teacherId: test.teacherId.stringValue! },
-      ["minutes"],
-    ),
-    changes(store, test, attemptId),
+    store
+      .query(
+        "auditLog",
+        {
+          action: "addTime",
+          attemptId,
+          teacherId: test.teacherId.stringValue!,
+        },
+        ["minutes"],
+      )
+      .catch(() => null),
+    gradeHistory(store, test, [attemptId])
+      .then((changes) => checkedChanges(changes, attemptId, sheet))
+      .catch(() => null),
   ]);
   const permission = [get(slot), get(permissionPath)].find(
     (p) =>
@@ -130,7 +86,9 @@ export async function reviewAttempt(
     sheet,
     test,
   );
-  const minutes = added.map((doc) => Number(doc.fields.minutes?.integerValue));
+  const minutes = (added ?? []).map((doc) =>
+    Number(doc.fields.minutes?.integerValue),
+  );
   return Response.json(
     {
       attemptId,
@@ -144,7 +102,8 @@ export async function reviewAttempt(
       leaves: sameFlag ? Number(flag.leaves?.integerValue) : null,
       permissionType: sheet.permissionType?.stringValue,
       permissionReason: permission?.reason?.stringValue,
-      regrades,
+      regrades: regrades ?? [],
+      ...((!added || !regrades) && { historyUnavailable: true }),
     },
     { headers: { "Cache-Control": "private, no-store" } },
   );

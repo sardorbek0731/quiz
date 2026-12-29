@@ -13,6 +13,28 @@ export const round = (fields: Fields) =>
 export const resultReleased = (test: Fields, attempt: Fields) =>
   round(attempt) < round(test);
 
+// afterAll tekshiruvi o‘qiyotgan varaqlardan foydalanamiz. E’lon huquqi
+// yopilish va oxirgi baholashning kechrog‘ida paydo bo‘ladi.
+export function releaseStats(test: Fields) {
+  const data: Fields = {};
+  let latest = Date.parse(test.closesAt?.timestampValue ?? "");
+  let count = 0;
+  return {
+    data,
+    include(sheet: Fields) {
+      if (resultReleased(test, sheet)) return;
+      data.count = { integerValue: String(++count) };
+      latest = Math.max(
+        latest,
+        Date.parse(sheet.gradedAt?.timestampValue ?? ""),
+      );
+      if (Number.isFinite(latest))
+        data.releasedAt = { timestampValue: new Date(latest).toISOString() };
+      else delete data.releasedAt;
+    },
+  };
+}
+
 export const nextResultsRound = (fields: Fields) => ({
   integerValue: String(round(fields) + 1),
 });
@@ -58,7 +80,7 @@ export function effectiveTest<T extends Doc | undefined>(test: T): T {
 // mustahkamlaydi. Keyingi updateTime eski jadvalga ta’sir qilmaydi.
 type Release =
   | { cause: "manual"; count: number }
-  | { cause: "afterAll" | "entry" | "reopen"; count?: never };
+  | { cause: "afterAll" | "entry" | "reopen"; count?: never; stats?: Fields };
 export function testWrites(test: Doc, changes: Fields, release?: Release) {
   const previous = boundaryFields(test);
   const fields: Fields = { ...previous, ...changes };
@@ -76,7 +98,19 @@ export function testWrites(test: Doc, changes: Fields, release?: Release) {
   return [
     update,
     ...(previous.resultsRound
-      ? [releaseRecord(test, { cause: "reopen" }, previous, test.updateTime)]
+      ? [
+          releaseRecord(
+            test,
+            {
+              cause: "reopen",
+              stats:
+                test.fields.scheduleBoundary.mapValue?.fields?.releaseStats
+                  ?.mapValue?.fields,
+            },
+            previous,
+            test.updateTime,
+          ),
+        ]
       : []),
     ...(release ? [releaseRecord(test, release, fields)] : []),
   ];
@@ -84,10 +118,11 @@ export function testWrites(test: Doc, changes: Fields, release?: Release) {
 
 function releaseRecord(
   test: Doc,
-  { cause, count }: Release,
+  release: Release,
   roundFields: Fields,
   scheduleChangedAt?: string,
 ) {
+  const { cause, count } = release;
   const fields = test.fields;
   const number = roundFields.resultsRound;
   const root = test.name.slice(0, test.name.lastIndexOf("/tests/"));
@@ -107,6 +142,7 @@ function releaseRecord(
           scheduleChangedAt: { timestampValue: scheduleChangedAt },
         }),
         keyVersion: fields.keyVersion ?? { integerValue: "1" },
+        ...(release.cause !== "manual" && release.stats),
         ...(count !== undefined && { count: { integerValue: String(count) } }),
       },
     },

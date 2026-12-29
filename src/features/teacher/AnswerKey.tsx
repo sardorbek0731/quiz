@@ -33,12 +33,14 @@ interface KeyData {
   blocked: string | null;
   questions: Question[];
   job?: Job;
+  historyUnavailable?: boolean;
   history: {
     questionId: string;
     before: string[];
     after: string[];
     reason?: string;
     at: string;
+    finishedAt?: string;
     version: number | null;
     status: string;
     count?: string;
@@ -325,6 +327,14 @@ export function AnswerKey({
             </fieldset>
           );
         })}
+      {data?.historyUnavailable && (
+        <p role="alert">
+          Kalit tarixi to‘liq olinmadi.{" "}
+          <button disabled={busy} onClick={() => act()}>
+            Tarixni qayta yuklash
+          </button>
+        </p>
+      )}
       {data && data.history.length > 0 && (
         <details>
           <summary>Kalit o‘zgarishlari tarixi</summary>
@@ -333,7 +343,14 @@ export function AnswerKey({
               const q = data.questions.find((q) => q.id === item.questionId);
               return (
                 <li key={i}>
+                  {item.status === "legacy" ? "Qayd etilgan" : "Tasdiqlangan"} —{" "}
                   {new Date(item.at).toLocaleString()} ·{" "}
+                  {item.finishedAt && (
+                    <>
+                      Tugagan — {new Date(item.finishedAt).toLocaleString()}{" "}
+                      ·{" "}
+                    </>
+                  )}
                   {item.version ? "V" + item.version : "Avvalgi tuzatish"} ·{" "}
                   {item.status === "done"
                     ? "Yakunlangan"

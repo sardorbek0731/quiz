@@ -10,7 +10,16 @@ import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 import type { Attempt } from "./TakeTest";
 import { kindLabels, type TestKind } from "../../shared/testKind";
 
+const noticeLabels = {
+  result: "Yangi natija",
+  grade: "Bahongiz o‘zgardi",
+  source: "Yakuniy bahoga asos bo‘lgan urinish almashdi",
+  history: "Avvalgi ball o‘zgardi — o‘zgarishlar tarixini oching",
+  analysis: "Tahlil ochildi",
+};
 interface Test {
+  notices?: (keyof typeof noticeLabels)[];
+  noticesUnavailable?: boolean;
   testKind: TestKind;
   id: string;
   attemptId?: string;
@@ -81,7 +90,7 @@ export function StudentTests({
 
   useEffect(() => {
     let active = true;
-    api("/api/student/tests")
+    api("/api/student/tests?confirmRelease=1", { method: "POST" })
       .then(async (response) => {
         if (!response.ok) throw new Error();
         const data = await response.json();
@@ -179,6 +188,16 @@ export function StudentTests({
             {test.finalizing
               ? "Yakunlanmoqda — oxirgi javoblar tekshirilmoqda"
               : labels[test.state]}
+            {!!test.notices?.length && (
+              <p role="status">
+                <strong>
+                  {test.notices.map((n) => noticeLabels[n]).join(" · ")}
+                </strong>
+              </p>
+            )}
+            {test.noticesUnavailable && (
+              <p>Yangiliklarni tekshirib bo‘lmadi. Ro‘yxatni yangilang.</p>
+            )}
             <div>
               Yakuniy baholash tartibi — {scoreLabels[test.scorePolicy]}
             </div>
@@ -221,6 +240,24 @@ export function StudentTests({
                 key={version + "-" + test.attemptId}
                 testId={test.id}
                 attemptId={test.attemptId}
+                onViewed={(kind) =>
+                  setTests(
+                    (list) =>
+                      list?.map((row) =>
+                        row.id !== test.id
+                          ? row
+                          : {
+                              ...row,
+                              notices: row.notices?.filter((n) =>
+                                kind === "analysis"
+                                  ? n !== "analysis"
+                                  : n === "analysis" ||
+                                    (kind !== "history" && n === "history"),
+                              ),
+                            },
+                      ) ?? null,
+                  )
+                }
               />
             )}
           </li>

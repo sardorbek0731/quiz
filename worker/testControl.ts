@@ -14,6 +14,7 @@ import {
   snapshotTime,
   firstWriteTime,
   nextResultsRound,
+  releaseStats,
 } from "./releaseRounds";
 
 const fail = (error: string, status = 400) =>
@@ -63,6 +64,7 @@ export async function controlTest(
       return fail("Test faol emas");
     const fields: typeof test.fields = {};
     let release = false;
+    const stats = releaseStats(test.fields);
     if (action !== "cancel" && analysisLocked(test.fields))
       return fail(lockedMessage, 409);
 
@@ -103,6 +105,7 @@ export async function controlTest(
           id,
           test.fields,
           transaction!,
+          stats.include,
         );
         if (eligible === "retry") return fail(retryRelease, 503);
         if (reopening) {
@@ -117,6 +120,9 @@ export async function controlTest(
               fields: {
                 closesAt: { timestampValue: previousClose },
                 ...(eligible && { nextRound: nextResultsRound(test.fields) }),
+                ...(stats.data.count && {
+                  releaseStats: { mapValue: { fields: stats.data } },
+                }),
               },
             },
           };
@@ -138,7 +144,11 @@ export async function controlTest(
     const saved = await firestore(env, "commit", {
       transaction,
       writes: [
-        ...testWrites(test, fields, release ? { cause: "reopen" } : undefined),
+        ...testWrites(
+          test,
+          fields,
+          release ? { cause: "reopen", stats: stats.data } : undefined,
+        ),
         ...(extending ? [usageChange(root, teacherId)] : []),
         ...(earlier
           ? [

@@ -1,4 +1,4 @@
-import { effectiveTest, testWrites } from "./releaseRounds";
+import { effectiveTest, testWrites, releaseStats } from "./releaseRounds";
 import { readGroupKey, type GroupKeyReview } from "./gradeReadiness";
 import { verifiedAnswers, type GradingKey } from "./evaluation";
 import { optionError } from "./questions";
@@ -273,6 +273,8 @@ export async function openAnalysis(
       attempts.some(
         (doc) => !isReleased(test.fields, doc.fields, Date.now(), false),
       );
+    const stats = releaseStats(test.fields);
+    if (confirm) for (const doc of attempts) stats.include(doc.fields);
     const saved = await firestore(env, "commit", {
       transaction,
       writes: [
@@ -280,7 +282,7 @@ export async function openAnalysis(
         ...testWrites(
           test,
           fields,
-          confirm ? { cause: "afterAll" } : undefined,
+          confirm ? { cause: "afterAll", stats: stats.data } : undefined,
         ),
         {
           update: {

@@ -738,6 +738,8 @@ test("one thousand grades stay in Firestore, owners are read once only when all 
     assert.equal(query.limit, 100);
     assert.deepEqual(query.select.fields.map((f) => f.fieldPath).sort(), [
       "attemptId",
+      "gradedAt",
+      "resultsRound",
       "startedAt",
       "studentId",
       "teacherId",

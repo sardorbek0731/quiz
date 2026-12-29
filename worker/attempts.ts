@@ -26,7 +26,13 @@ import {
   type GradeDoc as Doc,
   type GradeFields as Fields,
 } from "./grades";
-import { effectiveTest, snapshotTime, testWrites } from "./releaseRounds";
+import {
+  effectiveTest,
+  snapshotTime,
+  testWrites,
+  releaseStats,
+  resultReleased,
+} from "./releaseRounds";
 import {
   attemptIdOf,
   isCurrentAttempt,
@@ -203,13 +209,22 @@ async function createAttempt(
       // Kirish yopilgach barcha baholar tayyor bo‘lgan bo‘lsa, birinchi
       // yangi urinishdan avval butun guruhning ochiq natijalarini saqlaymiz.
       const mode = test.fields.results?.stringValue ?? "afterClose";
+      const stats = releaseStats(test.fields);
       const releaseGroup =
         closed &&
         mode === "afterAll" &&
-        (await preserveRound(env, testId, test.fields, transaction));
+        (await preserveRound(
+          env,
+          testId,
+          test.fields,
+          transaction,
+          stats.include,
+        ));
       if (releaseGroup === "retry") return fail(retryRelease, 503);
       if (releaseGroup)
-        writes.push(...testWrites(test, {}, { cause: "entry" }));
+        writes.push(
+          ...testWrites(test, {}, { cause: "entry", stats: stats.data }),
+        );
       if (previous) {
         const old = previous.fields;
         const id = attemptIdOf(old);
@@ -227,6 +242,11 @@ async function createAttempt(
               }),
               attemptId: text(id),
               releasedAtArchive: { booleanValue: released },
+              ...(released &&
+                mode === "afterClose" &&
+                !resultReleased(test.fields, old) && {
+                  releaseClose: test.fields.closesAt,
+                }),
               archivedAt: fields.startedAt,
               retakePermissionId: permission.permissionId,
             },

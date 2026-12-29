@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { api } from "../../shared/api";
 import type { AvailableAnalysis } from "../../shared/analysisMode";
+import { useResultView, type ViewKind } from "../../shared/useResultView";
 
 const labels = { correct: "To‘g‘ri", wrong: "Noto‘g‘ri", blank: "Javobsiz" };
 interface Question {
@@ -15,17 +16,27 @@ export function StudentAnalysis({
   attemptId,
   analysis,
   title,
+  onViewed,
 }: {
   testId: string;
   attemptId: string;
   analysis: AvailableAnalysis;
   title: string;
+  onViewed?: (kind: ViewKind) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [questions, setQuestions] = useState<Question[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const full = analysis.mode === "full";
+  useResultView(
+    testId,
+    attemptId,
+    "analysis",
+    questions ? analysis : undefined,
+    onViewed,
+    dialog,
+  );
   const label = full ? "Javoblar tahlili" : "Xatolarim";
   async function open() {
     setQuestions(null);
@@ -42,7 +53,8 @@ export function StudentAnalysis({
         !response.ok ||
         data.attemptId !== attemptId ||
         data.mode !== analysis.mode ||
-        data.version !== analysis.version
+        data.version !== analysis.version ||
+        !Array.isArray(data.questions)
       )
         setError(data.error || "Natijangiz o‘zgardi. Natijani yangilang.");
       else setQuestions(data.questions);
