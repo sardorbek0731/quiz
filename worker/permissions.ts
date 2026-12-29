@@ -425,7 +425,7 @@ export async function changePermission(
       const end = deadline(body, now);
       if (!end || end <= now)
         return fail("Ruxsat tugashi uchun kelajakdagi vaqtni tanlang.");
-      const blocked = await exposureError(env, test, transaction);
+      const blocked = await exposureError(env, test, transaction, "grant");
       if (blocked) return blocked;
       // A’zoni chiqarish ruxsatlarni o‘qib bo‘lgach yangi ruxsat paydo
       // bo‘lsa, ikkala amal bir vaqtda tasdiqlanmasligi kerak.

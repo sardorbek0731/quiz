@@ -152,45 +152,70 @@ export async function readUsageDocs(
   return found;
 }
 
+type UsagePurpose = "review" | "grant";
+
 // Faqat shu o‘qituvchining testlari. Javoblar va o‘quvchilar ro‘yxati olinmaydi.
 export async function usageTests(
   env: Database,
   teacherId: string,
   include: "history" | ((doc: Doc) => boolean),
   scope?: ReadScope,
+  purpose: UsagePurpose = "review",
 ) {
-  const response = await firestore(env, "runQuery", {
-    ...scope,
-    structuredQuery: {
-      from: [{ collectionId: "tests" }],
-      where: {
-        fieldFilter: {
-          field: { fieldPath: "teacherId" },
-          op: "EQUAL",
-          value: { stringValue: teacherId },
-        },
-      },
-      select: {
-        fields: [
-          "teacherId",
-          "title",
-          "status",
-          "testKind",
-          "groupId",
-          "opensAt",
-          "closesAt",
-          "analysisMode",
-          "analysisOpenedAt",
-          "keyVersion",
-          "questionIds",
-          "questionVersions",
-          "questionPrints",
-        ].map((fieldPath) => ({ fieldPath })),
+  const grant = purpose === "grant";
+  const query = {
+    from: [{ collectionId: "tests" }],
+    where: {
+      fieldFilter: {
+        field: { fieldPath: "teacherId" },
+        op: "EQUAL",
+        value: { stringValue: teacherId },
       },
     },
+    select: {
+      fields: [
+        "teacherId",
+        "status",
+        "analysisMode",
+        "analysisOpenedAt",
+        "keyVersion",
+        "questionIds",
+        "questionVersions",
+        "questionPrints",
+        ...(grant
+          ? []
+          : ["title", "testKind", "groupId", "opensAt", "closesAt"]),
+      ].map((fieldPath) => ({ fieldPath })),
+    },
+  };
+  // orderBy tahlil ochilgan vaqt yozilmagan testlarni chiqarib tashlaydi.
+  // Tahlili ochilgach bekor qilingan testlar ham tekshiruvda qoladi.
+  const orderBy = [
+    { field: { fieldPath: "analysisOpenedAt" }, direction: "ASCENDING" },
+  ];
+  let response = await firestore(env, "runQuery", {
+    ...scope,
+    structuredQuery: grant ? { ...query, orderBy } : query,
   });
+  // Indeks tayyor bo‘lguncha eski to‘liq tekshiruvni shu tranzaksiyada bajaramiz.
+  if (grant && response.status === 400) {
+    type Failure = { error?: { status?: string; message?: string } };
+    const data = (await response.json()) as Failure | Failure[];
+    const failure = Array.isArray(data) ? data[0] : data;
+    if (
+      failure?.error?.status === "FAILED_PRECONDITION" &&
+      /requires an index/i.test(failure.error.message ?? "")
+    ) {
+      response = await firestore(env, "runQuery", {
+        ...scope,
+        structuredQuery: query,
+      });
+    }
+  }
   if (!response.ok) throw new Error("Savollar ishlatilgan testlar o‘qilmadi.");
-  const rows = (await response.json()) as { document?: Doc }[];
+  const rows = (await response.json()) as { document?: Doc; error?: unknown }[];
+  if (grant && rows.some((row) => row.error))
+    throw new Error("Savollar tarixi to‘liq o‘qilmadi.");
   const docs = rows.flatMap(({ document: d }) =>
     d &&
     d.fields.teacherId?.stringValue === teacherId &&
@@ -204,7 +229,7 @@ export async function usageTests(
     return {
       testId: id,
       title: f.title?.stringValue,
-      groupId: f.groupId?.stringValue,
+      groupId: grant ? undefined : f.groupId?.stringValue,
       kind: testKindOf(f),
       status: f.status?.stringValue,
       opensAt: f.opensAt?.timestampValue,
@@ -298,6 +323,7 @@ export async function priorExposure(
   env: Database,
   test: Doc,
   transaction?: string,
+  purpose?: UsagePurpose,
 ) {
   const scope = transaction ? { transaction } : undefined;
   const tests = await usageTests(
@@ -305,6 +331,7 @@ export async function priorExposure(
     test.fields.teacherId.stringValue!,
     (doc) => doc.name !== test.name && !!doc.fields.analysisOpenedAt,
     scope,
+    purpose,
   );
   // Bekor qilingan testning avval ochilgan tahlili ham ko‘rilgan bo‘lishi mumkin.
   let questions = questionsOf(test.fields);
@@ -341,9 +368,10 @@ export async function exposureError(
   env: Database,
   test: Doc,
   transaction?: string,
+  purpose?: UsagePurpose,
 ) {
   if (testKindOf(test.fields) === "practice") return;
-  const exposure = await priorExposure(env, test, transaction).catch(
+  const exposure = await priorExposure(env, test, transaction, purpose).catch(
     () => null,
   );
   if (!exposure)

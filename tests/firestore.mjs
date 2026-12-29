@@ -145,6 +145,10 @@ export function mockFirestore(t) {
       for (const [path, document] of source) {
         if (
           path.split("/")[0] === query.from[0].collectionId &&
+          (query.orderBy ?? []).every(
+            ({ field: { fieldPath } }) =>
+              fieldPath === "__name__" || fieldPath in document.fields,
+          ) &&
           filters.every(({ fieldFilter }) => matches(document, fieldFilter))
         ) {
           const selection = query.select?.fields;

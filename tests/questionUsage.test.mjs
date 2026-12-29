@@ -625,6 +625,157 @@ test("a legacy control with a copied question cannot reopen after a disclosure",
   assert.equal((await f.retake(peer, "c")).status, 409);
 });
 
+test("grant checks only the owner's disclosed tests, without loading group names", async (t) => {
+  const f = await fixture(t);
+  f.at("10:30");
+  const other = await f.make(
+    await f.editQuestion("Unrelated", ["A", "B"], null),
+  );
+  await ok(await f.start(other));
+  await ok(await f.finish(other));
+  f.at("11:01");
+  await ok(await f.open(other));
+  const source = f.fields(other);
+  f.db.put("tests/" + crypto.randomUUID(), {
+    ...source,
+    teacherId: str("another"),
+  });
+  for (let i = 0; i < 100; i++)
+    f.db.put("tests/" + crypto.randomUUID(), f.fields());
+  const send = globalThis.fetch;
+  const queries = [],
+    groups = [],
+    commits = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    const response = await send(url, init);
+    if (body.structuredQuery?.from[0].collectionId === "tests") {
+      const rows = await response.clone().json();
+      queries.push({
+        query: body.structuredQuery,
+        transaction: body.transaction,
+        ids: rows.flatMap((r) =>
+          r.document ? [r.document.name.split("/").pop()] : [],
+        ),
+      });
+    }
+    if (body.documents)
+      groups.push(
+        ...body.documents.filter((path) => /\/groups\/[^/]+$/.test(path)),
+      );
+    if (url.endsWith(":commit")) commits.push(body.transaction);
+    return response;
+  });
+  await ok(await f.retake(f.id, "a"));
+  await ok(await f.retake(f.id, "b"));
+  assert.equal(queries.length, 2);
+  assert.deepEqual(groups, []);
+  for (const [i, { query, transaction, ids }] of queries.entries()) {
+    assert.ok(transaction);
+    assert.equal(transaction, commits[i]);
+    assert.deepEqual(ids, [other]);
+    assert.deepEqual(query.orderBy, [
+      { field: { fieldPath: "analysisOpenedAt" }, direction: "ASCENDING" },
+    ]);
+    assert.equal(query.limit, undefined);
+    assert.ok(!query.select.fields.some((f) => f.fieldPath === "groupId"));
+  }
+  await ok(await f.retake(f.id, "b", { action: "revoke" }));
+  assert.equal(queries.length, 2);
+  const bank = await f.bank();
+  assert.ok(
+    bank
+      .find((q) => q.id === f.qid)
+      .usage.some((u) => u.testId === f.id && u.group === "G"),
+  );
+});
+
+for (const missingIndex of [false, true]) {
+  test(
+    "a cancelled practice with a legacy disclosure still blocks grants, missing index=" +
+      missingIndex,
+    async (t) => {
+      const f = await fixture(t);
+      const id = crypto.randomUUID();
+      const source = {
+        ...f.fields(),
+        status: str("cancelled"),
+        testKind: str("practice"),
+        analysisOpenedAt: { timestampValue: iso("11:00") },
+      };
+      delete source.questionPrints;
+      f.db.put("tests/" + id, source);
+      f.db.put("testContent/" + id, f.db.get("testContent/" + f.id).fields);
+      const calls = [];
+      const send = globalThis.fetch;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const body = JSON.parse(init.body);
+        if (body.structuredQuery?.from[0].collectionId === "tests") {
+          calls.push(body);
+          if (missingIndex && body.structuredQuery.orderBy)
+            return Response.json(
+              {
+                error: {
+                  status: "FAILED_PRECONDITION",
+                  message: "The query requires an index.",
+                },
+              },
+              { status: 400 },
+            );
+        }
+        return send(url, init);
+      });
+      assert.equal((await f.retake(f.id, "b")).status, 409);
+      assert.equal(f.db.get("permissions/" + f.id + "_b"), undefined);
+      assert.equal(calls.length, missingIndex ? 2 : 1);
+      assert.ok(calls[0].structuredQuery.orderBy);
+      if (missingIndex) {
+        assert.equal(calls[1].structuredQuery.orderBy, undefined);
+        assert.equal(calls[1].transaction, calls[0].transaction);
+      }
+    },
+  );
+}
+
+test("an interrupted disclosure query cannot be mistaken for an empty history", async (t) => {
+  const f = await fixture(t);
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":runQuery"))
+      return Response.json([
+        { readTime: iso("11:00") },
+        { error: { status: "UNAVAILABLE" } },
+      ]);
+    return send(url, init);
+  });
+  assert.equal((await f.retake(f.id, "b")).status, 503);
+  assert.equal(f.db.get("permissions/" + f.id + "_b"), undefined);
+});
+
+test("failed disclosure reads never grant permission or retry unrelated errors as a full scan", async (t) => {
+  const f = await fixture(t);
+  const send = globalThis.fetch;
+  let queries = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":runQuery")) {
+      queries++;
+      return Response.json(
+        {
+          error: {
+            status: "FAILED_PRECONDITION",
+            message: "Transaction expired.",
+          },
+        },
+        { status: 400 },
+      );
+    }
+    return send(url, init);
+  });
+  assert.equal((await f.retake(f.id, "b")).status, 503);
+  assert.equal(queries, 1);
+  assert.equal(f.db.get("permissions/" + f.id + "_b"), undefined);
+});
+
 test("a control attempt in flight at the exact cutoff cannot commit after disclosure", async (t) => {
   const f = await fixture(t);
   const target = await f.make(running);
