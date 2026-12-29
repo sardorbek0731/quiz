@@ -283,6 +283,29 @@ function shuffled<T>(items: T[]) {
   return copy;
 }
 
+// Taymerga jadval, urinish egasi va javoblar kerak. Savollar tartibi,
+// test matni va baholar faqat testni ochishda yoki yakunlashda olinadi.
+const syncFields = [
+  "status",
+  "groupId",
+  "teacherId",
+  "studentId",
+  "testId",
+  "attemptId",
+  "deviceId",
+  "startedAt",
+  "deadline",
+  "extraUntil",
+  "timingMode",
+  "duration",
+  "closesAt",
+  "closedThrough",
+  "earlierClosings",
+  "scheduleBoundary",
+  "answers",
+  "answerRevisions",
+];
+
 export async function startAttempt(
   request: Request,
   env: Env & ServiceEnv,
@@ -292,30 +315,47 @@ export async function startAttempt(
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-  async function read(path: string) {
+  async function load(
+    paths: string[],
+    fieldPaths?: string[],
+    readTime?: string,
+  ) {
     const response = await firestore(env, "batchGet", {
-      documents: [`${root}/${path}`],
+      documents: paths.map((path) => `${root}/${path}`),
+      mask: fieldPaths && { fieldPaths },
+      readTime,
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const [row] = (await response.json()) as { found?: Doc }[];
-    return row.found;
+    return (await response.json()) as { found?: Doc; readTime?: string }[];
   }
+  const read = async (path: string) => (await load([path]))[0].found;
 
-  const testDoc = effectiveTest(await read(`tests/${testId}`));
+  const params = new URL(request.url).searchParams;
+  const syncing = params.has("sync") && !params.has("result");
+  const path = `attempts/${testId}_${uid}`;
+  const testPath = `tests/${testId}`;
+  const rows = await load(
+    syncing ? [testPath, path] : [testPath],
+    syncing ? syncFields : undefined,
+  );
+  const testRow = rows.find((r) => r.found?.name === `${root}/${testPath}`);
+  const testDoc = effectiveTest(testRow?.found);
   if (testDoc?.fields.status.stringValue !== "published")
     return fail("Test topilmadi", 404);
   const test = testDoc.fields;
-  const member = await read(
-    `groups/${test.groupId.stringValue}/members/${uid}`,
+  const [member] = await load(
+    [`groups/${test.groupId.stringValue}/members/${uid}`],
+    ["status"],
+    syncing ? testRow?.readTime : undefined,
   );
-  if (member?.fields.status.stringValue !== "approved")
+  if (member?.found?.fields.status?.stringValue !== "approved")
     return fail("Test topilmadi", 404);
 
-  const params = new URL(request.url).searchParams;
   if (params.has("result")) return finishAttempt(request, env, uid, "result");
   const preview = params.has("preview");
-  const path = `attempts/${testId}_${uid}`;
-  const existing = await read(path);
+  const existing = syncing
+    ? rows.find((r) => r.found?.name === `${root}/${path}`)?.found
+    : await read(path);
   if (existing && !isCurrentAttempt(existing, testDoc))
     return fail("Urinish topilmadi", 404);
   const creating = preview || request.headers.has("X-Start-Revision");
@@ -330,10 +370,11 @@ export async function startAttempt(
   if (!creating && (!attempt || !matchesAttempt(request, attempt)))
     return staleAttempt();
 
-  const content = preview
-    ? undefined
-    : (await read(`testContent/${testId}`))?.fields;
-  if (!preview && !content) throw new Error("Test savollari topilmadi");
+  const needContent = !preview && !syncing;
+  const content = needContent
+    ? (await read(`testContent/${testId}`))?.fields
+    : undefined;
+  if (needContent && !content) throw new Error("Test savollari topilmadi");
   const questions = list(content?.questions).map((v) => v.mapValue!.fields!);
 
   const device = request.headers.get("X-Device") ?? "";
@@ -472,28 +513,38 @@ export async function startAttempt(
         : fail("Testni ochib bo'lmadi", 500);
   }
 
-  const byId = new Map(questions.map((q) => [q.id.stringValue!, q]));
-  return Response.json({
-    testId,
-    attemptId,
-    scorePolicy: scorePolicyOf(test),
-    ...(!params.has("sync") &&
-      (await studentScores(
-        env,
-        root,
-        test,
-        attempt,
-        false,
-        creating ? existing?.fields : undefined,
-      ))),
+  const clock = { testId, attemptId, remaining };
+  const attemptVersion = syncing ? existing?.updateTime : undefined;
+  // Versiya faqat javoblarni takror yubormaslik uchun. Vaqt, a’zolik va
+  // qurilma har bir so‘rovda yuqorida qaytadan tekshiriladi.
+  if (
+    attemptVersion &&
+    request.headers.get("X-Attempt-Version") === attemptVersion
+  )
+    return Response.json({ ...clock, attemptVersion });
+  const snapshot = {
+    ...clock,
     answerRevisions: answerRevisions(attempt),
     answers: Object.fromEntries(
       Object.entries(attempt.answers?.mapValue?.fields ?? {}).map(
         ([id, value]) => [id, list(value).map((v) => v.stringValue)],
       ),
     ),
+  };
+  if (syncing) return Response.json({ ...snapshot, attemptVersion });
+  const byId = new Map(questions.map((q) => [q.id.stringValue!, q]));
+  return Response.json({
+    ...snapshot,
+    scorePolicy: scorePolicyOf(test),
+    ...(await studentScores(
+      env,
+      root,
+      test,
+      attempt,
+      false,
+      creating ? existing?.fields : undefined,
+    )),
     title: test.title.stringValue,
-    remaining,
     questions: list(attempt.order).map((item) => {
       const fields = item.mapValue!.fields!;
       const question = byId.get(fields.id.stringValue!)!;

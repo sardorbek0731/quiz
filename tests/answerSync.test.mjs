@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
 import { setup, ok, req } from "./quiz.mjs";
 import { pendingAnswers } from "../src/features/student/pendingAnswers.ts";
-const { saveAnswer, finishAttempt } = await import("../worker/attempts.ts");
+const { saveAnswer, finishAttempt, startAttempt } = await import(
+  "../worker/attempts.ts"
+);
 const { createQuestion, listQuestions } = await import(
   "../worker/questions.ts"
 );
@@ -46,6 +48,56 @@ async function conflict(response) {
   assert.equal(response.status, 409);
   assert.equal((await response.json()).code, "ANSWER_CHANGED");
 }
+
+test("timer sync skips question content and unchanged answers, but rechecks time and access", async (t) => {
+  const { f, id, session, questionId, put, sync } = await fixture(t);
+  const read = globalThis.fetch;
+  const reads = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (url.endsWith(":batchGet")) reads.push(JSON.parse(init.body));
+    return read(url, init);
+  });
+  const first = await sync();
+  assert.equal(first.questions, undefined);
+  assert.deepEqual(first.answers, {});
+  assert.ok(first.attemptVersion);
+  assert.equal(reads.length, 2);
+  assert.equal(reads.flatMap((r) => r.documents).length, 3);
+  assert.ok(reads.every((r) => r.mask && !r.mask.fieldPaths.includes("order")));
+  assert.ok(reads[1].readTime);
+  const poll = (version, device = "phone") => {
+    const request = req(id, undefined, "POST", "&sync=1", session.attemptId);
+    request.headers.set("X-Attempt-Version", version);
+    request.headers.set("X-Device", device);
+    return startAttempt(request, env, "a");
+  };
+  f.at("10:06");
+  const next = await ok(await poll(first.attemptVersion));
+  assert.equal(next.remaining, first.remaining - 60000);
+  assert.equal(next.answers, undefined);
+  assert.equal(next.answerRevisions, undefined);
+  assert.equal(next.questions, undefined);
+  assert.equal(next.attemptId, session.attemptId);
+  assert.equal((await poll(first.attemptVersion, "other")).status, 409);
+
+  const { revision } = await ok(await put(["b"]));
+  const changed = await ok(await poll(first.attemptVersion));
+  assert.notEqual(changed.attemptVersion, first.attemptVersion);
+  assert.deepEqual(changed.answers[questionId], ["b"]);
+  assert.equal(changed.answerRevisions[questionId], revision);
+  assert.equal(
+    (await ok(await poll(changed.attemptVersion))).answers,
+    undefined,
+  );
+  assert.deepEqual((await sync()).answers, changed.answers);
+  const resumed = await ok(await f.start(id));
+  assert.deepEqual(resumed.questions, session.questions);
+  const group = f.db.get("tests/" + id).fields.groupId.stringValue;
+  f.db.put("groups/" + group + "/members/a", {
+    status: { stringValue: "pending" },
+  });
+  assert.equal((await poll(changed.attemptVersion)).status, 404);
+});
 
 for (const legacy of [false, true]) {
   test(

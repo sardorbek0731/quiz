@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { attemptRequests } from "../src/features/student/attemptRequests.ts";
+import { watchAttempt } from "../src/features/student/attemptSchedule.ts";
 import { pendingAnswers } from "../src/features/student/pendingAnswers.ts";
 import { setImmediate } from "node:timers/promises";
 
@@ -50,6 +51,46 @@ test("a stalled final PUT gets one identical retry before the fixed cutoff", asy
   assert.equal(calls[0].signal.aborted, true);
 });
 
+test("a fast failure never retries a denial, a replaced answer or a late timer", async (t) => {
+  const { calls, requests, tick } = lastAnswer(t);
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  for (const status of [400, 404, 409, 410, 412, 503]) {
+    const count = calls.length;
+    const run = requests.run("q", async (read) => {
+      const reply = await read(
+        "/attempt",
+        { method: "PUT" },
+        {
+          changeId: "last",
+          remaining: 400,
+        },
+      );
+      assert.equal(reply.response.status, status);
+    });
+    calls[count].resolve(Response.json({}, { status }));
+    await tick(0);
+    if (status === 503) now += 401;
+    await tick(250);
+    await run;
+    assert.equal(calls.length, count + 1);
+  }
+  const run = requests.run("q", async (read) => {
+    await read(
+      "/attempt",
+      { method: "PUT" },
+      { changeId: "old", remaining: 400 },
+    );
+  });
+  calls.at(-1).reject(new Error("offline"));
+  await tick(0);
+  const count = calls.length;
+  await requests.run("q", async () => {});
+  assert.equal(await run, false);
+  await tick(250);
+  assert.equal(calls.length, count);
+});
+
 test("a failed retry cannot discard a successful original PUT", async (t) => {
   const { calls, requests, save, tick } = lastAnswer(t, 800);
   const saving = save("last");
@@ -66,6 +107,31 @@ test("a failed retry cannot discard a successful original PUT", async (t) => {
 });
 
 for (const failure of ["503", "offline"]) {
+  test(
+    "a fast " + failure + " still gets a retry in the last 400 ms",
+    async (t) => {
+      const { calls, save, tick } = lastAnswer(t, 400);
+      let elapsed = 0;
+      t.mock.method(performance, "now", () => elapsed);
+      const saving = save("last");
+      const outcome = saving.catch((error) => error);
+      elapsed = 50;
+      await tick(50);
+      if (failure === "503")
+        calls[0].resolve(Response.json({}, { status: 503 }));
+      else calls[0].reject(new TypeError("Failed to fetch"));
+      await tick(0);
+      elapsed = 200;
+      await tick(150);
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].body, calls[0].body);
+      calls[1].resolve(Response.json({ revision: "last" }));
+      assert.equal(await outcome, true);
+      await tick(1000);
+      assert.equal(calls.length, 2);
+    },
+  );
+
   test("a slow " + failure + " does not cost the next retry before cutoff", async (t) => {
     const { calls, requests, save, tick } = lastAnswer(t, 2500);
     const id = crypto.randomUUID();
@@ -330,6 +396,65 @@ test("reconnection drains the backlog once and gives priority to live edits", as
   assert.deepEqual(order, ["0", "live", ...ids.slice(1)]);
 });
 
+test("urgent replay lets two answers reach the server before the cutoff", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const arrivals = [];
+  const requests = attemptRequests(async (path) => {
+    await new Promise((resolve) => setTimeout(resolve, 850));
+    arrivals.push(path);
+    return Response.json({ revision: path });
+  });
+  const save = (id) =>
+    requests.run(id, async (read) => {
+      await read(id, { method: "PUT" }, { changeId: id, remaining: 1500 });
+    });
+  const draining = requests.replay(["q1", "q2"], save, true);
+  await requests.replay(["q1", "q2"], save, true);
+  t.mock.timers.tick(850);
+  await setImmediate();
+  assert.deepEqual(arrivals, ["q1", "q2"]);
+  await draining;
+});
+
+test("a running backlog can speed up once, without re-sending any question", async () => {
+  const requests = attemptRequests(() => assert.fail());
+  const ids = ["a", "b", "c", "d"];
+  const gates = ids.map(() => Promise.withResolvers());
+  const sent = [];
+  const save = (id) =>
+    requests.run(id, async () => {
+      sent.push(id);
+      await gates[ids.indexOf(id)].promise;
+    });
+  const regular = requests.replay(ids, save);
+  assert.deepEqual(sent, ["a"]);
+  const urgent = requests.replay(ids, save, true);
+  await requests.replay(ids, save, true);
+  assert.deepEqual(sent, ["a", "b"]);
+  gates[1].resolve();
+  await setImmediate();
+  assert.deepEqual(sent, ["a", "b", "c"]);
+  gates.forEach((gate) => gate.resolve());
+  await Promise.all([regular, urgent]);
+  assert.deepEqual(sent, ids);
+});
+
+test("a second reconnect can use a free slot while an older question is stalled", async () => {
+  const requests = attemptRequests(() => assert.fail());
+  const gate = Promise.withResolvers();
+  const sent = [];
+  const save = (id) =>
+    requests.run(id, async () => {
+      sent.push(id);
+      if (id === "old") await gate.promise;
+    });
+  const first = requests.replay(["old"], save, true);
+  await requests.replay(["old", "new"], save, true);
+  assert.deepEqual(sent, ["old", "new"]);
+  gate.resolve();
+  await first;
+});
+
 test("conflict recovery only refreshes the affected question", () => {
   const state = { answers: {}, answerRevisions: {}, questions: [] };
   const buffer = pendingAnswers(state);
@@ -349,4 +474,103 @@ test("conflict recovery only refreshes the affected question", () => {
   assert.equal(buffer.prepare("q").baseRevision, first.changeId);
   assert.deepEqual(buffer.view().answers, { q: ["b"], other: ["a"] });
   assert.equal(buffer.view().answerRevisions.other, other.changeId);
+});
+
+function browserClock(t) {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  globalThis.window = new EventTarget();
+  globalThis.document = new EventTarget();
+  navigator.onLine = true;
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete navigator.onLine;
+  });
+  return async (ms) => {
+    now += ms;
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  };
+}
+
+test("the clock runs offline and wakes up on every reconnect and visible tab", async (t) => {
+  const tick = browserClock(t);
+  const calls = [];
+  let left;
+  const stop = watchAttempt({
+    remaining: () => 120000 - performance.now(),
+    display: (ms) => {
+      left = ms;
+    },
+    replay: (urgent) => calls.push(urgent ? "urgent" : "replay"),
+    sync: async () => {
+      calls.push("sync");
+      return true;
+    },
+  });
+  const reconnect = () => window.dispatchEvent(new Event("online"));
+  const visibility = () =>
+    document.dispatchEvent(new Event("visibilitychange"));
+  navigator.onLine = false;
+  await tick(90000);
+  assert.equal(left, 30000);
+  assert.deepEqual(calls, []);
+  navigator.onLine = true;
+  reconnect();
+  await tick(0);
+  assert.deepEqual(calls.splice(0), ["replay", "sync"]);
+  document.hidden = true;
+  visibility();
+  navigator.onLine = false;
+  await tick(28500);
+  assert.deepEqual(calls, []);
+  navigator.onLine = true;
+  reconnect();
+  await tick(0);
+  assert.deepEqual(calls.splice(0), ["urgent", "sync"]);
+  document.hidden = false;
+  visibility();
+  await tick(0);
+  assert.deepEqual(calls.splice(0), ["urgent", "sync"]);
+  await tick(1500);
+  assert.equal(left, 0);
+  assert.deepEqual(calls.splice(0), ["urgent", "sync"]);
+  stop();
+  reconnect();
+  visibility();
+  await tick(30000);
+  assert.deepEqual(calls, []);
+});
+
+test("a busy or interrupted sync resumes once writes finish without waiting 30 seconds", async (t) => {
+  const tick = browserClock(t);
+  const blocked = Promise.withResolvers();
+  const requests = attemptRequests(() => blocked.promise);
+  let sent = 0;
+  const stop = watchAttempt({
+    remaining: () => 180000 - performance.now(),
+    display() {},
+    replay() {},
+    sync: () =>
+      requests.run("sync", async (read) => {
+        if (++sent === 1) await read("slow", {});
+      }),
+  });
+  await tick(29500);
+  assert.equal(sent, 0);
+  await tick(500);
+  assert.equal(sent, 1);
+  const writing = Promise.withResolvers();
+  const save = requests.run("q", () => writing.promise);
+  await tick(1000);
+  assert.equal(sent, 1);
+  writing.resolve();
+  await save;
+  await tick(500);
+  assert.equal(sent, 2);
+  await tick(5000);
+  assert.equal(sent, 2);
+  stop();
 });

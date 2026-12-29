@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
 import { attemptRequests, type ReadAttempt } from "./attemptRequests";
+import { watchAttempt } from "./attemptSchedule";
 import { pendingAnswers } from "./pendingAnswers";
 import type { AvailableAnalysis } from "../../shared/analysisMode";
 import {
@@ -76,6 +77,7 @@ export interface Attempt extends Scores {
 }
 
 export interface Result extends Scores {
+  unconfirmed?: number[];
   analysis?: AvailableAnalysis;
   attemptId: string;
   finished: true;
@@ -101,7 +103,6 @@ export function TakeTest({
   const [buffer] = useState(() => pendingAnswers(attempt));
   const [view, setView] = useState(buffer.view);
   const { answers, waiting, conflicts } = view;
-  const restoring = useRef(waiting.length > 0);
   const [finishing, setFinishing] = useState(false);
   const [remoteChange, setRemoteChange] = useState(false);
   const [saving, setSaving] = useState(0);
@@ -135,15 +136,21 @@ export function TakeTest({
   }, [requests]);
 
   const end = useRef(0);
+  const closed = useRef(false);
+  const version = useRef<string | undefined>(undefined);
 
-  // Vaqt va javoblar bitta so'rovda yangilanadi.
+  // Versiya faqat barcha savollar bo‘yicha olingan nusxaga tegishli.
   const sync = useCallback(
     async (read: ReadAttempt, questionId?: string) => {
+      const known = !questionId && version.current;
       const { response, data } = await read(
         `/api/student/attempt?testId=${attempt.testId}&sync=1`,
         {
           method: "POST",
-          headers: { "X-Attempt-Id": attempt.attemptId },
+          headers: {
+            "X-Attempt-Id": attempt.attemptId,
+            ...(known && { "X-Attempt-Version": known }),
+          },
         },
       );
       if (response.status === 412) return setStale(true);
@@ -154,14 +161,25 @@ export function TakeTest({
       if (!active.current) return;
       if (data.attemptId !== attempt.attemptId) return setStale(true);
       if ("finished" in data) {
+        const pending = buffer.view();
+        const unconfirmed = attempt.questions.flatMap(({ id }, index) =>
+          pending.waiting.includes(id) || pending.conflicts[id]
+            ? [index + 1]
+            : [],
+        );
         buffer.clear();
-        return onFinish(data);
+        return onFinish({ ...data, unconfirmed });
       }
-      if (!questionId) end.current = performance.now() + data.remaining;
+      if (!questionId) {
+        end.current = performance.now() + data.remaining;
+        if (data.remaining > 0) closed.current = false;
+        setLeft(data.remaining);
+      }
       setFinishError((message) => (message === connectionError ? "" : message));
       if (data.answers && data.answerRevisions) {
         const previous = buffer.view();
         buffer.sync(data, questionId);
+        if (!questionId) version.current = data.attemptVersion;
         const current = buffer.view();
         if (
           attempt.questions.some(
@@ -198,6 +216,7 @@ export function TakeTest({
         if (data.code === "GRADE_REVIEW") return setFinishError(data.error);
         if (response.status === 409) {
           if (data.code !== "ANSWER_CHANGED") return setMoved(true);
+          version.current = undefined;
           await sync(read);
           setFinishError(
             "Javoblar boshqa oynada o‘zgargan. Ularni tekshirib, qayta yakunlang.",
@@ -218,34 +237,6 @@ export function TakeTest({
   }
 
   useEffect(() => {
-    if (stopped) {
-      requests.cancel();
-      return;
-    }
-    end.current = performance.now() + attempt.remaining;
-    let last = performance.now();
-    let syncing = false;
-
-    const timer = setInterval(() => {
-      const now = performance.now();
-      const rest = Math.max(0, end.current - now);
-      setLeft(rest);
-
-      if (!syncing && now - last >= (rest < 60_000 ? 5000 : 30000)) {
-        syncing = true;
-        last = now;
-        requests
-          .run("sync", sync)
-          .catch(() => setFinishError(connectionError))
-          .finally(() => {
-            syncing = false;
-          });
-      }
-    }, 500);
-    return () => clearInterval(timer);
-  }, [attempt, requests, sync, stopped]);
-
-  useEffect(() => {
     if (stopped) return;
     function onHide() {
       if (!document.hidden) return;
@@ -262,6 +253,7 @@ export function TakeTest({
   // Shu savolning eski tasdig‘ini kutmasdan eng yangi tanlovni yuboramiz.
   const save = useCallback(
     (questionId: string) => {
+      if (!navigator.onLine || closed.current) return Promise.resolve();
       setSaving((n) => n + 1);
       // To‘qnashuvda server shu so‘rovni qayta tekshirguncha kutamiz.
       // Yangi tanlov avvalgi tasdiqni kutmaydi.
@@ -301,9 +293,9 @@ export function TakeTest({
                 continue;
               }
               if (response.status === 410) {
+                closed.current = true;
                 end.current = 0;
                 setLeft(0);
-                await sync(read, questionId);
                 return;
               }
               if (!response.ok || data.revision !== change.changeId) return;
@@ -325,28 +317,27 @@ export function TakeTest({
     [attempt.testId, attempt.attemptId, buffer, requests, sync],
   );
 
-  // Vaqt sinxronlashuvi qayta urinish taymerini ortga surmaydi.
-  const retryNeeded = waiting.length > 0 && !stopped;
-  const nearEnd = left <= 5000;
   useEffect(() => {
-    if (!retryNeeded) return;
-    let disposed = false;
-    const retry = () => {
-      restoring.current = false;
-      void requests.replay(buffer.view().waiting, async (id) => {
-        if (!disposed && active.current) await save(id);
-      });
-    };
-    const initial = restoring.current ? setTimeout(retry, 0) : undefined;
-    const timer = setInterval(retry, nearEnd ? 1000 : 5000);
-    window.addEventListener("online", retry, { once: true });
-    return () => {
-      disposed = true;
-      clearTimeout(initial);
-      clearInterval(timer);
-      window.removeEventListener("online", retry);
-    };
-  }, [retryNeeded, nearEnd, buffer, requests, save]);
+    if (stopped) {
+      requests.cancel();
+      return;
+    }
+    end.current = performance.now() + attempt.remaining;
+    return watchAttempt({
+      remaining: () => end.current - performance.now(),
+      display: setLeft,
+      replay(urgent) {
+        const ids = buffer.view().waiting;
+        if (ids.length && !closed.current)
+          void requests.replay(ids, save, urgent);
+      },
+      sync: () =>
+        requests.run("sync", sync).catch(() => {
+          setFinishError(connectionError);
+          return true;
+        }),
+    });
+  }, [attempt.remaining, buffer, requests, save, sync, stopped]);
 
   function choose(questionId: string, optionIds: string[]) {
     buffer.choose(questionId, optionIds);
@@ -409,7 +400,10 @@ export function TakeTest({
       )}
       {attempt.questions.map((question, index) => (
         <fieldset key={question.id} disabled={left === 0 || finishing}>
-          <legend>{index + 1}-savol</legend>
+          <legend>
+            {index + 1}-savol
+            {waiting.includes(question.id) && " — saqlanishi tasdiqlanmagan"}
+          </legend>
           <p>{question.text}</p>
           {question.options.map((option) => {
             const selected = answers[question.id] ?? [];
@@ -472,14 +466,19 @@ export function TakeTest({
         </fieldset>
       ))}
 
-      <p>
-        {saving > 0
-          ? "Saqlanmoqda..."
-          : hasConflict
-            ? "Javoblar farq qilgan savollarda tanlovingizni tasdiqlang."
-            : waiting.length
-              ? "Javob saqlanmadi. Sahifani yopmang, o'zi qayta yuboriladi."
-              : "Saqlandi ✅"}
+      <p role="status">
+        {waiting.length > 0 && (
+          <>
+            {waiting.length} ta javob uchun tasdiq kutilmoqda.{" "}
+            {saving === 0 &&
+              left > 0 &&
+              "Sahifani yopmang, javoblar qayta yuboriladi."}
+          </>
+        )}
+        {!waiting.length && saving > 0 && "Saqlanmoqda..."}
+        {!unsaved && "Saqlandi ✅"}
+        {hasConflict &&
+          " Javoblar farq qilgan savollarda tanlovingizni tasdiqlang."}
       </p>
       <button
         disabled={left === 0 || unsaved || finishing}

@@ -30,11 +30,26 @@ async function saveNearDeadline(
   let timer: ReturnType<typeof setTimeout>;
   const delay = new Promise<undefined>((resolve) => {
     timer = setTimeout(resolve, Math.min(1000, remaining / 2));
+    active.controller.signal.addEventListener(
+      "abort",
+      () => resolve(undefined),
+      {
+        once: true,
+      },
+    );
   });
-  const early = await Promise.race([first, delay]).finally(() =>
-    clearTimeout(timer),
-  );
+  // Tez kelgan vaqtinchalik xato ham zaxira yuborish imkonini saqlaydi.
+  // Yangi tanlov yoki bekor qilish esa kutishni darhol to‘xtatadi.
+  const early = await Promise.race([
+    first.then(
+      (reply) => (reply.response.status >= 500 ? delay : reply),
+      () => delay,
+    ),
+    delay,
+  ]).finally(() => clearTimeout(timer));
   if (early) return early;
+  if (performance.now() >= deadline || active.controller.signal.aborted)
+    return first;
 
   const retry = send();
   const confirmed = async (request: typeof first) => {
@@ -46,12 +61,12 @@ async function saveNearDeadline(
   // Bitta xato ikkinchi so‘rovning tasdig‘ini yo‘qotmasin. Ikkalasi ham
   // tasdiqlanmasa, odatdagi xato va ziddiyat tekshiruvlari ishlaydi.
   const attempts = [confirmed(first), confirmed(retry)];
-  const pair = Promise.any(attempts).catch(() =>
-    first.catch(() => retry),
+  let denied: Awaited<typeof first> | undefined;
+  const pair = Promise.any(attempts).catch(
+    () => denied ?? first.catch(() => retry),
   );
   // Oxirgi takrorlash paytida ikkala so‘rov ham band bo‘lsa, vaqtinchalik
   // xato kelishi bilan bo‘shagan o‘rindan muddatgacha bir marta foydalanamiz.
-  let denied: Awaited<typeof first> | undefined;
   const replay = new Promise<undefined>((resolve) => {
     let firstFailed = false;
     let lastTick = false;
@@ -93,21 +108,33 @@ export type ReadAttempt = (
 
 export function attemptRequests(send: Send) {
   const active = new Map<string, ActiveRequest>();
-  let replaying = false;
+  let backlog: { ids: string[]; running: number } | undefined;
   return {
-    // Bitta urinishdagi yozuvlar bir hujjatni yangilaydi. Aloqa tiklanganda
-    // eski navbatni ketma-ket yuboramiz, yangi tanlov esa darhol yuboriladi.
-    async replay(ids: string[], save: (id: string) => Promise<void>) {
+    // Bitta hujjatga odatda ketma-ket yozamiz. Oxirgi soniyalarda bir
+    // savolning kechikishi boshqalarini to‘xtatmasligi uchun ikkita joy bor.
+    async replay(
+      ids: string[],
+      save: (id: string) => Promise<unknown>,
+      urgent = false,
+    ) {
       for (const id of ids) active.get(id)?.retry?.();
-      if (replaying) return;
-      replaying = true;
-      try {
-        for (const id of ids) {
-          if (!active.has(id)) await save(id);
+      const queue = (backlog ??= { ids: [], running: 0 });
+      const slots = (urgent ? 2 : 1) - queue.running;
+      if (slots <= 0) return;
+      // Aloqa yana uzilgan bo‘lsa, oldingi ro‘yxat eskirgan bo‘lishi mumkin.
+      queue.ids = ids.filter((id) => !active.has(id));
+      async function drain() {
+        queue.running++;
+        try {
+          while (backlog === queue && queue.ids.length) {
+            const id = queue.ids.shift()!;
+            if (!active.has(id)) await save(id);
+          }
+        } finally {
+          if (--queue.running === 0 && backlog === queue) backlog = undefined;
         }
-      } finally {
-        replaying = false;
       }
+      await Promise.all(Array.from({ length: slots }, drain));
     },
     async run(
       key: string,
@@ -115,7 +142,7 @@ export function attemptRequests(send: Send) {
       timeout = 10000,
     ) {
       // To‘liq nusxa faqat yozuvlar orasida olinadi. Yangi tanlov uni bekor qiladi.
-      if (key === "sync" && active.size) return;
+      if (key === "sync" && active.size) return false;
       active.get("sync")?.controller.abort();
       active.get(key)?.controller.abort();
       const controller = new AbortController();
@@ -142,9 +169,11 @@ export function attemptRequests(send: Send) {
           signal.throwIfAborted();
           return result;
         });
+        return !signal.aborted;
       } catch (error) {
         if (!signal.aborted || signal.reason.name === "TimeoutError")
           throw error;
+        return false;
       } finally {
         clearTimeout(timer);
         // Tasdiq olingach hali kutilayotgan ikkinchi so‘rovni to‘xtatamiz.
@@ -153,6 +182,7 @@ export function attemptRequests(send: Send) {
       }
     },
     cancel() {
+      backlog = undefined;
       for (const { controller } of active.values()) controller.abort();
       active.clear();
     },

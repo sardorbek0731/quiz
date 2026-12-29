@@ -104,6 +104,14 @@ export function StudentPage() {
     return (
       <div>
         <h2>{result.title}</h2>
+        {!!result.unconfirmed?.length && (
+          <p role="alert">
+            {result.unconfirmed.join(", ")}-
+            {result.unconfirmed.length === 1 ? "savoldagi" : "savollardagi"}{" "}
+            oxirgi tanlovingiz saqlangani tasdiqlanmadi. Baholashda serverda
+            saqlangan javoblar ishlatildi.
+          </p>
+        )}
         <FinalScore data={result} />
         <p>
           {result.score === null
@@ -150,7 +158,11 @@ export function StudentPage() {
           testId={result.testId}
           attemptId={result.attemptId}
           onResult={(updated) =>
-            setResult((current) => (current === result ? updated : current))
+            setResult((current) =>
+              current === result
+                ? { ...updated, unconfirmed: current.unconfirmed }
+                : current,
+            )
           }
         />
         <button
