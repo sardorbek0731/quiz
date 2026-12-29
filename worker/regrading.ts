@@ -162,6 +162,7 @@ function afterAllSchedule(test: Fields) {
     test.status,
     test.gradeSet,
     test.keyVersion,
+    ...(test.analysisOpenedAt ? [test.analysisOpenedAt] : []),
   ]);
 }
 
@@ -188,6 +189,7 @@ async function save(
   state: State,
   job: Job,
   writes: unknown[] = [],
+  transaction?: string,
 ) {
   const fields = {
     testId: text(job.testId),
@@ -203,7 +205,7 @@ async function save(
       ? { updateTime: state.saved.updateTime }
       : { exists: false },
   });
-  const result = await firestore(env, "commit", { writes });
+  const result = await firestore(env, "commit", { writes, transaction });
   if (!result.ok) {
     if (result.status === 409 || result.status === 400)
       return "Hisoblash holati o‘zgardi. Kalitni yangilang.";
@@ -271,13 +273,52 @@ export async function confirm(
     !fresh(state, job)
   )
     return stale;
-  job.phase = "running";
-  job.collection = "attempts";
-  job.cursor = undefined;
-  job.progress = emptyReport();
-  job.digest = "";
-  job.confirmedAt = timestamp().timestampValue;
-  return save(env, state, job, [audit(state.root, job)]);
+  // Tasdiqdan oldin boshqa oyna testni o‘zgartirgan yoki o‘quvchi
+  // yangi urinish boshlagan bo‘lishi mumkin. Ikkala versiya ham
+  // "running" yozilguncha shu tranzaksiya bilan himoyalanadi.
+  const changes = state.root + "/attemptChanges/" + job.testId;
+  const response = await firestore(env, "batchGet", {
+    documents: [state.test.name, changes],
+    mask: { fieldPaths: ["status"] },
+    newTransaction: { readWrite: {} },
+  });
+  const rows = response.ok
+    ? ((await response.json()) as {
+        found?: Doc;
+        missing?: string;
+        transaction?: string;
+      }[])
+    : [];
+  const transaction = rows[0]?.transaction;
+  if (!transaction)
+    return "Qayta baholashni tasdiqlab bo‘lmadi. Qayta urinib ko‘ring.";
+  let committed = false;
+  try {
+    const current = rows.find((r) => r.found?.name === state.test.name)?.found;
+    const change = rows.find((r) => r.found?.name === changes)?.found;
+    const unchanged = state.changes
+      ? change?.updateTime === state.changes.updateTime
+      : rows.some((r) => r.missing === changes);
+    if (current?.updateTime !== state.test.updateTime || !unchanged)
+      return stale;
+    job.phase = "running";
+    job.collection = "attempts";
+    job.cursor = undefined;
+    job.progress = emptyReport();
+    job.digest = "";
+    job.confirmedAt = timestamp().timestampValue;
+    const error = await save(
+      env,
+      state,
+      job,
+      [audit(state.root, job)],
+      transaction,
+    );
+    committed = !error;
+    return error;
+  } finally {
+    if (!committed) await firestore(env, "rollback", { transaction });
+  }
 }
 
 async function page(env: WorkerEnv, job: Job) {

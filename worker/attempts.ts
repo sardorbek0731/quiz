@@ -3,6 +3,7 @@ import { firestore } from "./groups";
 import { memberPath, studentCommit } from "./members";
 import type { Env } from "./auth";
 import { usablePermission } from "./permissions";
+import { readRegradeBlock, regradeBlock, regradePath } from "./regradeGuard";
 import { testKindOf, usageGate } from "./questionUsage";
 import { gradeDetails, studentScores } from "./finalScore";
 import {
@@ -122,7 +123,8 @@ async function createAttempt(
   const memberName = `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
   const permissionName = `${root}/permissions/${testId}_${uid}`;
   const name = `${root}/attempts/${testId}_${uid}`;
-  const documents = [test.name, memberName, permissionName, name];
+  const jobName = regradePath(root, testId);
+  const documents = [test.name, memberName, permissionName, name, jobName];
   if (byPermission && test.fields.results?.stringValue === "afterAll")
     documents.push(root + "/attemptChanges/" + testId);
   // Kirish yopilishidan avval boshlangan so‘rov boshqa testning tahlili
@@ -152,6 +154,9 @@ async function createAttempt(
       get(memberName)?.fields.status?.stringValue !== "approved"
     )
       return staleAttempt();
+    // Eski oynadagi tasdiq ruxsatni ishlatib yoki urinishni arxivlab qo‘ymasin.
+    const block = regradeBlock(rows, jobName);
+    if (block) return fail(block.error, block.status);
     const now = Date.now();
     const checked = entry(test, testId, uid, previous, slot, now);
     const { permission } = checked;
@@ -358,6 +363,10 @@ export async function startAttempt(
     const mode = permission ? "full" : timingMode(test);
     const deadline = initialDeadline(test, mode, now);
     if (preview) {
+      if (permission) {
+        const block = await readRegradeBlock(env, regradePath(root, testId));
+        if (block) return fail(block.error, block.status);
+      }
       return Response.json({
         startRevision: revision,
         scorePolicy: scorePolicyOf(test),

@@ -14,6 +14,7 @@ import { gradeExpired } from "./grading";
 import type { Env } from "./auth";
 import { answersClosed } from "./timing";
 import { isReleased, resultWait } from "./resultRelease";
+import { readRegradeBlock, regradePath } from "./regradeGuard";
 import { finalScores } from "./finalScore";
 import { analysisReview } from "./analysisRelease";
 import { analysisLocked, analysisModeOf } from "./analysisPolicy";
@@ -54,11 +55,9 @@ export async function handleResults(
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
-  async function read(path: string, fieldPaths?: string[], readTime?: string) {
+  async function readTest() {
     const response = await firestore(env, "batchGet", {
-      readTime,
-      documents: [`${root}/${path}`],
-      ...(fieldPaths && { mask: { fieldPaths } }),
+      documents: [`${root}/tests/${testId}`],
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
     const [row] = (await response.json()) as {
@@ -74,7 +73,7 @@ export async function handleResults(
     );
   }
 
-  const testDoc = effectiveTest(await read(`tests/${testId}`));
+  const testDoc = effectiveTest(await readTest());
   if (
     testDoc?.fields.teacherId.stringValue !== teacherId ||
     testDoc.fields.status.stringValue === "draft"
@@ -179,18 +178,18 @@ export async function handleResults(
   const readFields = async (
     collection: "attemptHistory" | "permissionHistory" | "attemptFlags",
   ) => (await testDocuments(env, testId, collection, scope)).map(fieldsOf);
-  const [history, slots, archivedPermissions, flags, job] = await Promise.all([
+  const manual = test.results?.stringValue === "manual";
+  const [history, slots, archivedPermissions, flags, block] = await Promise.all([
     readFields("attemptHistory"),
     testDocuments(env, testId, "permissions", scope),
     readFields("permissionHistory"),
     readFields("attemptFlags"),
-    analysisModeOf(test) !== "closed" && !analysisLocked(test)
-      ? read("regradeJobs/" + testId, ["status"], scope.readTime)
+    manual || (analysisModeOf(test) !== "closed" && !analysisLocked(test))
+      ? readRegradeBlock(env, regradePath(root, testId), scope.readTime)
       : undefined,
   ]);
   const permissions = slots.map(fieldsOf);
 
-  const manual = test.results?.stringValue === "manual";
   if (
     test.results?.stringValue !== "afterAll" &&
     [...current, ...history].some(
@@ -322,7 +321,7 @@ export async function handleResults(
 
   const review = manual
     ? {
-        ...(await manualReview(testDoc, attempts, now)),
+        ...(await manualReview(testDoc, attempts, now, block?.error)),
         groupSize: approved.length,
         absent: students.filter(
           (s) => !s.removed && s.state === "notStarted" && !s.historyCount,
@@ -342,7 +341,7 @@ export async function handleResults(
       testDoc,
       attempts,
       slots,
-      job?.fields.status?.stringValue === "running",
+      block?.error,
       keyReady,
       scope,
     ),

@@ -2,6 +2,7 @@ import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore, type ReadScope } from "./groups";
 import { resultReleased, testWrites } from "./releaseRounds";
+import { regradeBlock, regradePath } from "./regradeGuard";
 import { answersClosed } from "./timing";
 import {
   currentGrade,
@@ -111,6 +112,7 @@ export async function manualReview(
   test: ResultDoc,
   attempts: ResultDoc[],
   now = Date.now(),
+  regradeReason?: string,
 ) {
   const fields = test.fields;
   let active = 0,
@@ -133,6 +135,7 @@ export async function manualReview(
   let reason: string | null = null;
   if (fields.status.stringValue !== "published")
     reason = "Test bekor qilingan.";
+  else if (regradeReason) reason = regradeReason;
   else if (!(Date.parse(fields.closesAt?.timestampValue ?? "") <= now))
     reason = "Natijalarni testga kirish yopilgach e'lon qilish mumkin.";
   else if (active)
@@ -184,12 +187,14 @@ export async function publishManualResults(
 
   // So'rovga hali tushmagan yangi urinish ham tekshiruvni eskirtiradi.
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+  const jobName = regradePath(root, testId);
   const gate = await firestore(env, "batchGet", {
     newTransaction: { readWrite: {} },
-    documents: [`${root}/attemptChanges/${testId}`],
+    documents: [`${root}/attemptChanges/${testId}`, jobName],
+    mask: { fieldPaths: ["status"] },
   });
   const rows = gate.ok
-    ? ((await gate.json()) as { transaction?: string }[])
+    ? ((await gate.json()) as { transaction?: string; found?: GradeDoc }[])
     : [];
   const transaction = rows[0]?.transaction;
   if (!transaction)
@@ -199,6 +204,9 @@ export async function publishManualResults(
     );
   let committed = false;
   try {
+    const block = regradeBlock(rows, jobName);
+    if (block)
+      return Response.json({ error: block.error }, { status: block.status });
     const docs = await testDocuments(env, testId, "attempts", { transaction });
     const review = await manualReview(test, docs);
     if (review.reason) return conflict(review.reason);

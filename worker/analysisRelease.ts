@@ -1,5 +1,6 @@
 import { effectiveTest, testWrites } from "./releaseRounds";
 import { groupKeyReady } from "./gradeReadiness";
+import { regradeBlock } from "./regradeGuard";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore, type ReadScope } from "./groups";
@@ -30,7 +31,7 @@ export async function analysisReview(
   test: Doc,
   attempts: Doc[],
   slots: Doc[],
-  running: boolean,
+  regradeReason: string | undefined,
   keyReady: boolean | null,
   scope: ReadScope,
 ) {
@@ -45,7 +46,7 @@ export async function analysisReview(
     if (mode === "closed") return "Test uchun javoblar tahlili yopiq.";
     if (!(Date.parse(fields.closesAt?.timestampValue ?? "") <= now))
       return "Testga kirish yopilishini kuting.";
-    if (running) return "Kalit bo‘yicha qayta baholash tugashini kuting.";
+    if (regradeReason) return regradeReason;
     if (keyReady === null) return keyUnavailable;
     if (!keyReady) return "Baholar va javob kaliti versiyasi mos emas.";
     const grades = attempts.map((doc) => currentGrade(fields, doc.fields));
@@ -141,7 +142,8 @@ export async function openAnalysis(
       analysisLocked(test.fields)
     )
       return fail(stale);
-    const job = rows.find((row) => row.found?.name === paths[3])?.found;
+    const block = regradeBlock(rows, paths[3]);
+    if (block) return fail(block.error, block.status);
     const keyReady = await groupKeyReady(env, testId, test.fields, {
       transaction,
     }).catch(() => null);
@@ -154,7 +156,7 @@ export async function openAnalysis(
       test,
       attempts,
       permissions,
-      job?.fields.status?.stringValue === "running",
+      undefined,
       keyReady,
       scope,
     );

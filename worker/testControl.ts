@@ -4,6 +4,7 @@ import type { Env } from "./auth";
 import { reopeningFields, timingMode } from "./timing";
 import { validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
+import { regradeBlock, regradePath } from "./regradeGuard";
 import { usageGate, usageChange, exposureError } from "./questionUsage";
 import type { GradeDoc } from "./grades";
 import { preserveRound, retryRelease } from "./resultRelease";
@@ -33,16 +34,17 @@ export async function controlTest(
   } | null;
   const action = body?.action;
   const extending = action === "extend";
+  const jobName = regradePath(root, id);
   const found = await firestore(env, "batchGet", {
     documents: [
       root + "/tests/" + id,
       ...(extending
-        ? [usageGate(root, teacherId), root + "/attemptChanges/" + id]
+        ? [usageGate(root, teacherId), root + "/attemptChanges/" + id, jobName]
         : []),
     ],
     ...(extending && { newTransaction: { readWrite: {} } }),
   });
-  if (!found.ok) throw new Error("Firestore o'qilmadi");
+  if (!found.ok) return fail("Test holatini tekshirib bo‘lmadi.", 503);
   const rows = (await found.json()) as {
     found?: GradeDoc;
     transaction?: string;
@@ -70,6 +72,8 @@ export async function controlTest(
       }
       fields.closesAt = { timestampValue: new Date(Date.now()).toISOString() };
     } else if (action === "extend") {
+      const block = regradeBlock(rows, jobName);
+      if (block) return fail(block.error, block.status);
       if (typeof body?.closesAt !== "string" || !validTime(body.closesAt))
         return fail("Yopilish vaqti noto'g'ri");
       const closesAt = new Date(body.closesAt);
