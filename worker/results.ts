@@ -168,14 +168,14 @@ export async function handleResults(
     if (expired.length && !keyReady) gradingDeferred = true;
     else if (expired.length) {
       try {
-        await gradeExpired(env, testId, expired);
+        // Yangi baholarga eski jadvalni qo‘llamaymiz. O‘zgarmagan
+        // tekshiruv belgisi uchun butun hisobotni qayta yuklamaymiz.
+        if (await gradeExpired(env, testId, expired))
+          return handleResults(request, env, teacherId, false);
       } catch {
         gradingDeferred = true;
         console.warn("Natijalar oynasida avtomatik baholash kechiktirildi.");
       }
-      // Yangi baholarga eski jadvalni qo‘llamaymiz. Hisobot bir marta qayta o‘qiladi.
-      if (!gradingDeferred)
-        return handleResults(request, env, teacherId, false);
     }
   }
 

@@ -601,3 +601,340 @@ test("scheduled grading races a student read without double grading", async (t) 
   assert.equal(f.db.get(path(id)).updateTime, rev);
   assert.equal(data(f, id).score.integerValue, "1");
 });
+
+test("a failed backlog count cannot prevent grading or invent an empty queue", async (t) => {
+  const { f, id } = await start(t);
+  await tick();
+  const students = copyStudents(f, id, 301);
+  const send = globalThis.fetch;
+  const log = queueLog(t);
+  let counts = 0;
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (url.endsWith(":runAggregationQuery")) {
+      counts++;
+      return Response.json({}, { status: 503 });
+    }
+    return send(url, init);
+  });
+  f.at("11:01");
+  await tick();
+  assert.equal(counts, 1);
+  assert.equal(log().ready, null);
+  assert.equal(log().graded, 300);
+  f.at("11:02");
+  await tick();
+  assert.equal(counts, 1);
+  assert.ok(students.every((get) => get().score));
+});
+
+test("mixed tests cap content reads per transaction and keep unprocessed attempts queued", async (t) => {
+  const { f, id } = await start(t);
+  await tick();
+  const ids = [id];
+  for (let i = 1; i < 125; i++) {
+    const other = crypto.randomUUID();
+    for (const collection of ["tests", "testContent", "testKeys"]) {
+      f.db.put(
+        collection + "/" + other,
+        f.db.get(collection + "/" + id).fields,
+      );
+    }
+    f.db.put(path(other), {
+      ...data(f, id),
+      testId: { stringValue: other },
+      attemptId: { stringValue: crypto.randomUUID() },
+    });
+    ids.push(other);
+  }
+  const send = globalThis.fetch;
+  const sizes = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.newTransaction)
+      sizes.push(
+        body.documents.filter((name) => name.includes("/testContent/")).length,
+      );
+    return send(url, init);
+  });
+  f.at("11:01");
+  await tick();
+  assert.deepEqual(sizes, [20, 20, 20, 20, 20, 20]);
+  assert.equal(ids.filter((id) => data(f, id).nextGradeAt).length, 5);
+  f.at("11:02");
+  await tick();
+  assert.ok(ids.every((id) => data(f, id).score.integerValue === "1"));
+});
+
+test("separate shortened tests each get a page before any gets a second one", async (t) => {
+  const f = await setup(t, "instant");
+  const ids = [
+    await f.make("fixed"),
+    await f.make("fixed"),
+    await f.make("fixed"),
+  ];
+  f.at("10:55");
+  const groups = [];
+  for (const id of ids) {
+    await ok(await f.start(id));
+    groups.push(copyStudents(f, id, 150));
+  }
+  await tick();
+  f.at("10:56");
+  for (const id of ids) await ok(await f.edit(id, "10:57"));
+  f.at("10:58");
+  await tick();
+  for (const group of groups)
+    assert.equal(group.filter((get) => get().score).length, 100);
+  f.at("10:59");
+  await tick();
+  assert.ok(groups.flat().every((get) => get().score.integerValue === "0"));
+});
+
+test("simultaneous ticks in one worker share the queue and independent workers cannot grade twice", async (t) => {
+  const { f, id } = await start(t);
+  await tick();
+  f.at("11:01");
+  const send = globalThis.fetch;
+  let reads = 0,
+    saved = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.structuredQuery?.from[0].collectionId === "attempts") reads++;
+    const response = await send(url, init);
+    if (response.ok && body.writes?.some((w) => w.update?.fields.score))
+      saved++;
+    return response;
+  });
+  await Promise.all([
+    tick(),
+    tick(),
+    worker.scheduled(
+      { cron: "* * * * *", scheduledTime: Date.now() },
+      { ...env },
+    ),
+  ]);
+  assert.equal(reads, 2);
+  assert.equal(saved, 1);
+  assert.equal(data(f, id).score.integerValue, "1");
+});
+
+for (const failure of ["temporary", "lost confirmation", "partial read"]) {
+  test(
+    "a fresh transaction recovers a " +
+      failure +
+      " without duplicating the grade",
+    async (t) => {
+      const { f, id } = await start(t);
+      await tick();
+      f.at("11:01");
+      const send = globalThis.fetch;
+      const log = queueLog(t);
+      let disturbed = false,
+        writes = 0;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const body = JSON.parse(init.body);
+        if (!disturbed && body.newTransaction && failure === "partial read") {
+          disturbed = true;
+          const rows = await (await send(url, init)).json();
+          return Response.json(rows.slice(0, -1));
+        }
+        if (!body.writes?.some((w) => w.update?.fields.score))
+          return send(url, init);
+        if (!disturbed) {
+          disturbed = true;
+          if (failure === "lost confirmation") {
+            assert.ok((await send(url, init)).ok);
+            writes++;
+            throw new TypeError("disconnected");
+          }
+          return Response.json({}, { status: 503 });
+        }
+        writes++;
+        return send(url, init);
+      });
+      await tick();
+      assert.ok(disturbed);
+      assert.equal(log().retries, 1);
+      assert.equal(writes, 1);
+      assert.equal(data(f, id).score.integerValue, "1");
+      assert.equal(data(f, id).submittedAt.timestampValue, iso("11:00"));
+    },
+  );
+}
+
+test("persistent contention is bounded and does not stop the later pages", async (t) => {
+  const { f, id } = await start(t);
+  const students = copyStudents(f, id, 201);
+  await tick();
+  f.at("11:01");
+  const log = queueLog(t);
+  const send = globalThis.fetch;
+  const blocked = t.mock.method(globalThis, "fetch", (url, init) => {
+    if (
+      url.endsWith(":commit") &&
+      JSON.parse(init.body).writes.some((w) =>
+        w.update?.name.endsWith(path(id)),
+      )
+    )
+      return Response.json({}, { status: 409 });
+    return send(url, init);
+  });
+  await assert.rejects(tick, AggregateError);
+  assert.equal(log().splits, 1);
+  assert.equal(log().retries, 1);
+  assert.equal(log().failures, 1);
+  assert.equal(students.filter((get) => get().score).length, 151);
+  assert.equal((await f.review(id)).gradingDeferred, true);
+  blocked.mock.restore();
+  f.at("11:02");
+  await tick();
+  assert.ok(students.every((get) => get().score?.integerValue === "1"));
+});
+
+test("the saved scan cursor survives a lost response without skipping any attempt", async (t) => {
+  const { f, id } = await start(t);
+  const students = copyStudents(f, id, 130);
+  await tick();
+  f.at("10:56");
+  await ok(await f.edit(id, "10:57"));
+  f.at("10:58");
+  const send = globalThis.fetch;
+  let lost = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const result = await send(url, init);
+    if (
+      !lost &&
+      url.endsWith(":commit") &&
+      JSON.parse(init.body).writes.some((w) =>
+        w.update?.name.includes("/gradingScans/"),
+      )
+    ) {
+      lost = true;
+      assert.ok(result.ok);
+      return Response.json({}, { status: 503 });
+    }
+    return result;
+  });
+  await tick();
+  assert.ok(lost);
+  const first = f.db.get(path(id)).updateTime;
+  f.at("10:59");
+  await tick();
+  assert.equal(f.db.get(path(id)).updateTime, first);
+  assert.ok(
+    students.every((get) => get().submittedAt.timestampValue === iso("10:57")),
+  );
+});
+
+function queueLog(t) {
+  const logs = [];
+  t.mock.method(console, "info", (s) => logs.push(JSON.parse(s)));
+  return () => logs.findLast((row) => row.event === "grading_queue");
+}
+
+test("an extension during the first commit does not delay the other 299 grades", async (t) => {
+  const { f, id } = await start(t);
+  const students = copyStudents(f, id, 300);
+  await tick();
+  f.at("11:01");
+  const log = queueLog(t);
+  const send = globalThis.fetch;
+  let extended = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (!extended && url.endsWith(":commit")) {
+      extended = true;
+      await ok(await f.extra(id, 10));
+    }
+    return send(url, init);
+  });
+  await tick();
+  assert.equal(students[0]().status.stringValue, "active");
+  assert.ok(
+    students.slice(1).every((get) => get().score?.integerValue === "1"),
+  );
+  assert.equal(log().graded, 299);
+  assert.equal(log().conflicts, 1);
+});
+
+test("a bad schedule stays under review without blocking another test", async (t) => {
+  const f = await setup(t, "manual");
+  const ids = [
+    await f.make("fixed"),
+    await f.make("fixed"),
+    await f.make("fixed"),
+  ];
+  f.at("10:55");
+  for (const id of ids) await ok(await f.start(id));
+  delete f.db.get("tests/" + ids[0]).fields.duration;
+  f.db.get("tests/" + ids[1]).fields.scheduleBoundary = {
+    mapValue: { fields: {} },
+  };
+  f.at("11:01");
+  await tick();
+  for (const id of ids.slice(0, 2)) {
+    assert.equal(data(f, id).needsGradeReview.booleanValue, true);
+    assert.equal(data(f, id).score, undefined);
+  }
+  assert.equal(data(f, ids[2]).score.integerValue, "0");
+});
+
+test("review retries back off, report reads do not postpone them and a repair grades immediately", async (t) => {
+  const { f, id } = await start(t);
+  const order = data(f, id).order;
+  delete data(f, id).order;
+  let at = 1;
+  for (const delay of [1, 5, 15, 60, 60]) {
+    f.at("11:00", at * minute);
+    await tick();
+    const doc = f.db.get(path(id));
+    at += delay;
+    assert.equal(
+      Date.parse(doc.fields.nextGradeAt.timestampValue),
+      Date.parse(iso("11:00")) + at * minute,
+    );
+    f.at("11:00", at * minute - 1);
+    await tick();
+    const report = await f.review(id);
+    assert.equal(report.manual.ungraded, 1);
+    assert.equal(f.db.get(path(id)).updateTime, doc.updateTime);
+  }
+  data(f, id).order = order;
+  const report = await f.review(id);
+  assert.equal(report.manual.graded, 1);
+  const sheet = data(f, id);
+  assert.equal(sheet.score.integerValue, "1");
+  for (const key of ["needsGradeReview", "gradeRetry", "nextGradeAt"])
+    assert.equal(sheet[key], undefined);
+});
+
+test("a shortened window can use three pages in a single tick", async (t) => {
+  const { f, id } = await start(t);
+  const students = copyStudents(f, id, 305);
+  await tick();
+  f.at("10:56");
+  await ok(await f.edit(id, "10:57"));
+  f.at("10:58");
+  await tick();
+  assert.equal(students.filter((get) => get().score).length, 300);
+  f.at("10:59");
+  await tick();
+  assert.ok(
+    students.every((get) => get().submittedAt.timestampValue === iso("10:57")),
+  );
+});
+
+test("a wave of 1000 logs queue depth and oldest delay without loading every sheet", async (t) => {
+  const { f, id } = await start(t);
+  await tick();
+  const students = copyStudents(f, id, 1000);
+  const log = queueLog(t);
+  for (let i = 1; i <= 4; i++) {
+    f.at("11:00", i * minute);
+    await tick();
+    assert.equal(log().ready, 1000 - (i - 1) * 300);
+    assert.equal(log().oldestReadyMs, i * minute - 5000);
+    assert.equal(log().graded, i === 4 ? 100 : 300);
+    assert.ok(!JSON.stringify(log()).includes(id));
+  }
+  assert.ok(students.every((get) => get().score?.integerValue === "1"));
+});

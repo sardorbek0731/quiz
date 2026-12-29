@@ -2,7 +2,7 @@ import { effectiveTest } from "./releaseRounds";
 import type { Env } from "./auth";
 import { readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 import {
   gradeAttempt,
   markGradeReview,
@@ -12,7 +12,6 @@ import { gradingTime } from "./timing";
 import { gradingKey, type GradingKey } from "./evaluation";
 
 type WorkerEnv = Env & ServiceEnv;
-type Candidate = Pick<Doc, "name" | "fields">;
 const batchSize = 100;
 const root = (env: WorkerEnv) =>
   `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -20,11 +19,75 @@ const timestamp = (ms: number) => ({
   timestampValue: new Date(ms).toISOString(),
 });
 
+const pages = 3;
+const maxTests = 20;
+const maxBatches = 6;
+const counters = () => ({
+  graded: 0,
+  deferred: 0,
+  conflicts: 0,
+  retries: 0,
+  splits: 0,
+  oldestDueMs: 0,
+  invalid: 0,
+  changed: 0,
+});
+type Stats = ReturnType<typeof counters>;
+
+class Conflict extends Error {}
+class TemporaryError extends Error {}
+
+async function request(env: WorkerEnv, action: string, body: unknown) {
+  const response = await firestore(env, action, body).catch((error) => {
+    if (error instanceof TypeError)
+      throw new TemporaryError("Baholashda aloqa uzildi");
+    throw error;
+  });
+  if (response.ok) return response;
+  if (
+    response.status === 409 ||
+    response.status === 412 ||
+    (response.status === 400 &&
+      (
+        (await response.json().catch(() => null)) as {
+          error?: { status?: string };
+        } | null
+      )?.error?.status === "FAILED_PRECONDITION")
+  )
+    throw new Conflict("Baholash vaqtida ma’lumot o‘zgardi");
+  if (response.status >= 500 || response.status === 429)
+    throw new TemporaryError("Baholash xizmati vaqtincha ishlamayapti");
+  throw new Error("Baholash so‘rovi bajarilmadi: " + response.status);
+}
+
+// Qayta urinish butun tranzaksiyani yangidan boshlaydi. Bir chaqiruvda
+// ko‘pi bilan uchta qo‘shimcha urinish, bitta ish uchun esa bittadan.
+async function retry<T>(
+  stats: Stats,
+  run: (again: boolean) => Promise<T>,
+  background = true,
+) {
+  for (let pass = 0; ; pass++) {
+    try {
+      return await run(pass > 0);
+    } catch (error) {
+      if (error instanceof Conflict) stats.conflicts++;
+      else if (!background || !(error instanceof TemporaryError)) throw error;
+      if (pass || stats.retries >= 3) throw error;
+      stats.retries++;
+    }
+  }
+}
+
 async function query(env: WorkerEnv, structuredQuery: unknown) {
-  const response = await firestore(env, "runQuery", { structuredQuery });
-  if (!response.ok) throw new Error("Baholash navbati o'qilmadi");
-  const rows = (await response.json()) as { document?: Doc }[];
-  return rows.flatMap((row) => (row.document ? [row.document] : []));
+  const response = await request(env, "runQuery", { structuredQuery });
+  const rows = await firestoreRows<{ document?: Doc; readTime?: string }>(
+    response,
+  );
+  return {
+    docs: rows.flatMap((row) => (row.document ? [row.document] : [])),
+    readTime: rows.at(-1)?.readTime,
+  };
 }
 
 const selection = {
@@ -32,46 +95,160 @@ const selection = {
     (fieldPath) => ({ fieldPath }),
   ),
 };
-function due(
+
+// Hisoblash uchun javob varaqalari olinmaydi. Chegaradan oshgandagina
+// bir xil vaqtdagi indeks bo‘yicha qo‘shimcha count so‘rovi kerak.
+async function due(
   env: WorkerEnv,
-  collectionId: string,
-  fieldPath: string,
+  collectionId: "attempts" | "gradingScans",
   limit: number,
+  stats: Stats,
 ) {
+  const fieldPath = collectionId === "attempts" ? "nextGradeAt" : "dueAt";
   const field = { fieldPath };
-  return query(env, {
+  const now = Date.now();
+  const filter = {
     from: [{ collectionId }],
-    ...(collectionId === "attempts" && { select: selection }),
     where: {
-      fieldFilter: {
-        field,
-        op: "LESS_THAN_OR_EQUAL",
-        value: timestamp(Date.now()),
-      },
+      fieldFilter: { field, op: "LESS_THAN_OR_EQUAL", value: timestamp(now) },
     },
-    orderBy: [{ field, direction: "ASCENDING" }],
-    limit,
-  });
+  };
+  const { docs, readTime } = await retry(stats, () =>
+    query(env, {
+      ...filter,
+      ...(collectionId === "attempts" && { select: selection }),
+      orderBy: [{ field, direction: "ASCENDING" }],
+      limit: limit + 1,
+    }),
+  );
+  let count: number | null = docs.length;
+  if (docs.length > limit) {
+    count = null;
+    try {
+      const result = await firestore(env, "runAggregationQuery", {
+        readTime,
+        structuredAggregationQuery: {
+          structuredQuery: filter,
+          aggregations: [{ alias: "ready", count: {} }],
+        },
+      });
+      const rows = await firestoreRows<{
+        result?: { aggregateFields?: { ready?: { integerValue?: string } } };
+      }>(result);
+      const total = Number(
+        rows[0]?.result?.aggregateFields?.ready?.integerValue,
+      );
+      if (Number.isSafeInteger(total) && total >= docs.length) count = total;
+    } catch {
+      // Statistika ishlamasa ham tayyor urinishlar baholanadi.
+    }
+  }
+  const first = docs[0]?.fields[fieldPath]?.timestampValue;
+  return {
+    docs: docs.slice(0, limit),
+    count,
+    age: first ? now - Date.parse(first) : 0,
+  };
 }
 
-// Jadval uzaygan yoki kalit vaqtincha yo'q bo'lsa, navbatdagi boshqa
-// o'quvchilarni to'smasdan keyingi tekshiruv vaqtini belgilaymiz.
+// Bir xil test kaliti va matni paketga faqat bir marta kiradi.
+// Ko‘p test aralashganida bitta tranzaksiyada 100 ta matnni yuklamaymiz.
+function pageOf(rows: Doc[]) {
+  const tests = new Set<string>();
+  let size = 0;
+  for (const row of rows) {
+    const id = row.fields.testId?.stringValue;
+    if (id) tests.add(id);
+    if (tests.size > maxTests || size === batchSize) break;
+    size++;
+  }
+  return rows.slice(0, size);
+}
+
+// Muddat uzaygan yoki urinish navbatdan chiqqan bo‘lsa, eski qayta
+// urinish oralig‘i yangi muddatga o‘tmaydi.
 function reschedule(doc: Doc, when?: number) {
   return {
     update: {
       name: doc.name,
       fields: when === undefined ? {} : { nextGradeAt: timestamp(when) },
     },
-    updateMask: { fieldPaths: ["nextGradeAt"] },
+    updateMask: {
+      fieldPaths: [
+        "nextGradeAt",
+        ...(doc.fields.gradeRetry ? ["gradeRetry"] : []),
+      ],
+    },
     currentDocument: { updateTime: doc.updateTime },
   };
 }
 
-// Dastlabki ro'yxat faqat nomzodlarni tanlaydi. Haqiqiy javob, muddat,
-// test holati va kalit bitta tranzaksiyada qayta o'qiladi.
+type Batch = {
+  base: string;
+  docs: Map<string, Doc>;
+  keys: Map<string, GradingKey | undefined>;
+  now: number;
+  stats: Stats;
+  background: boolean;
+};
+
+// Hisoblash faqat tranzaksiyada qayta o‘qilgan hujjatlarga tayanadi.
+// Noto‘g‘ri jadval yoki varaq boshqa o‘quvchilarning yozuvini to‘xtatmaydi.
+function plan(doc: Doc, batch: Batch) {
+  const { base, docs, keys, now, stats, background } = batch;
+  const fields = doc.fields;
+  const id = fields.testId?.stringValue;
+  const test = docs.get(`${base}/tests/${id}`);
+  if (
+    fields.status?.stringValue !== "active" ||
+    test?.fields?.status?.stringValue === "cancelled"
+  ) {
+    return fields.nextGradeAt ? reschedule(doc) : undefined;
+  }
+  const next = Date.parse(fields.nextGradeAt?.timestampValue ?? "");
+  try {
+    if (id && test?.fields.status?.stringValue === "published") {
+      const current = effectiveTest(test);
+      const when = gradingTime(current.fields, fields);
+      if (Number.isFinite(when)) {
+        if (when > now)
+          return next === when ? undefined : reschedule(doc, when);
+        stats.oldestDueMs = Math.max(stats.oldestDueMs, now - when);
+        if (!keys.has(id))
+          keys.set(
+            id,
+            gradingKey(
+              current.fields,
+              docs.get(`${base}/testKeys/${id}`)?.fields,
+              docs.get(`${base}/testContent/${id}`)?.fields,
+            ),
+          );
+        const key = keys.get(id);
+        const grade = key && gradeAttempt(doc, key, current);
+        if (grade) return grade;
+      }
+    }
+  } catch {
+    // Bu yerda faqat o‘qilgan ma’lumot hisoblanadi. Firestore xatolari
+    // bundan tashqarida qayta ishlanadi va tekshiruv belgisi yozilmaydi.
+    stats.invalid++;
+  }
+  // Hisobot qayta ochilganda tuzatilgan varaq darhol baholanadi,
+  // nosoz varaqning allaqachon belgilangan vaqti esa surilmaydi.
+  if (
+    fields.needsGradeReview?.booleanValue &&
+    Number.isFinite(next) &&
+    (!background || next > now)
+  )
+    return;
+  return markGradeReview(doc, now);
+}
+
 async function gradeBatch(
   env: WorkerEnv,
-  candidates: Candidate[],
+  candidates: Doc[],
+  stats: Stats,
+  background: boolean,
   progress?: unknown,
 ) {
   const documents = new Set<string>();
@@ -86,117 +263,138 @@ async function gradeBatch(
   }
   let transaction: string | undefined;
   const docs = new Map<string, Doc>();
-  if (documents.size) {
-    const response = await firestore(env, "batchGet", {
-      documents: [...documents],
-      newTransaction: { readWrite: {} },
-    });
-    if (!response.ok) throw new Error("Baholash ma'lumotlari olinmadi");
-    const rows = (await response.json()) as {
-      transaction?: string;
-      found?: Doc;
-    }[];
-    transaction = rows[0]?.transaction;
-    if (!transaction) throw new Error("Baholash tranzaksiyasi boshlanmadi");
-    for (const { found } of rows) if (found) docs.set(found.name, found);
-  }
 
   let committed = false;
   try {
+    if (documents.size) {
+      const response = await request(env, "batchGet", {
+        documents: [...documents],
+        newTransaction: { readWrite: {} },
+      });
+      const rows = (await response.json()) as {
+        transaction?: string;
+        found?: Doc;
+        missing?: string;
+        error?: unknown;
+      }[];
+      transaction = rows[0]?.transaction;
+      if (!transaction)
+        throw new TemporaryError("Baholash tranzaksiyasi boshlanmadi");
+      for (const { found, missing, error } of rows) {
+        if (error)
+          throw new TemporaryError("Baholash ma’lumotlari to‘liq olinmadi");
+        if (found) docs.set(found.name, found);
+        if (found || missing) documents.delete(found?.name ?? missing!);
+      }
+      if (documents.size)
+        throw new TemporaryError("Baholash hujjatlari yetishmayapti");
+    }
+
     const writes: unknown[] = [];
-    const byTest = new Map<string, GradingKey | undefined>();
-    const now = Date.now();
-    let deferred = 0;
-    for (const { name, fields } of candidates) {
+    const batch: Batch = {
+      base,
+      docs,
+      keys: new Map(),
+      now: Date.now(),
+      stats,
+      background,
+    };
+    let graded = 0,
+      deferred = 0;
+    for (const { name, fields, updateTime } of candidates) {
       const doc = docs.get(name);
-      if (!doc || readAttemptId(fields) !== readAttemptId(doc.fields)) continue;
-      if (doc.fields.status?.stringValue !== "active") {
-        if (doc.fields.nextGradeAt) writes.push(reschedule(doc));
+      if (doc?.updateTime !== updateTime) stats.changed++;
+      if (!doc?.fields || readAttemptId(fields) !== readAttemptId(doc.fields))
         continue;
-      }
-      const id = doc.fields.testId?.stringValue;
-      const testDoc = effectiveTest(docs.get(`${base}/tests/${id}`));
-      const test = testDoc?.fields;
-      if (test?.status?.stringValue === "cancelled") {
-        if (doc.fields.nextGradeAt) writes.push(reschedule(doc));
-        continue;
-      }
-      const when =
-        test?.status?.stringValue === "published"
-          ? gradingTime(test, doc.fields)
-          : NaN;
-      if (when > now) {
-        if (Date.parse(doc.fields.nextGradeAt?.timestampValue ?? "") !== when)
-          writes.push(reschedule(doc, when));
-        continue;
-      }
-      if (test && id && !byTest.has(id)) {
-        byTest.set(
-          id,
-          gradingKey(
-            test,
-            docs.get(`${base}/testKeys/${id}`)?.fields,
-            docs.get(`${base}/testContent/${id}`)?.fields,
-          ),
-        );
-      }
-      const keys = id && byTest.get(id);
-      const grade =
-        Number.isFinite(when) && testDoc && keys
-          ? gradeAttempt(doc, keys, testDoc)
-          : undefined;
-      if (grade) writes.push(grade);
-      else {
-        writes.push(markGradeReview(doc, now + 60_000));
-        deferred++;
-      }
+      const write = plan(doc, batch);
+      if (!write) continue;
+      if ("score" in write.update.fields) graded++;
+      if ("needsGradeReview" in write.update.fields) deferred++;
+      writes.push(write);
     }
     if (progress) writes.push(progress);
-    if (!writes.length) return true;
-    const result = await firestore(env, "commit", { writes, transaction });
-    committed = result.ok;
-    if (result.status === 409) return false;
-    if (!committed) throw new Error("Baholash saqlanmadi");
-    if (deferred)
-      console.warn(
-        JSON.stringify({ event: "grading_deferred", count: deferred }),
-      );
-    return true;
+    if (!writes.length) return;
+    const result = await request(env, "commit", { writes, transaction });
+    committed = true;
+    stats.graded += graded;
+    stats.deferred += deferred;
+    if (progress) {
+      const saved = (await result.json()) as {
+        writeResults?: { updateTime?: string }[];
+      };
+      return saved.writeResults?.at(-1)?.updateTime;
+    }
   } finally {
     if (transaction && !committed)
-      await firestore(env, "rollback", { transaction });
+      await firestore(env, "rollback", { transaction }).catch(() => {});
   }
 }
 
-// O'qituvchi oynasi ham fon vazifasi bilan bir xil yo'ldan baholaydi.
+// Bir xil hujjat qayta-qayta o‘zgarsa, paketni bir marta bo‘lamiz.
+// Cheksiz bo‘linish ham, bir urinish uchun yangi urinishni baholash ham yo‘q.
+async function gradePages(
+  env: WorkerEnv,
+  rows: Doc[],
+  stats: Stats,
+  background: boolean,
+) {
+  const errors: unknown[] = [];
+  let batches = 0;
+  while (rows.length && batches++ < maxBatches) {
+    const page = pageOf(rows);
+    rows = rows.slice(page.length);
+    try {
+      await retry(
+        stats,
+        () => gradeBatch(env, page, stats, background),
+        background,
+      );
+    } catch (error) {
+      if (!(error instanceof Conflict)) throw error;
+      if (page.length < 2 || stats.splits >= 1) {
+        errors.push(error);
+        continue;
+      }
+      stats.splits++;
+      const mid = Math.ceil(page.length / 2);
+      for (const part of [page.slice(0, mid), page.slice(mid)]) {
+        try {
+          await gradeBatch(env, part, stats, background);
+        } catch (partError) {
+          if (partError instanceof Conflict) stats.conflicts++;
+          errors.push(partError);
+        }
+      }
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Baholashda ziddiyat");
+}
+
+// O‘qituvchi oynasi ham fon vazifasi bilan bir xil yo‘ldan baholaydi.
 export async function gradeExpired(
   env: WorkerEnv,
   testId: string,
   attempts: Doc[],
 ) {
-  for (
-    let i = 0;
-    i < Math.min(attempts.length, 3 * batchSize);
-    i += batchSize
-  ) {
-    const batch = attempts.slice(i, i + batchSize).map(({ name, fields }) => ({
-      name,
-      fields: { ...fields, testId: { stringValue: testId } },
-    }));
-    if (!(await gradeBatch(env, batch))) break;
-  }
+  const stats = counters();
+  const selected = attempts.slice(0, pages * batchSize).map((doc) => ({
+    ...doc,
+    fields: { ...doc.fields, testId: { stringValue: testId } },
+  }));
+  await gradePages(env, selected, stats, false);
+  return stats.graded + stats.deferred + stats.changed > 0;
 }
 
 // Eski faol urinishlar bir marta, qisqartirilgan jadval esa faqat
 // o'sha test doirasida ko'riladi. Davom etish nuqtasi baholar bilan saqlanadi.
-async function scanPage(env: WorkerEnv, job: Doc | undefined) {
+async function scanPage(env: WorkerEnv, job: Doc | undefined, stats: Stats) {
   const id = job?.fields.testId?.stringValue;
   const cursor = job?.fields.cursor?.stringValue;
   const equals = (fieldPath: string, stringValue: string) => ({
     fieldFilter: { field: { fieldPath }, op: "EQUAL", value: { stringValue } },
   });
   const active = equals("status", "active");
-  const rows = await query(env, {
+  const { docs: rows } = await query(env, {
     from: [{ collectionId: "attempts" }],
     select: selection,
     where: id
@@ -213,39 +411,66 @@ async function scanPage(env: WorkerEnv, job: Doc | undefined) {
     }),
     limit: batchSize + 1,
   });
-  const page = rows.slice(0, batchSize);
-  const more = rows.length > batchSize;
+  const page = pageOf(rows);
+  const more = rows.length > page.length;
   const name = job?.name ?? `${root(env)}/gradingState/legacy`;
   const currentDocument = job
     ? { updateTime: job.updateTime }
     : { exists: false };
-  const fields = more
+  const fields: Doc["fields"] = more
     ? { ...job?.fields, cursor: { stringValue: page[page.length - 1].name } }
     : { done: { booleanValue: true } };
   const progress =
     id && !more
       ? { delete: name, currentDocument }
       : { update: { name, fields }, currentDocument };
-  await gradeBatch(
+  const updated = await gradeBatch(
     env,
     id ? page : page.filter((row) => !row.fields.nextGradeAt),
+    stats,
+    true,
     progress,
   );
+  if (job && id && more && updated)
+    return { name, fields, updateTime: updated };
 }
 
-async function legacyPage(env: WorkerEnv) {
-  const response = await firestore(env, "batchGet", {
-    documents: [`${root(env)}/gradingState/legacy`],
+async function readJob(env: WorkerEnv, name: string) {
+  const response = await request(env, "batchGet", { documents: [name] });
+  const [row] = await firestoreRows<{ found?: Doc; missing?: string }>(
+    response,
+  );
+  if (row?.found?.name === name) return row.found;
+  if (row?.missing !== name)
+    throw new TemporaryError("Baholash navbati to‘liq o‘qilmadi");
+}
+
+async function legacyPage(env: WorkerEnv, stats: Stats) {
+  const job = await readJob(env, `${root(env)}/gradingState/legacy`);
+  if (!job?.fields.done?.booleanValue) await scanPage(env, job, stats);
+}
+
+// Bir worker ichida ayni cron chaqiruvi takrorlansa natijani bo‘lishadi.
+// Mustaqil workerlardagi yozuvlarni baribir Firestore tranzaksiyasi himoya qiladi.
+const running = new WeakMap<WorkerEnv, { at: number; task: Promise<void> }>();
+export function runGrading(env: WorkerEnv, at = Date.now()) {
+  const current = running.get(env);
+  if (current?.at === at) return current.task;
+  const task = drainQueue(env).finally(() => {
+    if (running.get(env)?.task === task) running.delete(env);
   });
-  if (!response.ok) throw new Error("Avvalgi urinishlar holati olinmadi");
-  const [row] = (await response.json()) as { found?: Doc }[];
-  if (!row.found?.fields.done?.booleanValue) await scanPage(env, row.found);
+  running.set(env, { at, task });
+  return task;
 }
 
-export async function runGrading(env: WorkerEnv) {
-  // Bir chaqiruvdagi so'rovlar soni chegaralangan. Tugamagan ish navbatda qoladi.
+async function drainQueue(env: WorkerEnv) {
+  const stats = counters();
   const errors: unknown[] = [];
-  async function run(task: () => Promise<void>) {
+  let ready: number | null = null,
+    oldestReadyMs = 0;
+  let scans: number | null = null,
+    oldestScanMs = 0;
+  async function run(task: () => Promise<unknown>) {
     try {
       await task();
     } catch (error) {
@@ -253,17 +478,52 @@ export async function runGrading(env: WorkerEnv) {
     }
   }
   await run(async () => {
-    for (let i = 0; i < 3; i++) {
-      const ready = await due(env, "attempts", "nextGradeAt", batchSize);
-      if (!ready.length) break;
-      if (!(await gradeBatch(env, ready)) || ready.length < batchSize) break;
-    }
+    const queue = await due(env, "attempts", pages * batchSize, stats);
+    ready = queue.count;
+    oldestReadyMs = queue.age;
+    await gradePages(env, queue.docs, stats, true);
   });
   await run(async () => {
-    for (const job of await due(env, "gradingScans", "dueAt", 3))
-      await run(() => scanPage(env, job));
+    const queue = await due(env, "gradingScans", pages, stats);
+    scans = queue.count;
+    oldestScanMs = queue.age;
+    // Avval har bir testdan bir sahifa, qolgan joyni yana navbat bilan.
+    for (let i = 0; i < pages && queue.docs.length; i++) {
+      const job = queue.docs.shift()!;
+      await run(async () => {
+        const next = await retry(stats, async (again) => {
+          // Tasdiq yo‘qolgan yoki boshqa worker sahifani tugatgan bo‘lsa,
+          // eski kursor bilan qayta yozishga urinmaymiz.
+          if (
+            again &&
+            (await readJob(env, job.name))?.updateTime !== job.updateTime
+          )
+            return;
+          return scanPage(env, job, stats);
+        });
+        if (next) queue.docs.push(next);
+      });
+    }
   });
-  await run(() => legacyPage(env));
+  await run(() => retry(stats, () => legacyPage(env, stats)));
+  if (
+    ready !== 0 ||
+    scans !== 0 ||
+    stats.graded ||
+    stats.deferred ||
+    errors.length
+  )
+    console.info(
+      JSON.stringify({
+        event: "grading_queue",
+        ready,
+        oldestReadyMs,
+        scans,
+        oldestScanMs,
+        ...stats,
+        failures: errors.length,
+      }),
+    );
   if (errors.length)
     throw new AggregateError(errors, "Avtomatik baholash to'liq bajarilmadi");
 }

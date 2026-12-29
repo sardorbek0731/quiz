@@ -179,7 +179,10 @@ export function mockFirestore(t) {
                 ),
               )
             : document.fields;
-          rows.push({ document: { ...document, fields } });
+          rows.push({
+            document: { ...document, fields },
+            readTime: body.readTime ?? new Date(Date.now()).toISOString(),
+          });
         }
       }
       if (query.orderBy?.[0].field.fieldPath === "grantedAt") {
@@ -362,7 +365,10 @@ export function mockFirestore(t) {
               assert.ok(path.startsWith("attempts/"));
               assert.equal(fields.status?.stringValue, "submitted");
               assert.ok(fields.score?.integerValue);
-            } else assert.ok(["nextGradeAt", "scheduleBoundary"].includes(key));
+            } else
+              assert.ok(
+                ["nextGradeAt", "gradeRetry", "scheduleBoundary"].includes(key),
+              );
             delete merged[key];
           }
         }

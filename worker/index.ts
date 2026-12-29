@@ -261,11 +261,11 @@ async function route(
 
 export default {
   async scheduled(
-    _controller: { cron: string; scheduledTime: number },
+    controller: { cron: string; scheduledTime: number },
     env: Env & ServiceEnv,
   ) {
     const jobs = await Promise.allSettled([
-      runGrading(env),
+      runGrading(env, controller.scheduledTime),
       resumeRegrading(env),
     ]);
     for (const job of jobs) if (job.status === "rejected") throw job.reason;

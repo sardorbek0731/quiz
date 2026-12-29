@@ -217,6 +217,7 @@ export function gradeAttempt(
         ...Object.keys(fields),
         "nextGradeAt",
         ...(attempt.fields.needsGradeReview ? ["needsGradeReview"] : []),
+        ...(attempt.fields.gradeRetry ? ["gradeRetry"] : []),
       ],
     },
     currentDocument: { updateTime: attempt.updateTime },
@@ -225,11 +226,21 @@ export function gradeAttempt(
 
 // Tekshiruv belgisi javoblarni va urinish muddatini o‘zgartirmaydi.
 // Muvaffaqiyatli baho yozilganda belgi ham o‘sha tranzaksiyada o‘chadi.
-export function markGradeReview(attempt: Doc, retryAt?: number) {
+const retryMinutes = [1, 5, 15, 60];
+export function markGradeReview(attempt: Doc, now?: number) {
+  const retry = Number(attempt.fields.gradeRetry?.integerValue ?? 0);
+  const step = Object.hasOwn(retryMinutes, retry) ? retry : 0;
   const fields = {
     needsGradeReview: { booleanValue: true },
-    ...(retryAt !== undefined && {
-      nextGradeAt: { timestampValue: new Date(retryAt).toISOString() },
+    ...(now !== undefined && {
+      gradeRetry: {
+        integerValue: String(Math.min(step + 1, retryMinutes.length - 1)),
+      },
+      nextGradeAt: {
+        timestampValue: new Date(
+          now + retryMinutes[step] * 60_000,
+        ).toISOString(),
+      },
     }),
   };
   return {
