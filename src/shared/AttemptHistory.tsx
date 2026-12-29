@@ -1,6 +1,11 @@
 import { Fragment, useState } from "react";
 import { api } from "./api";
-import { scoreLabels, type Result, type ScorePolicy } from "./scorePolicy";
+import {
+  resultReceipt,
+  scoreLabels,
+  type Result,
+  type ScorePolicy,
+} from "./scorePolicy";
 import { AttemptReview } from "../features/teacher/AttemptReview";
 import { StudentAnalysis } from "../features/student/StudentAnalysis";
 import type { AvailableAnalysis } from "./analysisMode";
@@ -33,6 +38,7 @@ interface Row {
   finishReason?: "manual" | "expired" | null;
 }
 interface History {
+  result?: Result;
   receipt?: Receipt;
   items: Row[];
   count: number;
@@ -81,7 +87,7 @@ export function AttemptHistory({
     attemptId,
     "result",
     !studentId &&
-      !resultView &&
+      !(data?.result && resultReceipt(data.result)) &&
       !data?.finalUnavailable &&
       data?.items.some(
         (item) =>

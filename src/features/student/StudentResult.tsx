@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { api } from "../../shared/api";
 import { AttemptHistory } from "../../shared/AttemptHistory";
-import type {
-  PublishedGrade,
-  Result,
-  StudentScores,
+import {
+  resultReceipt,
+  type PublishedGrade,
+  type Result,
+  type StudentScores,
 } from "../../shared/scorePolicy";
 import { StudentAnalysis } from "./StudentAnalysis";
 import { useResultView } from "../../shared/useResultView";
@@ -156,6 +157,16 @@ function ResultDetails({ result }: { result: Result }) {
         </p>
       )}
       <FinalScore data={result} published={published} />
+      {!published &&
+        result.previousResult &&
+        result.finalResult &&
+        result.waitingFor !== "retry" &&
+        !resultReceipt(result) && (
+          <p>
+            Oxirgi e’lon qilingan natijani “Urinishlar tarixi” bo‘limida
+            ko‘rishingiz mumkin.
+          </p>
+        )}
       {!published && result.finalResult && result.waitingFor !== "retry" && (
         <p>Bu urinish e’lon qilingach, yakuniy baho qayta hisoblanadi.</p>
       )}
@@ -193,17 +204,7 @@ export function StudentResult({
   const [historyVersion, setHistoryVersion] = useState(0);
   const [error, setError] = useState("");
   const { testId, attemptId, unconfirmed } = initial;
-  const shown = result.score !== null ? result : result.previousResult;
-  useResultView(
-    testId,
-    attemptId,
-    "result",
-    shown?.keyVersion &&
-      !result.finalUnavailable &&
-      result.waitingFor !== "retry"
-      ? { resultId: shown.attemptId, version: shown.keyVersion }
-      : undefined,
-  );
+  useResultView(testId, attemptId, "result", resultReceipt(result));
 
   async function refresh() {
     setRefreshing(true);

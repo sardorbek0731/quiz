@@ -6,9 +6,10 @@ const { attemptHistory } = await import("../worker/attemptHistory.ts");
 const { recordResultView } = await import("../worker/resultViews.ts");
 const { openAnalysis } = await import("../worker/analysisRelease.ts");
 const { listStudentTests } = await import("../worker/studentTests.ts");
+const { resultReceipt } = await import("../src/shared/scorePolicy.ts");
 
-async function fixture(t, mode = "manual") {
-  const f = await setup(t, mode, "latest", "full");
+async function fixture(t, mode = "manual", policy = "latest") {
+  const f = await setup(t, mode, policy, "full");
   const id = await f.make("full");
   f.at("10:15");
   const submit = async (uid = "a") => {
@@ -266,6 +267,41 @@ test("unknown grading time stays unknown, even with a later round timestamp", as
   const [record] = (await f.rounds()).items;
   assert.equal(record.releasedAt, undefined);
   assert.ok(record.recordedAt);
+});
+
+test("a pending retake does not acknowledge a different, unseen grade when the first attempt still wins", async (t) => {
+  const f = await fixture(t, "manual", "best");
+  f.at("11:01");
+  await ok(await f.release(f.id));
+  await ok(await f.retake(f.id, "a"));
+  await ok(await f.start(f.id));
+  const second = await ok(await f.finish(f.id));
+  assert.deepEqual(resultReceipt(second), {
+    resultId: f.first.attemptId,
+    version: 1,
+  });
+  await ok(await f.release(f.id));
+  await ok(await f.retake(f.id, "a"));
+  const third = await f.submit();
+  assert.equal(third.score, null);
+  assert.equal(third.finalResult.attemptId, f.first.attemptId);
+  assert.equal(third.previousResult.attemptId, second.attemptId);
+  assert.equal(resultReceipt(third), undefined);
+  assert.deepEqual(await f.notices(), ["result"]);
+  const page = await f.open();
+  assert.equal(page.receipt.resultId, second.attemptId);
+  assert.equal(
+    page.items.find((row) => row.attemptId === second.attemptId).score,
+    0,
+  );
+  await ok(await f.view("result", page.receipt.resultId));
+  assert.deepEqual(await f.notices(), []);
+  await ok(await f.release(f.id));
+  const latest = await ok(await f.start(f.id, "a", "&result=1"));
+  assert.deepEqual(resultReceipt(latest), {
+    resultId: third.attemptId,
+    version: 1,
+  });
 });
 
 test("a past view never reads as a confirmation of a new release", async (t) => {

@@ -44,3 +44,18 @@ export interface Result extends StudentScores {
   waitingFor?: "close" | "attempts" | "manual" | "retry";
   closesAt?: string;
 }
+
+// Yangi urinish hali yopiq bo‘lsa, oxirgi ochiq urinish har doim ham
+// ekranda ko‘rinmaydi. Faqat yakuniy ball yoki tuzatish ko‘rsatilsa tasdiqlaymiz.
+export function resultReceipt(result: Result) {
+  if (result.finalUnavailable || result.waitingFor === "retry") return;
+  const shown = result.score !== null ? result : result.previousResult;
+  if (!shown?.keyVersion) return;
+  if (
+    result.score === null &&
+    shown.attemptId !== result.finalResult?.attemptId &&
+    !shown.correction
+  )
+    return;
+  return { resultId: shown.attemptId, version: shown.keyVersion };
+}
