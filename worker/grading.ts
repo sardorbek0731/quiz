@@ -25,6 +25,7 @@ const maxBatches = 6;
 const counters = () => ({
   graded: 0,
   deferred: 0,
+  commitAttempts: 0,
   conflicts: 0,
   retries: 0,
   splits: 0,
@@ -314,6 +315,7 @@ async function gradeBatch(
     }
     if (progress) writes.push(progress);
     if (!writes.length) return;
+    stats.commitAttempts++;
     const result = await request(env, "commit", { writes, transaction });
     committed = true;
     stats.graded += graded;
@@ -381,8 +383,19 @@ export async function gradeExpired(
     ...doc,
     fields: { ...doc.fields, testId: { stringValue: testId } },
   }));
-  await gradePages(env, selected, stats, false);
-  return stats.graded + stats.deferred + stats.changed > 0;
+  let interrupted = false;
+  try {
+    await gradePages(env, selected, stats, false);
+  } catch {
+    interrupted = true;
+    console.warn("Natijalar oynasida avtomatik baholash kechiktirildi.");
+  }
+  // Bir paketdagi xato oldingi yozuvlarni bekor qilmaydi. Hatto commit
+  // tasdig‘i kelmasa ham, baho saqlangan bo‘lishi mumkin.
+  return {
+    refresh: stats.commitAttempts > 0 || stats.changed > 0,
+    interrupted,
+  };
 }
 
 // Eski faol urinishlar bir marta, qisqartirilgan jadval esa faqat

@@ -35,8 +35,7 @@ export async function handleResults(
   request: Request,
   env: Env & ServiceEnv,
   teacherId: string,
-  allowGrading = true,
-  allowConfirm = true,
+  phase: "initial" | "graded" | "interrupted" | "confirmed" = "initial",
 ): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const testId = params.get("testId") ?? "";
@@ -159,23 +158,35 @@ export async function handleResults(
   ]);
   const keyReady = key?.ready ?? null;
   let gradingDeferred = false;
-  if (allowGrading && test.status.stringValue === "published") {
+  if (
+    (phase === "initial" || phase === "interrupted") &&
+    test.status.stringValue === "published"
+  ) {
     const expired = attempts.filter(
       ({ fields }) =>
         fields.status?.stringValue === "active" &&
         gradingDue(test, fields, now),
     );
-    if (expired.length && !keyReady) gradingDeferred = true;
+    if (expired.length && (!keyReady || phase === "interrupted"))
+      gradingDeferred = true;
     else if (expired.length) {
-      try {
-        // Yangi baholarga eski jadvalni qo‘llamaymiz. O‘zgarmagan
-        // tekshiruv belgisi uchun butun hisobotni qayta yuklamaymiz.
-        if (await gradeExpired(env, testId, expired))
-          return handleResults(request, env, teacherId, false);
-      } catch {
-        gradingDeferred = true;
-        console.warn("Natijalar oynasida avtomatik baholash kechiktirildi.");
+      const { refresh, interrupted } = await gradeExpired(env, testId, expired);
+      // Hisoblagichlar va barcha sahifalar bir xil yangi readTime dan olinadi.
+      // Qayta o‘qishda baholashni takrorlamaymiz.
+      if (refresh && !interrupted)
+        return handleResults(request, env, teacherId, "graded");
+      if (refresh) {
+        const fresh = await handleResults(
+          request,
+          env,
+          teacherId,
+          "interrupted",
+        ).catch(() => null);
+        if (fresh && fresh.status < 500) return fresh;
+        // Yangilash ham uzilsa, avvalgi nusxani ogohlantirish bilan
+        // ko‘rsatamiz. Unda hali faol urinish bor, e’lon yopiq qoladi.
       }
+      gradingDeferred = interrupted;
     }
   }
 
@@ -195,20 +206,21 @@ export async function handleResults(
       : -1;
   let unavailable = keyReady === null;
   if (opening && candidate !== -1 && keyReady) {
-    const wait = allowConfirm
-      ? await resultWait(
-          env,
-          testId,
-          testDoc,
-          {
-            name: owned[candidate].name,
-            fields: current[candidate],
-          },
-          now,
-          false,
-        )
-      : "retry";
-    if (!wait) return handleResults(request, env, teacherId, false, false);
+    const wait =
+      phase !== "confirmed"
+        ? await resultWait(
+            env,
+            testId,
+            testDoc,
+            {
+              name: owned[candidate].name,
+              fields: current[candidate],
+            },
+            now,
+            false,
+          )
+        : "retry";
+    if (!wait) return handleResults(request, env, teacherId, "confirmed");
     unavailable = true;
   }
 

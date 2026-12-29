@@ -25,6 +25,7 @@ async function group(
   policy = "best",
   mode = "instant",
   analysis = "closed",
+  submit = true,
 ) {
   const f = await setup(t, mode, policy, analysis);
   const id = await f.make("full");
@@ -33,7 +34,7 @@ async function group(
   f.at("10:05");
   await ok(await f.start(id));
   await ok(await f.answer(id));
-  await ok(await f.finish(id));
+  if (submit) await ok(await f.finish(id));
   const base = db.get("attempts/" + id + "_a").fields;
   const ids = Array.from(
     { length: size },
@@ -77,6 +78,131 @@ async function group(
   }
   f.at("11:01");
   return { ...f, id, ids, member, current };
+}
+
+for (const [mode, failedIndex, graded] of [
+  ["manual", 200, 200],
+  ["afterAll", 110, 151],
+  ["instant", 0, 151],
+  ["afterClose", 200, 200],
+]) {
+  test(
+    mode + " report refreshes every page after partial grading",
+    async (t) => {
+      const f = await group(t, 201, 1, "best", mode, "full", false);
+      const target = "/attempts/" + f.id + "_" + f.ids[failedIndex];
+      f.db.snapshot(iso("11:01"));
+      const send = globalThis.fetch;
+      const reads = [];
+      const written = new Set();
+      let failures = 0;
+      const blocked = t.mock.method(globalThis, "fetch", async (url, init) => {
+        const body = JSON.parse(init.body || "{}");
+        if (body.structuredQuery?.from[0].collectionId === "attempts")
+          reads.push(body.readTime);
+        if (!body.writes) return send(url, init);
+        f.at("11:02");
+        if (body.writes.some((w) => w.update.name.endsWith(target))) {
+          failures++;
+          return Response.json({}, { status: 409 });
+        }
+        const response = await send(url, init);
+        if (response.ok)
+          for (const w of body.writes) {
+            assert.ok(w.update.fields.score);
+            assert.ok(!written.has(w.update.name));
+            written.add(w.update.name);
+          }
+        return response;
+      });
+      const report = await open(f.id);
+      assert.equal(written.size, graded);
+      assert.equal(report.gradingDeferred, true);
+      assert.equal(report.canPublish, false);
+      assert.equal(report.analysis.revision, null);
+      assert.equal(report.permissionSnapshot, undefined);
+      assert.equal(f.db.get("resultReleases/" + f.id + "_1"), undefined);
+      const students = [...report.students];
+      for (const cursor of report.pagination.more)
+        students.push(...(await ok(await page(f.id, cursor))).students);
+      assert.equal(students.length, 201);
+      assert.equal(students.filter((s) => s.score === 1).length, graded);
+      assert.equal(students[failedIndex].state, "expired");
+      const released = mode === "instant" || mode === "afterClose";
+      assert.equal(
+        students.filter((s) => s.released).length,
+        released ? graded : 0,
+      );
+      if (mode === "manual") {
+        assert.equal(report.manual.graded, graded);
+        assert.equal(report.manual.ungraded, 201 - graded);
+      }
+      assert.deepEqual(reads, [iso("11:01"), iso("11:02")]);
+      assert.equal(failures, failedIndex === 200 ? 2 : 3);
+      blocked.mock.restore();
+      f.at("11:03");
+      const recovered = await open(f.id);
+      assert.equal(recovered.gradingDeferred, false);
+      assert.equal(recovered.canPublish, mode === "manual");
+      assert.equal(recovered.students[0].released, mode !== "manual");
+      assert.ok(
+        f.ids.every((uid) => f.current(uid).score.integerValue === "1"),
+      );
+    },
+  );
+}
+
+test("a lost grading confirmation is checked without writing the same grades twice", async (t) => {
+  const f = await group(t, 3, 1, "latest", "manual", "closed", false);
+  const send = globalThis.fetch;
+  let commits = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const response = await send(url, init);
+    if (url.endsWith(":commit")) {
+      commits++;
+      assert.ok(response.ok);
+      throw new TypeError("lost response");
+    }
+    return response;
+  });
+  const report = await open(f.id);
+  assert.equal(commits, 1);
+  assert.equal(report.manual.graded, 3);
+  assert.equal(report.gradingDeferred, false);
+  assert.equal(report.canPublish, true);
+  assert.ok(report.students.every((s) => s.score === 1 && !s.released));
+});
+
+for (const offline of [false, true]) {
+  test(
+    "a failed second batch keeps the report readable, refresh offline=" +
+      offline,
+    async (t) => {
+      const f = await group(t, 101, 1, "latest", "manual", "closed", false);
+      const send = globalThis.fetch;
+      let commits = 0;
+      let reads = 0;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const body = JSON.parse(init.body || "{}");
+        if (
+          body.structuredQuery?.from[0].collectionId === "attempts" &&
+          ++reads === 2 &&
+          offline
+        )
+          throw new TypeError("offline");
+        if (url.endsWith(":commit") && ++commits === 2)
+          return Response.json({}, { status: 503 });
+        return send(url, init);
+      });
+      const report = await f.review(f.id);
+      assert.equal(commits, 2);
+      assert.equal(reads, 2);
+      assert.equal(report.manual.graded, offline ? 0 : 100);
+      assert.equal(report.gradingDeferred, true);
+      assert.equal(report.canPublish, false);
+      assert.equal(f.ids.filter((uid) => f.current(uid).score).length, 100);
+    },
+  );
 }
 
 function observe(t) {
