@@ -3,6 +3,7 @@ import type { ServiceEnv } from "./google";
 import { firestore, type ReadScope } from "./groups";
 import {
   list,
+  versionOf,
   type GradeDoc as Doc,
   type GradeFields as Fields,
 } from "./grades";
@@ -180,6 +181,7 @@ export async function usageTests(
           "closesAt",
           "analysisMode",
           "analysisOpenedAt",
+          "keyVersion",
           "questionIds",
           "questionVersions",
           "questionPrints",
@@ -208,6 +210,7 @@ export async function usageTests(
       opensAt: f.opensAt?.timestampValue,
       closesAt: f.closesAt?.timestampValue,
       openedAt: f.analysisOpenedAt?.timestampValue,
+      keyVersion: versionOf(f),
       mode: analysisModeOf(f),
       questions: questionsOf(f),
     };
@@ -313,10 +316,22 @@ export async function priorExposure(
   const sources = overlaps(tests, questions).sort((a, b) =>
     a.testId.localeCompare(b.testId),
   );
+  if (
+    sources.some((s) => !Number.isSafeInteger(s.keyVersion) || s.keyVersion < 1)
+  )
+    throw new Error("Ochiq tahlil kaliti tekshirilmadi.");
+  // Dastlabki kalitdagi eski tasdiq amal qiladi. Yangi kalit faollashgach
+  // avvalgi ogohlantirishga asoslanib qayta ruxsat berib bo‘lmaydi.
   const revision = sources.length
     ? await digest([
         test.name,
-        sources.map((s) => [s.testId, s.openedAt, s.mode, s.numbers]),
+        sources.map((s) => [
+          s.testId,
+          s.openedAt,
+          s.mode,
+          s.numbers,
+          ...(s.keyVersion === 1 ? [] : [s.keyVersion]),
+        ]),
       ])
     : undefined;
   return { sources, revision };

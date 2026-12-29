@@ -8,6 +8,7 @@ const { createQuestion, listQuestions } = await import(
 );
 const { openAnalysis } = await import("../worker/analysisRelease.ts");
 const { studentAnalysis } = await import("../worker/studentAnalysis.ts");
+const { handleKey } = await import("../worker/answerKey.ts");
 
 const teacher = "owner";
 const str = (stringValue) => ({ stringValue });
@@ -533,6 +534,47 @@ test("publication requires explicit acknowledgement of the current exposure, eve
   f.at("13:10");
   await ok(await f.retake(next, "b"));
   assert.equal((await f.bank())[0].usage.filter((u) => u.openedAt).length, 1);
+});
+
+test("only activation of the source key invalidates draft warnings and existing acknowledgements", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.open());
+  const next = await f.save(future);
+  const approved = await f.save(future);
+  const first = await (await f.publish(next)).json();
+  const accepted = await (await f.publish(approved)).json();
+  await ok(await f.publish(approved, accepted.revision));
+  const key = await ok(
+    await handleKey(req(f.id, undefined, "GET"), env, teacher),
+  );
+  const act = (body) => handleKey(req(f.id, body), env, teacher).then(ok);
+  const job = await act({
+    action: "preview",
+    questionId: f.qid,
+    revision: key.revision,
+    correct: ["a"],
+    reason: "Kalit yangilandi",
+  });
+  const advance = () => act({ action: "advance", jobId: job.id });
+  const ready = await advance();
+  await act({ action: "confirm", jobId: job.id, revision: ready.revision });
+  await advance();
+  assert.equal((await (await f.publish(next)).json()).revision, first.revision);
+  await advance();
+  const retry = await f.publish(next, first.revision);
+  assert.equal(retry.status, 409);
+  const current = await retry.json();
+  assert.equal(current.code, "REUSED_QUESTIONS");
+  assert.notEqual(current.revision, first.revision);
+  assert.equal(f.db.get("testContent/" + next), undefined);
+  await ok(await f.publish(next, current.revision));
+  f.at("13:10");
+  assert.equal((await f.retake(approved, "b")).status, 409);
+  assert.equal((await f.edit(approved, "14:00")).status, 409);
+  assert.equal(f.fields(approved).closesAt.timestampValue, iso("13:00"));
+  assert.equal(f.db.get("permissions/" + approved + "_b"), undefined);
+  await ok(await f.retake(next, "b"));
+  await ok(await f.edit(next, "14:00"));
 });
 
 test("first warning becomes stale when another source is disclosed", async (t) => {
