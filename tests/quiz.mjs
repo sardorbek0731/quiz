@@ -27,6 +27,12 @@ export const req = (id, body, method = "POST", query = "", attemptId) =>
     },
     body: JSON.stringify(body),
   });
+export function newDraftRequest(body, requestId = crypto.randomUUID()) {
+  const request = req("", body);
+  request.headers.set("X-Draft-Request", requestId);
+  return request;
+}
+
 export async function ok(response) {
   const value = await response.json();
   assert.ok(response.ok, JSON.stringify(value));
@@ -69,7 +75,7 @@ export async function setup(t, results, scorePolicy, analysisMode) {
   const [q] = await ok(await listQuestions(env, teacher));
   const save = (timingMode, close = "11:00") =>
     createTest(
-      req("", {
+      newDraftRequest({
         duration: 30,
         groupId,
         title: "Test",
@@ -85,7 +91,11 @@ export async function setup(t, results, scorePolicy, analysisMode) {
       env,
       teacher,
     );
-  const publish = (id) => handleTest(req(id), env, teacher);
+  const publish = (id) => {
+    const request = req(id);
+    request.headers.set("X-Draft-Revision", db.get("tests/" + id).updateTime);
+    return handleTest(request, env, teacher);
+  };
   const make = async (mode, close) => {
     const { id } = await ok(await save(mode, close));
     await ok(await publish(id));

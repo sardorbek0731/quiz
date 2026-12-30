@@ -91,14 +91,25 @@ export function TestManager() {
     exposure: Exposure;
   } | null>(null);
   const [version, setVersion] = useState(0);
+  const [listFailed, setListFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const reload = () => setVersion((v) => v + 1);
 
   useEffect(() => {
+    let active = true;
     load<Test[]>("/api/teacher/tests")
-      .then(setTests)
-      .catch(() => setError("Testlarni yuklab bo'lmadi"));
+      .then((next) => {
+        if (!active) return;
+        setTests(next);
+        setListFailed(false);
+      })
+      .catch(() => {
+        if (active) setListFailed(true);
+      });
+    return () => {
+      active = false;
+    };
   }, [version]);
 
   async function act(
@@ -171,6 +182,7 @@ export function TestManager() {
           key={form}
           testId={form === "new" ? null : form}
           onClose={() => setForm(null)}
+          onConflict={reload}
           onSaved={() => {
             setForm(null);
             reload();
@@ -178,6 +190,12 @@ export function TestManager() {
         />
       )}
       {error && <p>{error}</p>}
+      {listFailed && (
+        <p role="alert">
+          Testlar ro‘yxatini yangilab bo‘lmadi.{" "}
+          <button onClick={reload}>Ro‘yxatni yangilash</button>
+        </p>
+      )}
       <ul>
         {tests?.map((test) => (
           <li key={test.id}>
@@ -256,10 +274,12 @@ export function TestManager() {
 function TestForm({
   testId,
   onClose,
+  onConflict,
   onSaved,
 }: {
   testId: string | null;
   onClose: () => void;
+  onConflict: () => void;
   onSaved: () => void;
 }) {
   const [data, setData] = useState<{
@@ -271,6 +291,8 @@ function TestForm({
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+  const [copy, setCopy] = useState(false);
 
   useEffect(() => {
     if (!dirty) return;
@@ -283,6 +305,7 @@ function TestForm({
   }, [dirty]);
 
   useEffect(() => {
+    let active = true;
     Promise.all([
       load<Group[]>("/api/teacher/groups"),
       load<Bank<BankQuestion>>("/api/teacher/questions?summary=1"),
@@ -291,6 +314,7 @@ function TestForm({
         : Promise.resolve(null),
     ])
       .then(([groups, bank, draft]) => {
+        if (!active) return;
         setData({ groups, bank, draft });
         setSelected(
           draft?.questionIds.map((id) => ({
@@ -299,11 +323,25 @@ function TestForm({
           })) ?? [],
         );
       })
-      .catch(() => setMessage("Ma'lumotlarni yuklab bo'lmadi"));
+      .catch(() => {
+        if (active) setMessage("Ma'lumotlarni yuklab bo'lmadi");
+      });
+    return () => {
+      active = false;
+    };
   }, [testId]);
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    if (
+      copy &&
+      !confirm(
+        "Bu oynadagi o‘zgarishlar alohida qoralama sifatida saqlansinmi?",
+      )
+    )
+      return;
+    const edit = testId && !copy;
     const form = new FormData(event.currentTarget);
     const iso = (name: string) => {
       const value = form.get(name);
@@ -313,12 +351,15 @@ function TestForm({
     setMessage("");
     try {
       const response = await api(
-        testId ? `/api/teacher/test?id=${testId}` : "/api/teacher/tests",
+        edit ? `/api/teacher/test?id=${testId}` : "/api/teacher/tests",
         {
-          method: testId ? "PUT" : "POST",
-          headers: { "Content-Type": "application/json" },
+          method: edit ? "PUT" : "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(!edit && { "X-Draft-Request": requestId }),
+          },
           body: JSON.stringify({
-            revision: data?.draft?.revision,
+            revision: edit ? data?.draft?.revision : undefined,
             title: form.get("title"),
             groupId: form.get("groupId"),
             duration: form.get("duration")
@@ -341,7 +382,24 @@ function TestForm({
         },
       );
       if (response.ok) return onSaved();
-      setMessage(((await response.json()) as { error: string }).error);
+      const result = (await response.json()) as {
+        error: string;
+        code?: string;
+        differences?: string[];
+      };
+      if (result.code === "DRAFT_CONFLICT") {
+        // Avvalgi PUT saqlangan, lekin uning javobi yo‘lda yo‘qolgan bo‘lishi mumkin.
+        if (result.differences?.length === 0) return onSaved();
+        const changes = result.differences?.join(", ");
+        setMessage(
+          result.error +
+            (changes ? ` Farq qiladigan joylar — ${changes}.` : ""),
+        );
+        // Alohida nusxa yangi amal. Aloqa uzilsa, shu amalning ID sini saqlaymiz.
+        setRequestId(crypto.randomUUID());
+        setCopy(true);
+        onConflict();
+      } else setMessage(result.error);
     } catch {
       setMessage("Server bilan bog'lanib bo'lmadi");
     }
@@ -538,8 +596,20 @@ function TestForm({
             setDirty(true);
           }}
         />
+        {message && <p role="alert">{message}</p>}
+        {copy && (
+          <p>
+            Kiritgan o‘zgarishlaringiz hozircha shu oynada. Ularni alohida
+            qoralama qilib saqlashingiz yoki oynani yopib, ro‘yxatdan
+            yangilangan testni tekshirishingiz mumkin.
+          </p>
+        )}
         <button disabled={busy}>
-          {busy ? "Saqlanmoqda..." : "Qoralama saqlash"}
+          {busy
+            ? "Saqlanmoqda..."
+            : copy
+              ? "Alohida nusxa saqlash"
+              : "Qoralama saqlash"}
         </button>
         <button
           type="button"
@@ -553,7 +623,6 @@ function TestForm({
         >
           Yopish
         </button>
-        {message && <p role="alert">{message}</p>}
       </fieldset>
     </form>
   );

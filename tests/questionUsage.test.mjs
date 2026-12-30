@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
-import { setup, ok, req, iso } from "./quiz.mjs";
+import { setup, ok, req, iso, newDraftRequest } from "./quiz.mjs";
 const { createTest, handleTest } = await import("../worker/tests.ts");
 const { createQuestion, listQuestions } = await import(
   "../worker/questions.ts"
@@ -19,15 +19,22 @@ async function fixture(t, kind = "control", mode = "full") {
   const draft = async (key) => ok(await f.draft(key));
   const template = await draft(id);
   delete template.revision;
+  const revision = (key) => f.db.get("tests/" + key).updateTime;
   const write = (key, body) =>
-    createTest(req(key, body, key ? "PUT" : "POST"), env, teacher);
+    createTest(
+      key
+        ? req(key, { revision: revision(key), ...body }, "PUT")
+        : newDraftRequest(body),
+      env,
+      teacher,
+    );
   const save = async (overrides = {}) =>
     (await ok(await write("", { ...template, title: "Other", ...overrides })))
       .id;
   const publish = (key, token, rev) => {
     const r = req(key);
     if (token) r.headers.set("X-Reuse-Revision", token);
-    if (rev) r.headers.set("X-Draft-Revision", rev);
+    r.headers.set("X-Draft-Revision", rev ?? revision(key));
     return handleTest(r, env, teacher);
   };
   const make = async (overrides = {}) => {

@@ -1,5 +1,5 @@
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, firestoreRows, writeConflict } from "./groups";
 import type { Env } from "./auth";
 import { isId } from "./draft";
 import {
@@ -87,17 +87,7 @@ async function writeTarget(
 }
 
 async function writeError(response: Response, message: string) {
-  if (response.status === 409) return conflict();
-  if (response.status === 400 || response.status === 404) {
-    const data = (await response.json().catch(() => null)) as {
-      error?: { status?: string };
-    } | null;
-    if (
-      data?.error?.status === "FAILED_PRECONDITION" ||
-      data?.error?.status === "NOT_FOUND"
-    )
-      return conflict();
-  }
+  if (await writeConflict(response)) return conflict();
   return fail(message, 500);
 }
 

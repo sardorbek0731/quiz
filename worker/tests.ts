@@ -1,8 +1,14 @@
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, firestoreRows, writeConflict } from "./groups";
 import type { Env } from "./auth";
 import { optionError, questionVersion } from "./questions";
-import { isId, parseDraft, publishError, type Draft } from "./draft";
+import {
+  draftDifferences,
+  isId,
+  parseDraft,
+  publishError,
+  type Draft,
+} from "./draft";
 import { timingMode } from "./timing";
 import { analysisModeOf } from "./analysisPolicy";
 import {
@@ -43,11 +49,10 @@ async function read(
     documents: paths.map((path) => `${root}/${path}`),
     ...(forPublish && { newTransaction: { readWrite: {} } }),
   });
-  if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await response.json()) as {
+  const rows = await firestoreRows<{
     found?: Doc;
     transaction?: string;
-  }[];
+  }>(response);
   for (const { found } of rows) {
     if (found) docs.set(found.name, found);
   }
@@ -86,6 +91,52 @@ function readDraft(f: Doc["fields"]): Draft {
   };
 }
 
+function draftConflict(error: string, differences?: string[], status = 409) {
+  return Response.json(
+    { code: "DRAFT_CONFLICT", error, differences },
+    { status },
+  );
+}
+
+// Bir xil yaratish so‘rovi ikki marta yetib kelsa, avvalgi yozuvni
+// qaytaramiz. O‘chirilgan yoki e’lon qilingan qoralamani tiklamaymiz.
+async function resolveSaveConflict(
+  env: Env & ServiceEnv,
+  teacherId: string,
+  editId: string | null,
+  receiptPath: string,
+  draft: Draft,
+) {
+  const root = rootOf(env);
+  let id = editId;
+  if (!id) {
+    const { docs } = await read(env, [receiptPath]);
+    const receipt = docs.get(`${root}/${receiptPath}`);
+    id = receipt?.fields.testId?.stringValue ?? null;
+    if (!id || !isId(id)) return fail("Saqlashni tekshirib bo‘lmadi.", 503);
+  }
+  const saved = (await read(env, [`tests/${id}`])).docs.get(
+    `${root}/tests/${id}`,
+  );
+  if (
+    saved?.fields.teacherId?.stringValue !== teacherId ||
+    saved.fields.status.stringValue !== "draft"
+  )
+    return draftConflict("Avval saqlangan qoralama endi mavjud emas.");
+
+  const differences = draftDifferences(readDraft(saved.fields), draft);
+  if (editId)
+    return draftConflict(
+      "Saqlash vaqtida qoralama boshqa oynada o‘zgardi.",
+      differences,
+    );
+  if (!differences.length) return Response.json({ id });
+  return draftConflict(
+    "Avval saqlangan qoralama bu nusxadan farq qiladi.",
+    differences,
+  );
+}
+
 export async function createTest(
   request: Request,
   env: Env & ServiceEnv,
@@ -106,6 +157,13 @@ export async function createTest(
       ? (new URL(request.url).searchParams.get("id") ?? "")
       : null;
   if (editId !== null && !isId(editId)) return fail("Test topilmadi", 404);
+  const requestId = request.headers.get("X-Draft-Request");
+  if (
+    !editId &&
+    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestId ?? "")
+  )
+    return fail("Yaratish so‘rovi aniqlanmadi. Sahifani yangilang.");
+  const receipt = `draftCreations/${teacherId}_${requestId}`;
   const paths = [
     ...(editId ? [`tests/${editId}`] : []),
     ...(groupId ? [`groups/${groupId}`] : []),
@@ -114,8 +172,20 @@ export async function createTest(
   const { docs } = await read(env, paths);
   const current = docs.get(`${root}/tests/${editId}`);
   if (editId && current?.fields.teacherId.stringValue !== teacherId) {
-    return fail("Test topilmadi", 404);
+    return draftConflict("Qoralama topilmadi.", undefined, 404);
   }
+  if (current && current.fields.status.stringValue !== "draft")
+    return draftConflict("Faqat qoralama tahrirlanadi", undefined, 400);
+  const previous = current && readDraft(current.fields);
+  if (
+    current &&
+    previous &&
+    (!current.updateTime || body.revision !== current.updateTime)
+  )
+    return draftConflict(
+      "Qoralama boshqa oynada o‘zgargan.",
+      draftDifferences(previous, draft),
+    );
   if (
     groupId &&
     docs.get(`${root}/groups/${groupId}`)?.fields.teacherId.stringValue !==
@@ -123,13 +193,6 @@ export async function createTest(
   ) {
     return fail("Guruh topilmadi", 404);
   }
-  if (current && current.fields.status.stringValue !== "draft") {
-    return fail("Faqat qoralama tahrirlanadi");
-  }
-  if (current && body.revision && body.revision !== current.updateTime) {
-    return fail("Qoralama boshqa oynada o'zgargan. Qayta oching.", 409);
-  }
-  const previous = current && readDraft(current.fields);
   const versions: Record<string, Value> = {};
   for (const q of questionIds) {
     const question = docs.get(`${root}/questions/${q}`);
@@ -147,6 +210,18 @@ export async function createTest(
   const id = editId ?? crypto.randomUUID();
   const saved = await firestore(env, "commit", {
     writes: [
+      // Faqat yaratishda. So‘rov belgisi va qoralama birga saqlanadi.
+      ...(!editId
+        ? [
+            {
+              update: {
+                name: `${root}/${receipt}`,
+                fields: { testId: text(id) },
+              },
+              currentDocument: { exists: false },
+            },
+          ]
+        : []),
       {
         update: {
           name: `${root}/tests/${id}`,
@@ -196,7 +271,11 @@ export async function createTest(
       },
     ],
   });
-  if (!saved.ok) return fail("Test saqlanmadi", 500);
+  if (!saved.ok) {
+    if (await writeConflict(saved))
+      return resolveSaveConflict(env, teacherId, editId, receipt, draft);
+    return fail("Test saqlanmadi", 500);
+  }
 
   return Response.json({ id }, { status: 201 });
 }
@@ -214,8 +293,7 @@ export async function listTests(env: Env & ServiceEnv, teacherId: string) {
       },
     },
   });
-  if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await response.json()) as { document?: Doc }[];
+  const rows = await firestoreRows<{ document?: Doc }>(response);
   return Response.json(
     rows.flatMap(({ document }) =>
       document
@@ -252,7 +330,7 @@ export async function handleTest(
     return fail("Test allaqachon e'lon qilingan");
   }
   const revision = request.headers.get("X-Draft-Revision");
-  if (revision && revision !== test.updateTime) {
+  if (request.method !== "GET" && (!revision || revision !== test.updateTime)) {
     return fail("Qoralama o'zgargan. Yangilangan testni tekshiring.", 409);
   }
   const unchanged = { updateTime: test.updateTime };
@@ -267,7 +345,11 @@ export async function handleTest(
     const deleted = await firestore(env, "commit", {
       writes: [{ delete: test.name, currentDocument: unchanged }],
     });
-    if (!deleted.ok) return fail("Test o'chirilmadi", 500);
+    if (!deleted.ok) {
+      if (await writeConflict(deleted))
+        return fail("Qoralama o‘zgardi. Ro‘yxatni tekshiring.", 409);
+      return fail("Test o'chirilmadi", 500);
+    }
     return Response.json({ ok: true });
   }
 
@@ -428,7 +510,7 @@ export async function handleTest(
   if (!saved.ok)
     return cancel(
       "E'lon qilinmadi. Qoralamani qayta tekshiring.",
-      saved.status === 409 ? 409 : 500,
+      (await writeConflict(saved)) ? 409 : 500,
     );
 
   return Response.json({ ok: true });

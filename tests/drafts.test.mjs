@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env, mockFirestore } from "./firestore.mjs";
+import { newDraftRequest } from "./quiz.mjs";
 
 const { createTest, handleTest, listTests } = await import(
   "../worker/tests.ts"
@@ -24,9 +25,17 @@ const request = (method, id, body, revision) =>
     body: JSON.stringify(body),
   });
 const save = (body, id) =>
-  createTest(request(id ? "PUT" : "POST", id, body), env, teacher);
+  createTest(
+    id ? request("PUT", id, body) : newDraftRequest(body),
+    env,
+    teacher,
+  );
 const draft = (id) => handleTest(request("GET", id), env, teacher);
-const publish = (id) => handleTest(request("POST", id), env, teacher);
+const publish = async (id) => {
+  const req = request("POST", id);
+  req.headers.set("X-Draft-Revision", (await ok(await draft(id))).revision);
+  return handleTest(req, env, teacher);
+};
 
 async function ok(response) {
   const value = await response.json();
@@ -259,7 +268,8 @@ test("a legacy duplicate blocks publication until the repaired question is revie
     ),
   );
   assert.equal((await publish(id)).status, 409);
-  await ok(await save({ ...body, questionVersions: await versions() }, id));
+  const current = await ok(await draft(id));
+  await ok(await save({ ...current, questionVersions: await versions() }, id));
   await ok(await publish(id));
 });
 
@@ -318,11 +328,17 @@ test("an incomplete draft stays private and can be completed, cleared and publis
     await save({ title: body.title, groupId, opensAt: body.opensAt }),
   );
   assert.deepEqual(await ok(await listStudentTests(env, student)), []);
-  await ok(await save({ title: body.title, duration: null, opensAt: "" }, id));
+  const { revision } = await ok(await draft(id));
+  await ok(
+    await save(
+      { revision, title: body.title, duration: null, opensAt: "" },
+      id,
+    ),
+  );
   const cleared = await ok(await draft(id));
   assert.equal(cleared.groupId, "");
   assert.equal(cleared.opensAt, "");
-  await ok(await save(body, id));
+  await ok(await save({ ...body, revision: cleared.revision }, id));
   await ok(await publish(id));
   assert.equal(db.get("tests/" + id).fields.status.stringValue, "published");
   assert.equal(
@@ -349,7 +365,12 @@ test("draft validation keeps ownership and date restrictions", async (t) => {
     opensAt: "2020-01-01T01:00:00Z",
     closesAt: "2020-01-01T02:00:00Z",
   };
-  await ok(await save(expired, id));
+  await ok(
+    await save(
+      { ...expired, revision: (await ok(await draft(id))).revision },
+      id,
+    ),
+  );
   assert.equal((await publish(id)).status, 400);
 });
 
@@ -424,7 +445,9 @@ test("a stale list cannot publish or delete a newer revision", async (t) => {
   const { db, body } = await setup(t);
   const { id } = await ok(await save(body));
   const [old] = await ok(await listTests(env, teacher));
-  await ok(await save({ ...body, title: "New title" }, id));
+  await ok(
+    await save({ ...body, revision: old.revision, title: "New title" }, id),
+  );
   for (const method of ["POST", "DELETE"]) {
     const req = request(method, id);
     req.headers.set("X-Draft-Revision", old.revision);
@@ -432,6 +455,177 @@ test("a stale list cannot publish or delete a newer revision", async (t) => {
   }
   assert.equal(db.get("tests/" + id).fields.status.stringValue, "draft");
   assert.equal((await ok(await draft(id))).title, "New title");
+});
+
+test("a draft revision is required to update, delete or publish", async (t) => {
+  const { body } = await setup(t);
+  const { id } = await ok(await save(body));
+  const before = await ok(await draft(id));
+  for (const revision of [undefined, "", "old"]) {
+    const update = await save({ ...body, revision, title: "Old tab" }, id);
+    assert.equal(update.status, 409);
+    assert.deepEqual((await update.json()).differences, ["test nomi"]);
+    for (const method of ["DELETE", "POST"]) {
+      const req = request(method, id);
+      if (revision !== undefined) req.headers.set("X-Draft-Revision", revision);
+      assert.equal((await handleTest(req, env, teacher)).status, 409);
+    }
+    assert.deepEqual(await ok(await draft(id)), before);
+  }
+});
+
+test("a lost edit response can be distinguished from a conflicting draft without another write", async (t) => {
+  const { body } = await setup(t);
+  const { id } = await ok(await save(body));
+  const local = { ...(await ok(await draft(id))), title: "Edited" };
+  await ok(await save(local, id));
+  const stored = await ok(await draft(id));
+  const retry = await save(local, id);
+  assert.equal(retry.status, 409);
+  assert.deepEqual((await retry.json()).differences, []);
+  const changed = await save(
+    {
+      ...local,
+      duration: local.duration + 1,
+      questionIds: [...local.questionIds].reverse(),
+    },
+    id,
+  );
+  assert.equal(changed.status, 409);
+  const conflict = await changed.json();
+  assert.equal(conflict.code, "DRAFT_CONFLICT");
+  assert.deepEqual(conflict.differences, [
+    "davomiylik",
+    "savollar yoki ularning tartibi",
+  ]);
+  const changedVersion = await save(
+    {
+      ...local,
+      questionVersions: {
+        ...local.questionVersions,
+        [local.questionIds[0]]: "previous",
+      },
+    },
+    id,
+  );
+  assert.deepEqual((await changedVersion.json()).differences, [
+    "savollarning tasdiqlangan versiyalari",
+  ]);
+  assert.deepEqual(await ok(await draft(id)), stored);
+});
+
+for (const method of ["PUT", "DELETE", "POST"]) {
+  test(
+    "a simultaneous draft change stops " + method + " at commit",
+    async (t) => {
+      const { db, body } = await setup(t);
+      const { id } = await ok(await save(body));
+      const before = await ok(await draft(id));
+      const path = "tests/" + id;
+      const send = globalThis.fetch;
+      let raced = false;
+      t.mock.method(globalThis, "fetch", (url, init) => {
+        if (!raced && url.endsWith(":commit")) {
+          raced = true;
+          db.put(path, { ...db.get(path).fields, title: str("Winner") });
+        }
+        return send(url, init);
+      });
+      const req = request(method, id, method === "PUT" ? before : undefined);
+      req.headers.set("X-Draft-Revision", before.revision);
+      const action = method === "PUT" ? createTest : handleTest;
+      const result = await action(req, env, teacher);
+      assert.equal(result.status, 409);
+      if (method === "PUT")
+        assert.deepEqual((await result.json()).differences, ["test nomi"]);
+      assert.ok(raced);
+      assert.equal((await ok(await draft(id))).title, "Winner");
+      assert.equal(db.get("testKeys/" + id), undefined);
+      assert.equal(db.get("testContent/" + id), undefined);
+    },
+  );
+}
+
+test("only a Firestore precondition error is treated as a stale edit", async (t) => {
+  const { body } = await setup(t);
+  const { id } = await ok(await save(body));
+  const before = await ok(await draft(id));
+  const send = globalThis.fetch;
+  let status;
+  t.mock.method(globalThis, "fetch", (url, init) =>
+    url.endsWith(":commit")
+      ? Response.json({ error: { status } }, { status: 400 })
+      : send(url, init),
+  );
+  status = "FAILED_PRECONDITION";
+  assert.equal((await save(before, id)).status, 409);
+  status = "INVALID_ARGUMENT";
+  assert.equal((await save(before, id)).status, 500);
+});
+
+test("create retries share one draft per teacher, intentional copies stay independent", async (t) => {
+  mockFirestore(t);
+  const key = crypto.randomUUID();
+  const body = { title: "Test" };
+  const create = (owner = teacher) =>
+    createTest(newDraftRequest(body, key), env, owner);
+  for (const invalid of [undefined, "", "bad/key"]) {
+    const req = request("POST", "", body);
+    if (invalid !== undefined) req.headers.set("X-Draft-Request", invalid);
+    assert.equal((await createTest(req, env, teacher)).status, 400);
+  }
+  const [a, b] = await Promise.all([create(), create()]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 201]);
+  const { id } = await ok(a);
+  assert.equal((await ok(b)).id, id);
+  assert.equal((await ok(await listTests(env, teacher))).length, 1);
+  assert.notEqual((await ok(await create("other"))).id, id);
+  assert.notEqual((await ok(await save(body))).id, id);
+  const before = await ok(await draft(id));
+  await ok(await save({ ...before, title: "Changed" }, id));
+  assert.equal((await create()).status, 409);
+  const current = await ok(await draft(id));
+  assert.equal(current.title, "Changed");
+  const del = request("DELETE", id);
+  del.headers.set("X-Draft-Revision", current.revision);
+  await ok(await handleTest(del, env, teacher));
+  assert.equal((await create()).status, 409);
+  assert.equal((await draft(id)).status, 404);
+  assert.equal((await ok(await listTests(env, teacher))).length, 1);
+});
+
+test("lost create response does not duplicate a complete or published test", async (t) => {
+  const { db, body } = await setup(t);
+  const key = crypto.randomUUID();
+  const create = (overrides = {}) =>
+    createTest(newDraftRequest({ ...body, ...overrides }, key), env, teacher);
+  const { id } = await ok(await create());
+  const doc = db.get("tests/" + id);
+  const versions = doc.fields.questionVersions.mapValue;
+  versions.fields = Object.fromEntries(
+    Object.entries(versions.fields).reverse(),
+  );
+  assert.equal((await ok(await create())).id, id);
+  assert.equal((await create({ title: "Changed" })).status, 409);
+  assert.equal(db.get("tests/" + id).updateTime, doc.updateTime);
+  await ok(await publish(id));
+  assert.equal((await create()).status, 409);
+  const list = await ok(await listTests(env, teacher));
+  assert.equal(list.length, 1);
+  assert.equal(list[0].status, "published");
+});
+
+test("a partial Firestore response cannot stand in for a complete list or draft", async (t) => {
+  mockFirestore(t);
+  const { id } = await ok(await save({ title: "Test" }));
+  await ok(await save({ title: "Other" }));
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const [first] = await (await send(url, init)).json();
+    return Response.json([first, { error: { status: "UNAVAILABLE" } }]);
+  });
+  await assert.rejects(listTests(env, teacher), /Firestore/);
+  await assert.rejects(draft(id), /Firestore/);
 });
 
 test("deleted questions keep their slot until the teacher removes them", async (t) => {
@@ -443,7 +637,9 @@ test("deleted questions keep their slot until the teacher removes them", async (
       body.questionVersions[body.questionIds[0]],
     ),
   );
-  await ok(await save({ ...body, title: "Renamed" }, id));
+  await ok(
+    await save({ ...(await ok(await draft(id))), title: "Renamed" }, id),
+  );
   const pending = await ok(await draft(id));
   assert.deepEqual(pending.questionIds, body.questionIds);
   assert.equal((await publish(id)).status, 409);

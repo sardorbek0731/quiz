@@ -137,6 +137,44 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   };
 }
 
+export function draftDifferences(stored: Draft, submitted: Draft) {
+  const labels: Record<keyof Draft, string> = {
+    title: "test nomi",
+    groupId: "guruh",
+    duration: "davomiylik",
+    opensAt: "ochilish vaqti",
+    closesAt: "yopilish vaqti",
+    timingMode: "vaqt rejimi",
+    shuffleQuestions: "savollarni aralashtirish",
+    shuffleOptions: "variantlarni aralashtirish",
+    results: "natija ko‘rinishi",
+    analysisMode: "tahlil rejimi",
+    testKind: "test turi",
+    scorePolicy: "yakuniy ball tartibi",
+    questionIds: "savollar yoki ularning tartibi",
+    questionVersions: "savollarning tasdiqlangan versiyalari",
+  };
+  // Firestore sanalarni boshqa aniqlikda qaytarishi mumkin.
+  const current = parseDraft({ ...stored });
+  if (typeof current === "string") return ["qoralama ma’lumotlari"];
+  return (Object.keys(labels) as (keyof Draft)[])
+    .filter((key) => {
+      if (key === "questionIds")
+        return (
+          current.questionIds.length !== submitted.questionIds.length ||
+          current.questionIds.some((id, i) => id !== submitted.questionIds[i])
+        );
+      if (key === "questionVersions")
+        return current.questionIds.some(
+          (id) =>
+            submitted.questionIds.includes(id) &&
+            current.questionVersions[id] !== submitted.questionVersions[id],
+        );
+      return current[key] !== submitted[key];
+    })
+    .map((key) => labels[key]);
+}
+
 export function publishError(draft: Draft) {
   const missing = [];
   if (!draft.groupId) missing.push("guruh");

@@ -15,6 +15,19 @@ export async function firestoreRows<T>(response: Response): Promise<T[]> {
   return rows;
 }
 
+// Yangilash sharti buzilganini boshqa Firestore xatolaridan ajratamiz.
+export async function writeConflict(response: Response) {
+  if (response.status === 409 || response.status === 412) return true;
+  if (response.status !== 400 && response.status !== 404) return false;
+  const data = (await response.json().catch(() => null)) as {
+    error?: { status?: string };
+  } | null;
+  return (
+    data?.error?.status === "FAILED_PRECONDITION" ||
+    data?.error?.status === "NOT_FOUND"
+  );
+}
+
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const newCode = () =>
