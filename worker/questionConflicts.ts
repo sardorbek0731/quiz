@@ -133,6 +133,7 @@ export async function questionConflicts(
       {
         testId: t.testId,
         group: t.group,
+        groupId: t.groupId,
         title: t.title,
         state,
         questions: t.numbers.map((number) => ({

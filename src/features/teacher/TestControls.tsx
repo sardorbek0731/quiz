@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { testLabels } from "../../shared/testIdentity";
 import { api } from "../../shared/api";
 import { CloseDialog, type CloseMode, type CloseReview } from "./CloseDialog";
 import { CancelDialog, type CancelReview } from "./CancelDialog";
@@ -17,6 +18,7 @@ type Command =
 
 export function TestControls({
   testId,
+  identify,
   canClose,
   canFinish,
   revision,
@@ -26,6 +28,7 @@ export function TestControls({
   onDone,
 }: {
   testId: string;
+  identify: ReturnType<typeof testLabels>;
   canClose: boolean;
   canFinish: boolean;
   revision: string;
@@ -77,6 +80,7 @@ export function TestControls({
       {review && (
         <CloseDialog
           review={review}
+          details={identify(testId, review)}
           onCancel={() => setReview(null)}
           onConfirm={(mode) =>
             void send({ action: "close", mode, confirmation: review[mode] })
@@ -86,6 +90,7 @@ export function TestControls({
       {cancellation && (
         <CancelDialog
           review={cancellation}
+          details={identify(testId, cancellation)}
           onBack={() => setCancellation(null)}
           onConfirm={(reason) =>
             void send({
@@ -100,6 +105,7 @@ export function TestControls({
         (schedule.revision === revision && schedule.window === window ? (
           <ScheduleDialog
             review={schedule}
+            details={identify(testId, schedule)}
             onBack={() => setSchedule(null)}
             onConfirm={() =>
               void send({

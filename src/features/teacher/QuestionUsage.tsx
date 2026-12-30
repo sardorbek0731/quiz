@@ -1,12 +1,10 @@
 import { useState } from "react";
+import { sourceLabels, type TestSource } from "../../shared/testIdentity";
 import { api } from "../../shared/api";
 import { kindLabels, type TestKind } from "../../shared/testKind";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 
-interface Source {
-  testId: string;
-  title: string;
-  group?: string;
+interface Source extends TestSource {
   kind: TestKind;
   status: "draft" | "published" | "cancelled";
   mode: AnalysisMode;
@@ -55,6 +53,7 @@ export function QuestionUsage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   if (!usage.count) return null;
+  const sourceLabel = sourceLabels(page?.items ?? []);
   async function load() {
     if (busy) return;
     setBusy(true);
@@ -103,7 +102,7 @@ export function QuestionUsage({
         <ul>
           {page?.items.map((u) => (
             <li key={u.testId}>
-              {u.group && u.group + " · "}“{u.title}” · {kindLabels[u.kind]} ·{" "}
+              {sourceLabel(u)} · {kindLabels[u.kind]} ·{" "}
               {relationLabels[u.relation]}
               {u.status === "draft"
                 ? " · Qoralama"
@@ -140,10 +139,7 @@ const conflictLabels = {
   attempts: "Yakunlanmagan urinish bor",
   permissions: "Amaldagi ruxsat bor",
 };
-export interface Conflict {
-  testId: string;
-  title: string;
-  group?: string;
+export interface Conflict extends TestSource {
   state: keyof typeof conflictLabels;
   questions: { number: number; text: string }[];
 }
@@ -154,6 +150,7 @@ export function AnalysisConflicts({
   conflicts: Conflict[];
 }) {
   if (!conflicts.length) return null;
+  const sourceLabel = sourceLabels(conflicts);
   const count = new Set(
     conflicts.flatMap((c) => c.questions.map((q) => q.number)),
   ).size;
@@ -165,8 +162,8 @@ export function AnalysisConflicts({
       {conflicts.map((c) => (
         <details key={c.testId}>
           <summary>
-            {c.group && c.group + " · "}“{c.title}” — {c.questions.length} ta
-            savol. {conflictLabels[c.state]}.
+            {sourceLabel(c)} — {c.questions.length} ta savol.{" "}
+            {conflictLabels[c.state]}.
           </summary>
           <ol>
             {c.questions.map((q) => (

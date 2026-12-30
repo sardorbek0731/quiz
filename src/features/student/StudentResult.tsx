@@ -138,7 +138,13 @@ function waitingMessage(result: Result) {
   }
 }
 
-function ResultDetails({ result }: { result: Result }) {
+function ResultDetails({
+  result,
+  testLabel,
+}: {
+  result: Result;
+  testLabel: string;
+}) {
   const published = result.score !== null;
   const title = attemptLabel(result.attemptNumber, "Oxirgi urinish");
   return (
@@ -175,7 +181,7 @@ function ResultDetails({ result }: { result: Result }) {
           key={result.analysis.version}
           testId={result.testId}
           attemptId={result.attemptId}
-          title={title}
+          title={`${testLabel} · ${title}`}
           analysis={result.analysis}
         />
       ) : result.analysisMode === "closed" ? (
@@ -193,9 +199,11 @@ function ResultDetails({ result }: { result: Result }) {
 
 export function StudentResult({
   initial,
+  details,
   onBack,
 }: {
   initial: Result;
+  details: string;
   onBack: () => void;
 }) {
   const [result, setResult] = useState(initial);
@@ -204,6 +212,7 @@ export function StudentResult({
   const [historyVersion, setHistoryVersion] = useState(0);
   const [error, setError] = useState("");
   const { testId, attemptId, unconfirmed } = initial;
+  const testLabel = `“${result.title}” · ${details}`;
   useResultView(testId, attemptId, "result", resultReceipt(result));
 
   async function refresh() {
@@ -237,6 +246,7 @@ export function StudentResult({
   return (
     <div>
       <h2>{result.title}</h2>
+      <p>{details}</p>
       {!!unconfirmed?.length && (
         <p role="alert">
           {unconfirmed.join(", ")}-
@@ -245,9 +255,10 @@ export function StudentResult({
           javoblar ishlatildi.
         </p>
       )}
-      <ResultDetails result={result} />
+      <ResultDetails result={result} testLabel={testLabel} />
       <AttemptHistory
         key={historyVersion}
+        testLabel={testLabel}
         testId={testId}
         attemptId={attemptId}
         resultView={{

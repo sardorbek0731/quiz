@@ -1,6 +1,7 @@
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useCallback, useEffect, useState } from "react";
 import { signOut } from "firebase/auth";
 import type { Result } from "../../shared/scorePolicy";
+import { groupLabels } from "../../shared/testIdentity";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
@@ -20,17 +21,39 @@ export function StudentPage() {
   const [groups, setGroups] = useState<Group[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [version, setVersion] = useState(0);
-  const [attempt, setAttempt] = useState<Attempt | null>(null);
-  const [result, setResult] = useState<Result | null>(null);
+  const [selected, setSelected] = useState<{
+    data: Attempt | Result;
+    details: string;
+  } | null>(null);
+  // Guruhlar kech yuklanganda TakeTest taymeri qayta boshlanmasin.
+  const finish = useCallback((result: Result) => {
+    setSelected((current) =>
+      current &&
+      current.data.testId === result.testId &&
+      current.data.attemptId === result.attemptId
+        ? { ...current, data: result }
+        : current,
+    );
+  }, []);
+  const groupIds = groups?.map((g) => g.id) ?? [];
+  const groupLabel = groupLabels(groupIds);
 
   useEffect(() => {
+    let active = true;
     api("/api/student/groups")
       .then(async (response) => {
         if (!response.ok) throw new Error();
-        setGroups(await response.json());
+        const data = await response.json();
+        if (!active) return;
+        setGroups(data);
         setLoadError("");
       })
-      .catch(() => setLoadError("Guruhlarni yuklab bo'lmadi"));
+      .catch(() => {
+        if (active) setLoadError("Guruhlarni yuklab bo'lmadi");
+      });
+    return () => {
+      active = false;
+    };
   }, [version]);
 
   const [error, formAction, pending] = useActionState(
@@ -54,25 +77,22 @@ export function StudentPage() {
     "",
   );
 
-  if (result) {
-    return (
+  if (selected) {
+    const { data, details } = selected;
+    return "finished" in data ? (
       <StudentResult
-        key={result.attemptId}
-        initial={result}
-        onBack={() => {
-          setResult(null);
-          setAttempt(null);
-        }}
+        key={data.attemptId}
+        initial={data}
+        details={details}
+        onBack={() => setSelected(null)}
       />
-    );
-  }
-  if (attempt) {
-    return (
+    ) : (
       <TakeTest
-        key={attempt.attemptId}
-        attempt={attempt}
-        onExit={() => setAttempt(null)}
-        onFinish={setResult}
+        key={data.attemptId}
+        attempt={data}
+        details={details}
+        onExit={() => setSelected(null)}
+        onFinish={finish}
       />
     );
   }
@@ -97,17 +117,16 @@ export function StudentPage() {
       {groups?.length === 0 && <p>Siz hali hech bir guruhda emassiz</p>}
       <ul>
         {groups?.map((group) => (
-          <li key={group.id}>
-            {group.name}:{" "}
+          <li key={group.id} style={{ overflowWrap: "anywhere" }}>
+            {groupLabel(group.id, group.name)} ·{" "}
             {group.status === "approved" ? "Tasdiqlangan ✅" : "Kutilmoqda ⏳"}
           </li>
         ))}
       </ul>
 
       <StudentTests
-        onStart={(data) =>
-          "finished" in data ? setResult(data) : setAttempt(data)
-        }
+        groupIds={groupIds}
+        onStart={(data, details) => setSelected({ data, details })}
       />
 
       <ChangePassword />

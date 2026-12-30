@@ -3,7 +3,7 @@ import { resultNotices } from "./resultViews";
 import { usablePermission } from "./permissions";
 import { attemptIdOf } from "./attemptId";
 import { isReleased } from "./resultRelease";
-import { scorePolicyOf } from "./grades";
+import { gradeRequirements, scorePolicyOf } from "./grades";
 import { analysisModeOf } from "./analysisPolicy";
 import { testKindOf } from "./questionUsage";
 import type { ServiceEnv } from "./google";
@@ -83,7 +83,9 @@ export async function listStudentTests(
           {
             id: document.name.split("/").pop()!,
             title: f.title.stringValue!,
-            groupName: group?.name.stringValue ?? "",
+            groupId,
+            groupName: group?.name?.stringValue ?? "",
+            questionCount: gradeRequirements(f).total,
             duration: Number(f.duration.integerValue),
             opensAt: f.opensAt?.timestampValue ?? "",
             closesAt: f.closesAt?.timestampValue ?? "",

@@ -77,10 +77,12 @@ export function ScheduleForm({
 const date = (value: string) => new Date(value).toLocaleString();
 export function ScheduleDialog({
   review,
+  details,
   onBack,
   onConfirm,
 }: {
   review: ScheduleReview;
+  details: string;
   onBack: () => void;
   onConfirm: () => void;
 }) {
@@ -93,7 +95,7 @@ export function ScheduleDialog({
     <dialog ref={dialog} aria-label={label} onCancel={onBack}>
       <h3>{label}</h3>
       <p>
-        “{review.title}” · {review.groupName} (ID {review.groupId.slice(0, 8)})
+        “{review.title}” · {details}
       </p>
       <p>Avvalgi yopilish vaqti — {date(review.previousClose)}</p>
       <p>

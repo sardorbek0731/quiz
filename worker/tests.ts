@@ -27,7 +27,7 @@ import {
   usageChange,
 } from "./questionUsage";
 import { questionLookupKeys } from "./questionLookup";
-import { scorePolicyOf, historyPageSize } from "./grades";
+import { gradeRequirements, scorePolicyOf, historyPageSize } from "./grades";
 
 const rootOf = (env: Env) =>
   `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -381,6 +381,7 @@ export async function listTests(env: Env & ServiceEnv, teacherId: string) {
       return {
         id,
         ...summary(document.fields),
+        questionCount: gradeRequirements(document.fields).total,
         ...states.get(id),
         analysisOpenedAt: document.fields.analysisOpenedAt?.timestampValue,
         cancelledAt: document.fields.cancelledAt?.timestampValue,

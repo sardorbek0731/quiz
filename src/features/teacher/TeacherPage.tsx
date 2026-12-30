@@ -1,5 +1,6 @@
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { signOut } from "firebase/auth";
+import { groupLabels } from "../../shared/testIdentity";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
@@ -19,15 +20,29 @@ export function TeacherPage() {
   const { profile } = useAuth();
   const [groups, setGroups] = useState<Group[] | null>(null);
   const [loadError, setLoadError] = useState("");
+  const changes = useRef(0);
+  const [version, setVersion] = useState(0);
+  const groupLabel = groupLabels(groups?.map((g) => g.id) ?? []);
 
   useEffect(() => {
+    let active = true;
+    const before = changes.current;
     api("/api/teacher/groups")
       .then(async (response) => {
         if (!response.ok) throw new Error();
-        setGroups(await response.json());
+        const data = await response.json();
+        if (active && before === changes.current) {
+          setGroups(data);
+          setLoadError("");
+        }
       })
-      .catch(() => setLoadError("Guruhlarni yuklab bo'lmadi"));
-  }, []);
+      .catch(() => {
+        if (active) setLoadError("Guruhlarni yuklab bo'lmadi");
+      });
+    return () => {
+      active = false;
+    };
+  }, [version]);
 
   const [error, formAction, pending] = useActionState(
     async (_error: string, formData: FormData) => {
@@ -40,7 +55,12 @@ export function TeacherPage() {
         const data = await response.json();
         if (!response.ok) return String(data.error);
 
-        setGroups((current) => [...(current ?? []), data as Group]);
+        changes.current++;
+        setGroups((current) =>
+          current?.some((g) => g.id === data.id)
+            ? current
+            : [...(current ?? []), data as Group],
+        );
         return "";
       } catch {
         return "Server bilan bog'lanib bo'lmadi";
@@ -52,10 +72,15 @@ export function TeacherPage() {
   const [updateError, setUpdateError] = useState("");
 
   async function update(
-    id: string,
+    { id, name }: Group,
     change: { joinOpen?: boolean; newCode?: boolean },
   ) {
-    if (change.newCode && !confirm("Eski kod ishlamay qoladi. Davom etasizmi?"))
+    if (
+      change.newCode &&
+      !confirm(
+        `${groupLabel(id, name)}\nEski kod ishlamay qoladi. Davom etasizmi?`,
+      )
+    )
       return;
     setUpdateError("");
     try {
@@ -66,6 +91,7 @@ export function TeacherPage() {
       });
       const data = await response.json();
       if (!response.ok) return setUpdateError(data.error);
+      changes.current++;
       setGroups(
         (current) =>
           current?.map((g) => (g.id === id ? { ...g, ...data } : g)) ?? null,
@@ -89,31 +115,38 @@ export function TeacherPage() {
       {error && <p>{error}</p>}
 
       <h2>Guruhlarim</h2>
+      <button disabled={pending} onClick={() => setVersion((v) => v + 1)}>
+        Guruhlarni yangilash
+      </button>
       {updateError && <p>{updateError}</p>}
       {loadError && <p>{loadError}</p>}
       {!groups && !loadError && <p>Yuklanmoqda...</p>}
       <ul>
         {groups?.map((group) => (
-          <li key={group.id}>
-            {group.name}, kod: <strong>{group.code}</strong>
+          <li key={group.id} style={{ overflowWrap: "anywhere" }}>
+            {groupLabel(group.id, group.name)}, kod:{" "}
+            <strong>{group.code}</strong>
             <br />
             {group.joinOpen ? "Yozilish ochiq" : "Yozilish yopiq"}{" "}
             <button
-              onClick={() => update(group.id, { joinOpen: !group.joinOpen })}
+              onClick={() => update(group, { joinOpen: !group.joinOpen })}
             >
               {group.joinOpen ? "Yopish" : "Ochish"}
             </button>
-            <button onClick={() => update(group.id, { newCode: true })}>
+            <button onClick={() => update(group, { newCode: true })}>
               Kodni yangilash
             </button>
-            <GroupMembers groupId={group.id} />
+            <GroupMembers
+              groupId={group.id}
+              groupLabel={groupLabel(group.id, group.name)}
+            />
           </li>
         ))}
       </ul>
 
       <QuestionBank />
 
-      <TestManager />
+      <TestManager groups={groups} />
 
       <ChangePassword />
 

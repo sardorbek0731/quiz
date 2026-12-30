@@ -24,10 +24,12 @@ export interface Attempt extends StudentScores {
 
 export function TakeTest({
   attempt,
+  details,
   onExit,
   onFinish,
 }: {
   attempt: Attempt;
+  details: string;
   onExit: () => void;
   onFinish: (result: Result) => void;
 }) {
@@ -314,6 +316,7 @@ export function TakeTest({
       onContextMenu={(e) => e.preventDefault()}
     >
       <h2>{attempt.title}</h2>
+      <p>{details}</p>
       <FinalScore data={attempt} />
       <p>Diqqat: boshqa oynaga o'tishlar o'qituvchiga ko'rinadi.</p>
       <p>
@@ -414,7 +417,10 @@ export function TakeTest({
       </p>
       <button
         disabled={left === 0 || unsaved || finishing}
-        onClick={() => confirm("Test yakunlansinmi?") && finish()}
+        onClick={() =>
+          confirm(`“${attempt.title}” testi yakunlansinmi?\n${details}`) &&
+          finish()
+        }
       >
         Testni yakunlash
       </button>

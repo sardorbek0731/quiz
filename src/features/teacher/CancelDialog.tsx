@@ -17,10 +17,12 @@ export interface CancelReview {
 
 export function CancelDialog({
   review,
+  details,
   onBack,
   onConfirm,
 }: {
   review: CancelReview;
+  details: string;
   onBack: () => void;
   onConfirm: (reason: string) => void;
 }) {
@@ -32,10 +34,7 @@ export function CancelDialog({
   return (
     <dialog ref={dialog} aria-label="Testni bekor qilish" onCancel={onBack}>
       <h3>“{review.title}” testini bekor qilish</h3>
-      <p>
-        Guruh — {review.groupName ?? "Nomi topilmadi"} (ID{" "}
-        {review.groupId.slice(0, 8)})
-      </p>
+      <p>{details}</p>
       <ul>
         <li>Darhol to‘xtaydigan faol urinishlar — {review.active}</li>
         <li>

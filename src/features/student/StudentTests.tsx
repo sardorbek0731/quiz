@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
 import { AttemptHistory } from "../../shared/AttemptHistory";
+import {
+  entrySchedule,
+  questionCountLabel,
+  testLabels,
+} from "../../shared/testIdentity";
 import { api } from "../../shared/api";
 import { scheduleTestRefresh } from "../../shared/testRefresh";
 import {
@@ -26,6 +31,8 @@ interface Test {
   attemptId?: string;
   title: string;
   groupName: string;
+  groupId: string;
+  questionCount?: number;
   duration: number;
   opensAt: string;
   closesAt: string;
@@ -72,7 +79,7 @@ interface Preview {
   expiresAt?: string;
 }
 
-function startMessage(title: string, preview: Preview) {
+function startMessage(test: Test, details: string, preview: Preview) {
   const seconds = Math.ceil(preview.availableMs / 1000);
   const time = seconds >= 60 ? [Math.floor(seconds / 60) + " daqiqa"] : [];
   if (seconds % 60) time.push((seconds % 60) + " soniya");
@@ -86,13 +93,15 @@ function startMessage(title: string, preview: Preview) {
     preview.permissionType === "retake"
       ? "\nFaqat e’lon qilingan ballar hisobga olinadi. Hali e’lon qilinmagan urinish arxivga o‘tadi va hisobga kirmaydi."
       : "";
-  return `"${title}" boshlansinmi?\nHozir boshlasangiz, taxminan ${time.join(" ")} vaqtingiz bo'ladi.\n${note}\nYakuniy baholash tartibi — ${scoreLabels[preview.scorePolicy]}.${retake}`;
+  return `"${test.title}" boshlansinmi?\n${details}\n${questionCountLabel(test.questionCount)}\nHozir boshlasangiz, taxminan ${time.join(" ")} vaqtingiz bo'ladi.\n${note}\nYakuniy baholash tartibi — ${scoreLabels[preview.scorePolicy]}.${retake}`;
 }
 
 export function StudentTests({
+  groupIds,
   onStart,
 }: {
-  onStart: (data: Attempt | Result) => void;
+  groupIds: string[];
+  onStart: (data: Attempt | Result, details: string) => void;
 }) {
   const [tests, setTests] = useState<Test[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -120,10 +129,16 @@ export function StudentTests({
     };
   }, [version, clockVersion]);
 
+  const identify = testLabels(tests?.map((t) => t.id) ?? [], [
+    ...groupIds,
+    ...(tests?.map((t) => t.groupId) ?? []),
+  ]);
+
   async function start(test: Test, resultOnly = false) {
     setBusy(true);
     setError("");
     try {
+      const details = identify(test.id, test);
       const path = `/api/student/attempt?testId=${test.id}`;
       const starting = test.state === "open" && !resultOnly;
       const attemptId = starting ? undefined : test.attemptId;
@@ -150,7 +165,7 @@ export function StudentTests({
           setVersion((v) => v + 1);
           return;
         }
-        if (!confirm(startMessage(test.title, preview))) return;
+        if (!confirm(startMessage(test, details, preview))) return;
         revision = preview.startRevision;
       }
       if (!attemptId && !revision) {
@@ -171,8 +186,8 @@ export function StudentTests({
           : { "X-Start-Revision": revision! },
       });
       const data = await response.json();
-      if (response.ok) return onStart(data);
-      setError(data.error);
+      if (response.ok && data.testId === test.id) return onStart(data, details);
+      setError(data.error || "Test mos kelmadi. Ro‘yxatni yangilang.");
       setVersion((v) => v + 1);
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
@@ -198,8 +213,10 @@ export function StudentTests({
       {tests?.length === 0 && <p>Hozircha test yo'q</p>}
       <ul>
         {tests?.map((test) => (
-          <li key={test.id}>
-            <strong>{test.title}</strong> ({test.groupName}) ·{" "}
+          <li key={test.id} style={{ overflowWrap: "anywhere" }}>
+            <strong>{test.title}</strong> · {identify(test.id, test)}
+            <div>{entrySchedule(test.opensAt, test.closesAt)}</div>
+            {questionCountLabel(test.questionCount)} ·{" "}
             {kindLabels[test.testKind]},{" "}
             {test.finalizing
               ? "Yakunlanmoqda — oxirgi javoblar tekshirilmoqda"
@@ -230,13 +247,6 @@ export function StudentTests({
                 : "Qat'iy yakunlash"}
             , {test.duration} daqiqa
             <br />
-            {!test.permissionType &&
-              (test.state === "open" || test.state === "upcoming") && (
-                <>
-                  Kirish {new Date(test.opensAt).toLocaleString()} dan{" "}
-                  {new Date(test.closesAt).toLocaleString()} gacha{" "}
-                </>
-              )}
             {(test.state === "open" ||
               test.state === "resume" ||
               test.state === "done") && (
@@ -257,6 +267,7 @@ export function StudentTests({
               <AttemptHistory
                 key={version + "-" + test.attemptId}
                 testId={test.id}
+                testLabel={`“${test.title}” · ${identify(test.id, test)}`}
                 attemptId={test.attemptId}
                 onViewed={(kind) =>
                   setTests(

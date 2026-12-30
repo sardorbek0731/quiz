@@ -27,10 +27,12 @@ export interface CloseReview {
 
 export function CloseDialog({
   review,
+  details,
   onCancel,
   onConfirm,
 }: {
   review: CloseReview;
+  details: string;
   onCancel: () => void;
   onConfirm: (mode: CloseMode) => void;
 }) {
@@ -61,7 +63,7 @@ export function CloseDialog({
       style={{ overflowWrap: "anywhere" }}
     >
       <h3>
-        “{review.title}” · {review.groupName} (ID {review.groupId.slice(0, 8)})
+        “{review.title}” · {details}
       </h3>
       {review.open ? (
         <fieldset>

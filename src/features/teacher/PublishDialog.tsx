@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { kindLabels, type TestKind } from "../../shared/testKind";
+import { sourceLabels } from "../../shared/testIdentity";
 import type { ExposureSource } from "./QuestionUsage";
 
 export interface PublicationReview {
@@ -28,12 +29,14 @@ export interface PublicationReview {
 
 export function PublishDialog({
   review,
+  details,
   resultLabel,
   onClose,
   onEdit,
   onPublish,
 }: {
   review: PublicationReview;
+  details: string;
   resultLabel: string;
   onClose: () => void;
   onEdit: () => void;
@@ -43,6 +46,7 @@ export function PublishDialog({
   useEffect(() => {
     ref.current?.showModal();
   }, []);
+  const sourceLabel = sourceLabels(review.sources);
   const warnings = review.duplicates.length > 0 || review.sources.length > 0;
   const date = new Intl.DateTimeFormat("uz-UZ", {
     year: "numeric",
@@ -62,8 +66,7 @@ export function PublishDialog({
       <h3>“{review.title}” testini e’lon qilish</h3>
       {review.error && <p role="alert">{review.error}</p>}
       <p>
-        Guruh — <strong>{review.groupName}</strong> (ID{" "}
-        {review.groupId.slice(0, 8)}). {kindLabels[review.testKind]} ·{" "}
+        <strong>{details}</strong> · {kindLabels[review.testKind]} ·{" "}
         {review.questionCount} ta savol · {review.duration} daqiqa
       </p>
       <p>
@@ -119,9 +122,8 @@ export function PublishDialog({
           <ul>
             {review.sources.map((s) => (
               <li key={s.testId}>
-                {s.group && s.group + " · "}“{s.title}” ·{" "}
-                {analysisLabels[s.mode]}. Yangi testdagi savol raqamlari —{" "}
-                {s.numbers.join(", ")}.
+                {sourceLabel(s)} · {analysisLabels[s.mode]}. Yangi testdagi
+                savol raqamlari — {s.numbers.join(", ")}.
               </li>
             ))}
           </ul>

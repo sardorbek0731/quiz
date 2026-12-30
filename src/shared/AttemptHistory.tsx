@@ -64,12 +64,14 @@ function date(value?: string) {
 
 export function AttemptHistory({
   testId,
+  testLabel,
   studentId,
   attemptId,
   resultView,
   onViewed,
 }: {
   testId: string;
+  testLabel?: string;
   studentId?: string;
   onViewed?: (kind: ViewKind) => void;
   attemptId: string;
@@ -263,7 +265,9 @@ export function AttemptHistory({
                                 key={item.analysis.version}
                                 testId={testId}
                                 attemptId={item.attemptId}
-                                title={title}
+                                title={
+                                  testLabel ? `${testLabel} · ${title}` : title
+                                }
                                 analysis={item.analysis}
                                 onViewed={onViewed}
                               />

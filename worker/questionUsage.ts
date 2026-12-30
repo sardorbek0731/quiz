@@ -276,12 +276,11 @@ export async function usageTests(
   const groups = await readUsageDocs(env, paths, ["teacherId", "name"], scope);
   const items = selected.map(({ groupId, ...test }) => {
     const group = groups.get("groups/" + groupId);
+    const owned = group?.teacherId?.stringValue === teacherId;
     return {
       ...test,
-      group:
-        group?.teacherId?.stringValue === teacherId
-          ? group.name?.stringValue
-          : undefined,
+      groupId: owned ? groupId : undefined,
+      group: owned ? group.name?.stringValue : undefined,
     };
   });
   return { items, incomplete, needsIndex: !!needsIndex };

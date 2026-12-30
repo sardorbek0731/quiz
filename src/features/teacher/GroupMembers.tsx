@@ -8,7 +8,13 @@ interface Member {
   status: "pending" | "approved";
 }
 
-export function GroupMembers({ groupId }: { groupId: string }) {
+export function GroupMembers({
+  groupId,
+  groupLabel,
+}: {
+  groupId: string;
+  groupLabel: string;
+}) {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -31,7 +37,9 @@ export function GroupMembers({ groupId }: { groupId: string }) {
   ) {
     if (
       action === "password" &&
-      !confirm(`${member.name} uchun yangi parol yaratilsinmi?`)
+      !confirm(
+        `${groupLabel}\n${member.name} (${member.login}) uchun yangi parol yaratilsinmi?`,
+      )
     ) {
       return;
     }

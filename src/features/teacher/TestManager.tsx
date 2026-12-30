@@ -1,4 +1,10 @@
 import { useEffect, useState, type SubmitEvent } from "react";
+import {
+  entrySchedule,
+  idLabels,
+  questionCountLabel,
+  testLabels,
+} from "../../shared/testIdentity";
 import { api } from "../../shared/api";
 import { scheduleTestRefresh } from "../../shared/testRefresh";
 import { DraftQuestions, type Selection } from "./DraftQuestions";
@@ -18,6 +24,8 @@ interface Test {
   testKind: TestKind;
   id: string;
   title: string;
+  groupId: string;
+  questionCount?: number;
   duration: number | null;
   opensAt: string;
   closesAt: string;
@@ -87,7 +95,7 @@ const phaseLabels: Record<string, string> = {
   unverified: "Kirish yopilgan · faol urinishlarni tekshirib bo‘lmadi",
 };
 
-export function TestManager() {
+export function TestManager({ groups }: { groups: Group[] | null }) {
   const [tests, setTests] = useState<Test[] | null>(null);
   const [form, setForm] = useState<string | null>(null); // "new" yoki test ID
   const [review, setReview] = useState<{
@@ -104,6 +112,18 @@ export function TestManager() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const reload = () => setVersion((v) => v + 1);
+  const names = new Map(groups?.map((g) => [g.id, g.name]));
+  const testIds = tests?.map((t) => t.id) ?? [];
+  const identify = testLabels(testIds, [
+    ...names.keys(),
+    ...(tests?.map((t) => t.groupId) ?? []),
+  ]);
+  const testIdLabel = idLabels(testIds);
+  const details = (test: Test) =>
+    identify(test.id, {
+      groupId: test.groupId,
+      groupName: groups ? names.get(test.groupId) : "Guruh nomi yuklanmadi",
+    });
 
   useEffect(() => {
     let active = true;
@@ -129,7 +149,13 @@ export function TestManager() {
     method: "GET" | "POST" | "DELETE",
     confirmation?: string,
   ) {
-    if (busy || (method === "DELETE" && !confirm("Test o'chirilsinmi?")))
+    if (
+      busy ||
+      (method === "DELETE" &&
+        !confirm(
+          `“${test.title}” qoralamasi o‘chirilsinmi?\n${details(test)}\n${questionCountLabel(test.questionCount)} · ${entrySchedule(test.opensAt, test.closesAt)}`,
+        ))
+    )
       return;
     setBusy(true);
     setError("");
@@ -177,8 +203,8 @@ export function TestManager() {
       )}
       {review && !form && (
         <p role="status">
-          Qoralama saqlandi. E’lon qilishdan oldin quyidagi savollarni
-          tekshiring — {review.numbers.join(", ")}.{" "}
+          Qoralama saqlandi (test ID {testIdLabel(review.id)}). E’lon qilishdan
+          oldin quyidagi savollarni tekshiring — {review.numbers.join(", ")}.{" "}
           <button
             type="button"
             disabled={busy}
@@ -191,6 +217,7 @@ export function TestManager() {
       {notice && (
         <PublishDialog
           review={notice.review}
+          details={identify(notice.test.id, notice.review)}
           resultLabel={resultLabels[notice.review.results]}
           onClose={() => setNotice(null)}
           onEdit={() => {
@@ -203,9 +230,10 @@ export function TestManager() {
           }}
         />
       )}
+      {!groups && <p>Testni tahrirlash uchun guruhlar ro‘yxatini yuklang.</p>}
       {!form && (
         <button
-          disabled={busy}
+          disabled={busy || !groups}
           onClick={() => {
             setError("");
             setReview(null);
@@ -215,9 +243,11 @@ export function TestManager() {
           Yangi test
         </button>
       )}
-      {form && (
+      {form && groups && (
         <TestForm
           key={form}
+          groups={groups}
+          idLabel={testIdLabel}
           testId={form === "new" ? null : form}
           onClose={() => {
             setReview(null);
@@ -240,12 +270,11 @@ export function TestManager() {
       )}
       <ul>
         {tests?.map((test) => (
-          <li key={test.id}>
-            {test.title}
+          <li key={test.id} style={{ overflowWrap: "anywhere" }}>
+            <strong>{test.title}</strong> · {details(test)}
+            <div>{entrySchedule(test.opensAt, test.closesAt)}</div>
+            {questionCountLabel(test.questionCount)}
             {test.duration !== null && `, ${test.duration} daqiqa`}
-            {test.opensAt && `, ${new Date(test.opensAt).toLocaleString()} dan`}
-            {test.closesAt &&
-              ` ${new Date(test.closesAt).toLocaleString()} gacha`}
             {test.timingMode === "full"
               ? ", to'liq vaqt"
               : ", qat'iy yakunlash"}{" "}
@@ -275,7 +304,7 @@ export function TestManager() {
             {test.status === "draft" ? (
               <>
                 <button
-                  disabled={busy || !!form}
+                  disabled={busy || !!form || !groups}
                   onClick={() => {
                     setError("");
                     setForm(test.id);
@@ -309,10 +338,12 @@ export function TestManager() {
                 onTestChanged={reload}
                 testId={test.id}
                 title={test.title}
+                details={details(test)}
               />
             )}
             {test.status === "published" && (
               <TestControls
+                identify={identify}
                 testId={test.id}
                 canClose={test.phase === "open" && !listFailed}
                 canFinish={!!test.canFinish && !listFailed}
@@ -339,26 +370,28 @@ export function TestManager() {
 }
 
 function TestForm({
+  groups,
+  idLabel,
   testId,
   onClose,
   onConflict,
   onSaved,
 }: {
+  groups: Group[];
+  idLabel: (id: string) => string;
   testId: string | null;
   onClose: () => void;
   onConflict: () => void;
   onSaved: (id: string, review?: number[]) => void;
 }) {
-  const [data, setData] = useState<{
-    groups: Group[];
-    draft: Draft | null;
-  } | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const [selected, setSelected] = useState<Selection[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [copy, setCopy] = useState(false);
+  const [selectedGroup, setSelectedGroup] = useState<string>();
 
   useEffect(() => {
     if (!dirty) return;
@@ -371,21 +404,17 @@ function TestForm({
   }, [dirty]);
 
   useEffect(() => {
+    if (!testId) return;
     let active = true;
-    Promise.all([
-      load<Group[]>("/api/teacher/groups"),
-      testId
-        ? load<Draft>(`/api/teacher/test?id=${testId}&selected=1`)
-        : Promise.resolve(null),
-    ])
-      .then(([groups, draft]) => {
+    load<Draft>(`/api/teacher/test?id=${testId}&selected=1`)
+      .then((draft) => {
         if (!active) return;
-        setData({ groups, draft });
+        setDraft(draft);
         setSelected(
-          draft?.questionIds.map((id) => ({
+          draft.questionIds.map((id) => ({
             id,
             version: draft.questionVersions[id],
-          })) ?? [],
+          })),
         );
       })
       .catch(() => {
@@ -408,6 +437,13 @@ function TestForm({
       return;
     const edit = testId && !copy;
     const form = new FormData(event.currentTarget);
+    const groupId = form.get("groupId");
+    if (groupId && !groups.some((g) => g.id === groupId)) {
+      setMessage(
+        "Avvalgi guruh topilmadi. Guruhlarni yangilang, boshqa guruhni tanlang yoki tanlovni olib tashlang.",
+      );
+      return;
+    }
     const iso = (name: string) => {
       const value = form.get(name);
       return value ? new Date(String(value)).toISOString() : "";
@@ -424,9 +460,9 @@ function TestForm({
             ...(!edit && { "X-Draft-Request": requestId }),
           },
           body: JSON.stringify({
-            revision: edit ? data?.draft?.revision : undefined,
+            revision: edit ? draft?.revision : undefined,
             title: form.get("title"),
-            groupId: form.get("groupId"),
+            groupId,
             duration: form.get("duration")
               ? Number(form.get("duration"))
               : null,
@@ -479,19 +515,25 @@ function TestForm({
     setBusy(false);
   }
 
-  if (!data)
+  if (testId && !draft)
     return (
       <div>
         <p>{message || "Yuklanmoqda..."}</p>
         <button onClick={onClose}>Yopish</button>
       </div>
     );
-  const { groups, draft } = data;
+  const groupId = selectedGroup ?? draft?.groupId ?? "";
+  const groupIdLabel = idLabels([...groups.map((g) => g.id), groupId]);
+  const missing =
+    groupId && !groups.some((g) => g.id === groupId) ? groupId : "";
 
   return (
     <form onSubmit={submit} onChange={() => setDirty(true)}>
-      <fieldset disabled={busy}>
-        <legend>Qoralama uchun faqat test nomi majburiy</legend>
+      <fieldset disabled={busy} style={{ minWidth: 0 }}>
+        <legend>
+          Qoralama uchun faqat test nomi majburiy
+          {testId && ` · Test ID ${idLabel(testId)}`}
+        </legend>
         <input
           name="title"
           aria-label="Test nomi"
@@ -514,12 +556,19 @@ function TestForm({
         <select
           name="groupId"
           aria-label="Guruh"
-          defaultValue={draft?.groupId ?? ""}
+          style={{ maxWidth: "100%" }}
+          value={groupId}
+          onChange={(e) => setSelectedGroup(e.target.value)}
         >
           <option value="">Guruhni tanlang</option>
+          {missing && (
+            <option value={missing}>
+              ID {groupIdLabel(missing)} · Guruh nomi topilmadi
+            </option>
+          )}
           {groups.map((g) => (
             <option key={g.id} value={g.id}>
-              {g.name}
+              ID {groupIdLabel(g.id)} · {g.name}
             </option>
           ))}
         </select>

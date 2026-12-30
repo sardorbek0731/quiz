@@ -115,11 +115,13 @@ function ResultCounts({ review }: { review: ManualReview }) {
 
 function ManualRelease({
   title,
+  details,
   review,
   enabled,
   onPublish,
 }: {
   title: string;
+  details: string;
   review: ManualReview;
   enabled: boolean;
   onPublish: (revision: string) => void;
@@ -139,6 +141,7 @@ function ManualRelease({
       </button>
       <dialog ref={dialog} aria-label="Natijalarni e’lon qilishni tasdiqlash">
         <h3>“{title}” natijalarini e’lon qilish</h3>
+        <p>{details}</p>
         <ResultCounts review={review} />
         <p>Test bekor qilinmaguncha e’lon qilingan natijalar ochiq qoladi.</p>
         <p>Keyingi urinishlar alohida tasdiq talab qiladi.</p>
@@ -162,11 +165,13 @@ function ManualRelease({
 function AnalysisRelease({
   analysis,
   title,
+  details,
   busy,
   onOpen,
 }: {
   analysis: Results["analysis"];
   title: string;
+  details: string;
   busy: boolean;
   onOpen: (revision: string) => void;
 }) {
@@ -196,6 +201,7 @@ function AnalysisRelease({
             <h3>
               “{title}” · {analysisLabels[mode]}
             </h3>
+            <p>{details}</p>
             <p>
               {mode === "full"
                 ? "O‘quvchilar o‘z javoblari va to‘g‘ri variantlarni ko‘radi."
@@ -233,10 +239,12 @@ function AnalysisRelease({
 export function TestResults({
   testId,
   title,
+  details,
   onTestChanged,
 }: {
   testId: string;
   title: string;
+  details: string;
   onTestChanged: () => void;
 }) {
   const [data, setData] = useState<Results | null>(null);
@@ -455,6 +463,7 @@ export function TestResults({
       {data?.manual && !data.cancelled && (
         <ManualRelease
           title={title}
+          details={details}
           review={data.manual}
           enabled={data.canPublish && !busy}
           onPublish={(revision) => post(url, { revision })}
@@ -463,6 +472,7 @@ export function TestResults({
       {data && !data.cancelled && (
         <AnalysisRelease
           title={title}
+          details={details}
           analysis={data.analysis}
           busy={busy}
           onOpen={(revision) =>
