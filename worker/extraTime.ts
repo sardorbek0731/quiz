@@ -69,7 +69,8 @@ export async function addTime(
     if (
       !testDoc ||
       test?.teacherId?.stringValue !== teacherId ||
-      test.status?.stringValue !== "published"
+      test.status?.stringValue !== "published" ||
+      test.archive
     ) {
       return fail("Faol test topilmadi", 404);
     }

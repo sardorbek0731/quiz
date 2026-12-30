@@ -365,6 +365,14 @@ export function mockFirestore(t) {
               assert.ok(path.startsWith("attempts/"));
               assert.equal(fields.status?.stringValue, "submitted");
               assert.ok(fields.score?.integerValue);
+            } else if (key === "archive") {
+              assert.ok(path.startsWith("tests/"));
+              const old = get(path).fields;
+              assert.equal(old.status.stringValue, "archived");
+              assert.deepEqual(
+                fields.status,
+                old.archive.mapValue.fields.status,
+              );
             } else
               assert.ok(
                 ["nextGradeAt", "gradeRetry", "scheduleBoundary"].includes(key),

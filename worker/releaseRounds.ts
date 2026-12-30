@@ -78,6 +78,16 @@ function boundaryFields(test: Doc): Fields {
 
 // O‘qishning o‘zi bazani o‘zgartirmaydi. Qayta o‘qishda bir xil raqam olinadi.
 export function effectiveTest<T extends Doc | undefined>(test: T): T {
+  // Arxiv ro‘yxat uchun alohida holat. Ball, tahlil va tarix avvalgi
+  // e’lon yoki bekor qilish qoidalari bilan o‘qiladi.
+  if (test?.fields.status?.stringValue === "archived") {
+    const status = test.fields.archive?.mapValue?.fields?.status;
+    if (
+      status?.stringValue === "published" ||
+      status?.stringValue === "cancelled"
+    )
+      return { ...test, fields: { ...test.fields, status } };
+  }
   return test?.fields.scheduleBoundary
     ? { ...test, fields: { ...test.fields, ...boundaryFields(test) } }
     : test;
@@ -97,6 +107,8 @@ export function testWrites(test: Doc, changes: Fields, release?: Release) {
   const fields: Fields = { ...previous, ...changes };
   if (release) fields.resultsRound = nextResultsRound(test.fields);
   const fieldPaths = Object.keys(fields);
+  if (test.fields.archive && changes.status && !changes.archive)
+    fieldPaths.push("archive");
   if (test.fields.scheduleBoundary && !changes.scheduleBoundary)
     fieldPaths.push("scheduleBoundary");
   const update = {

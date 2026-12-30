@@ -77,8 +77,11 @@ export async function listStudentTests(
       const rows = await firestoreRows<{ document?: Doc }>(response);
 
       return rows.flatMap(({ document }) => {
-        if (document?.fields.status.stringValue !== "published") return [];
+        const status = document?.fields.status?.stringValue;
+        if (!document || (status !== "published" && status !== "archived"))
+          return [];
         const f = effectiveTest(document).fields;
+        if (f.status.stringValue !== "published") return [];
         return [
           {
             id: document.name.split("/").pop()!,

@@ -29,6 +29,7 @@ export function permissionType(
 ) {
   if (
     test.status.stringValue !== "published" ||
+    test.archive ||
     analysisLocked(test) ||
     !(now >= Date.parse(test.opensAt.timestampValue!))
   )
@@ -94,6 +95,7 @@ export function usablePermission(
 ) {
   if (
     !fields ||
+    test.archive ||
     test.status?.stringValue === "cancelled" ||
     analysisLocked(test) ||
     !(now >= Date.parse(test.opensAt.timestampValue!))
@@ -286,13 +288,14 @@ export async function revokeGroupPermissions(
   const tests = await readUsageDocs(
     env,
     slots.map(({ id }) => "tests/" + id),
-    ["groupId", "teacherId", "status"],
+    ["groupId", "teacherId", "status", "archive"],
     { transaction },
   );
   const matching = slots.filter(({ id }) => {
     const test = tests.get("tests/" + id);
     return (
       test?.groupId?.stringValue === groupId &&
+      !test.archive &&
       test.status?.stringValue !== "cancelled" &&
       test.teacherId?.stringValue === teacherId
     );

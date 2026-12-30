@@ -140,6 +140,13 @@ export async function handleResults(
     );
   }
 
+  const opening =
+    request.method === "POST" &&
+    studentId === null &&
+    params.get("summary") === "1" &&
+    params.get("confirmRelease") === "1";
+  if (test.archive && request.method === "POST" && !opening)
+    return fail("Avval testni arxivdan qaytaring.", 409);
   if (request.method === "POST" && studentId !== null) {
     return changePermission(
       request,
@@ -152,10 +159,6 @@ export async function handleResults(
   }
 
   // Natijalarni e'lon qilish
-  const opening =
-    request.method === "POST" &&
-    params.get("summary") === "1" &&
-    params.get("confirmRelease") === "1";
   if (request.method === "POST" && !opening) {
     return publishManualResults(request, env, testDoc, testId);
   }
@@ -171,6 +174,7 @@ export async function handleResults(
   const keyReady = key?.ready ?? null;
   let gradingDeferred = false;
   if (
+    !test.archive &&
     (phase === "initial" || phase === "interrupted") &&
     test.status.stringValue === "published"
   ) {
@@ -217,7 +221,7 @@ export async function handleResults(
       ? current.findIndex((grade) => !isReleased(test, grade, now, false))
       : -1;
   let unavailable = keyReady === null;
-  if (opening && candidate !== -1 && keyReady) {
+  if (opening && !test.archive && candidate !== -1 && keyReady) {
     const wait =
       phase !== "confirmed"
         ? await resultWait(
@@ -248,7 +252,10 @@ export async function handleResults(
   const manual = test.results?.stringValue === "manual";
   const summary = params.has("summary");
   const checkAnalysis =
-    !cancelled && analysisModeOf(test) !== "closed" && !analysisLocked(test);
+    !test.archive &&
+    !cancelled &&
+    analysisModeOf(test) !== "closed" &&
+    !analysisLocked(test);
   // Tahlil tasdig‘i barcha ochiq urinishlar versiyasiga bog‘liq.
   // Uni tayyorlashda ham, eski testlarda ham arxivni qisqartirmaymiz.
   const needsAll =
@@ -343,28 +350,31 @@ export async function handleResults(
         if (nextExpiry === undefined || end < nextExpiry) nextExpiry = end;
       }
     }
-  const review = manual
-    ? {
-        ...(await manualReview(
-          testDoc,
-          attempts,
-          now,
-          block?.error ??
-            (!keyReady ? "Javob kalitini tekshirib bo‘lmadi." : undefined),
-        )),
-        groupSize: approved.length,
-        absent: approved.filter(
-          ({ uid }) => !historicalIds.has(uid) && !attempted.has(uid),
-        ).length,
-        removed: current.filter(
-          (f) => !approvedIds.has(f.studentId.stringValue!),
-        ).length,
-      }
-    : undefined;
+  const review =
+    manual && !test.archive
+      ? {
+          ...(await manualReview(
+            testDoc,
+            attempts,
+            now,
+            block?.error ??
+              (!keyReady ? "Javob kalitini tekshirib bo‘lmadi." : undefined),
+          )),
+          groupSize: approved.length,
+          absent: approved.filter(
+            ({ uid }) => !historicalIds.has(uid) && !attempted.has(uid),
+          ).length,
+          removed: current.filter(
+            (f) => !approvedIds.has(f.studentId.stringValue!),
+          ).length,
+        }
+      : undefined;
   return Response.json({
+    ...(opening && { testRevision: testDoc.updateTime }),
     pagination,
     nextExpiry,
     cancelled,
+    ...(test.archive && { archived: true }),
     ...(cancelled && {
       cancelledAt: test.cancelledAt?.timestampValue,
       cancelReason: test.cancelReason?.stringValue,
@@ -372,6 +382,7 @@ export async function handleResults(
     // Faol yoki tekshirilmagan urinishlar bo‘lsa, hisobotni qayta ochish
     // baholash va e’lon holatini ham yangilaydi.
     permissionSnapshot:
+      !test.archive &&
       summary &&
       allGraded &&
       !gradingDeferred &&

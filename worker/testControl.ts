@@ -2,6 +2,7 @@ import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { orderedStudentRows } from "./members";
 import { reviewCancel } from "./cancelReview";
+import { archiveDecision } from "./testArchive";
 import { reviewClose, type CloseRequest } from "./closeReview";
 import type { Env } from "./auth";
 import { fixedGradingTime } from "./timing";
@@ -54,15 +55,22 @@ export async function controlTest(
     action === "extend" || action === "shorten" || action === "reopen";
   const closing = action === "close";
   const cancelling = action === "cancel";
-  if (!scheduling && !closing && !cancelling) return fail("So‘rov noto‘g‘ri");
+  const moving = action === "archive" || action === "restore";
+  if (!scheduling && !closing && !cancelling && !moving)
+    return fail("So‘rov noto‘g‘ri");
   const writing = body?.preview !== true;
+  if (moving && !writing) return fail("So‘rov noto‘g‘ri");
   const jobName = regradePath(root, id);
   const documents = [
     root + "/tests/" + id,
-    ...(writing ? [root + "/attemptChanges/" + id] : []),
-    ...(cancelling && writing ? [root + "/permissionChanges/" + id] : []),
+    ...(writing && action !== "restore"
+      ? [root + "/attemptChanges/" + id]
+      : []),
+    ...((cancelling || action === "archive") && writing
+      ? [root + "/permissionChanges/" + id]
+      : []),
     ...(scheduling && writing ? [usageGate(root, teacherId)] : []),
-    ...(scheduling || cancelling ? [jobName] : []),
+    ...(scheduling || cancelling || action === "archive" ? [jobName] : []),
   ];
   const found = await firestore(env, "batchGet", {
     documents,
@@ -85,39 +93,48 @@ export async function controlTest(
     const test = effectiveTest(testRow?.found);
     if (test?.fields.teacherId.stringValue !== teacherId)
       return fail("Test topilmadi", 404);
-    if (test.fields.status.stringValue !== "published")
+    if (!moving && test.fields.archive)
+      return fail("Avval testni arxivdan qaytaring.", 409);
+    if (!moving && test.fields.status.stringValue !== "published")
       return fail("Test faol emas");
-    if (!cancelling && analysisLocked(test.fields))
+    if (!moving && !cancelling && analysisLocked(test.fields))
       return fail(lockedMessage, 409);
     const readTime = testRow?.readTime;
     if (!readTime || !Number.isFinite(Date.parse(readTime)))
       return fail("Test holatini tekshirib bo‘lmadi.", 503);
     const scope = transaction ? { transaction } : { readTime };
-    if (scheduling) {
+    if (scheduling || action === "archive") {
       const block = regradeBlock(rows, jobName);
       if (block) return fail(block.error, block.status);
     }
 
+    const job = rows.find((r) => r.found?.name === jobName)?.found;
     const decision: Response | Decision | null = await (
-      scheduling
-        ? reviewSchedule(env, test, action, body!, scope, readTime)
-        : cancelling
-          ? reviewCancel(
-              env,
-              test,
-              body!,
-              scope,
-              rows.find((r) => r.found?.name === jobName)?.found,
-            )
-          : reviewClose(env, test, body!, scope)
+      moving
+        ? archiveDecision(
+            env,
+            test,
+            action,
+            body?.revision,
+            transaction!,
+            Date.parse(readTime),
+            job,
+          )
+        : scheduling
+          ? reviewSchedule(env, test, action, body!, scope, readTime)
+          : cancelling
+            ? reviewCancel(env, test, body!, scope, job)
+            : reviewClose(env, test, body!, scope)
     ).catch(() => null);
     if (!decision)
       return fail(
-        scheduling
-          ? "Jadvalni tekshirib bo‘lmadi. Qayta urinib ko‘ring."
-          : cancelling
-            ? "Bekor qilish oqibatlarini tekshirib bo‘lmadi. Qayta urinib ko‘ring."
-            : "Faol urinishlarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
+        moving
+          ? "Arxiv holatini tekshirib bo‘lmadi. Qayta urinib ko‘ring."
+          : scheduling
+            ? "Jadvalni tekshirib bo‘lmadi. Qayta urinib ko‘ring."
+            : cancelling
+              ? "Bekor qilish oqibatlarini tekshirib bo‘lmadi. Qayta urinib ko‘ring."
+              : "Faol urinishlarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
         503,
       );
     if (decision instanceof Response) return decision;

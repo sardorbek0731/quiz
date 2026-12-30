@@ -127,7 +127,8 @@ async function route(
     if (!teacher) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
-    if (request.method === "GET") return listTests(env, teacher.uid);
+    if (request.method === "GET")
+      return listTests(env, teacher.uid, searchParams);
     if (request.method === "POST") return createTest(request, env, teacher.uid);
   }
 

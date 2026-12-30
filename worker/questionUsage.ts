@@ -178,6 +178,7 @@ export async function usageTests(
   const fields = [
     "teacherId",
     "status",
+    "archive",
     "analysisMode",
     "analysisOpenedAt",
     "keyVersion",

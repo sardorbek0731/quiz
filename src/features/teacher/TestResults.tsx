@@ -43,6 +43,7 @@ interface Results {
   scorePolicy: ScorePolicy;
   canPublish: boolean;
   cancelled: boolean;
+  archived?: boolean;
   cancelledAt?: string;
   cancelReason?: string;
   gradingDeferred: boolean;
@@ -237,17 +238,22 @@ function AnalysisRelease({
 }
 
 export function TestResults({
+  archived,
+  testRevision,
   testId,
   title,
   details,
   onTestChanged,
 }: {
   testId: string;
+  testRevision: string;
+  archived: boolean;
   title: string;
   details: string;
   onTestChanged: () => void;
 }) {
   const [data, setData] = useState<Results | null>(null);
+  const inArchive = archived || data?.archived;
   const [page, setPage] = useState(0);
   const [version, setVersion] = useState(0);
   const currentVersion = useRef(0);
@@ -277,7 +283,12 @@ export function TestResults({
       .then(async (response) => {
         if (!response.ok) throw new Error();
         const result = await response.json();
-        if (active) setData(result);
+        if (!active) return;
+        // Hisobotning o‘zi afterAll natijalarini e’lon qilib, test
+        // versiyasini yangilashi mumkin. Eski ro‘yxat bilan amal qilmaymiz.
+        if (result.testRevision && result.testRevision !== testRevision)
+          return onTestChanged();
+        setData(result);
       })
       .catch(() => {
         if (active) setError("Natijalarni yuklab bo'lmadi");
@@ -285,7 +296,7 @@ export function TestResults({
     return () => {
       active = false;
     };
-  }, [url, version]);
+  }, [url, version, testRevision, onTestChanged]);
 
   async function changePage(index: number) {
     if (
@@ -417,6 +428,12 @@ export function TestResults({
       <button disabled={busy} onClick={reload}>
         Yangilash
       </button>
+      {inArchive && (
+        <p>
+          Arxivdagi hisobotni faqat ko‘rish mumkin. O‘zgartirish uchun testni
+          arxivdan qaytaring.
+        </p>
+      )}
       {data?.gradingDeferred && (
         <p role="status">
           Ayrim urinishlarni baholab bo‘lmadi. Birozdan so‘ng natijalarni
@@ -460,7 +477,7 @@ export function TestResults({
           urinishlar hisobga olinadi.
         </p>
       )}
-      {data?.manual && !data.cancelled && (
+      {data?.manual && !inArchive && !data.cancelled && (
         <ManualRelease
           title={title}
           details={details}
@@ -469,7 +486,7 @@ export function TestResults({
           onPublish={(revision) => post(url, { revision })}
         />
       )}
-      {data && !data.cancelled && (
+      {data && !inArchive && !data.cancelled && (
         <AnalysisRelease
           title={title}
           details={details}
@@ -554,6 +571,7 @@ export function TestResults({
                 revision={s.permissionRevision}
                 canGrant={s.canGrant}
                 enabled={
+                  !inArchive &&
                   !data.cancelled &&
                   (!s.removed || s.permission?.status === "available")
                 }
@@ -567,7 +585,8 @@ export function TestResults({
                   )
                 }
               />
-              {!data.cancelled &&
+              {!inArchive &&
+                !data.cancelled &&
                 !s.removed &&
                 (s.state === "active" || s.state === "expired") && (
                   <AddTime

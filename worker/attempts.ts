@@ -327,6 +327,7 @@ function shuffled<T>(items: T[]) {
 // test matni va baholar faqat testni ochishda yoki yakunlashda olinadi.
 const syncFields = [
   "status",
+  "archive",
   "groupId",
   "teacherId",
   "studentId",
@@ -379,6 +380,11 @@ export async function startAttempt(
     return fail("Test topilmadi", 404);
 
   if (params.has("result")) return finishAttempt(request, env, uid, "result");
+  if (
+    test.archive &&
+    (params.has("preview") || request.headers.has("X-Start-Revision"))
+  )
+    return fail("Test yakunlangan.", 409);
   const preview = params.has("preview");
   const attemptRow = syncing
     ? rows[1]

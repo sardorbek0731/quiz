@@ -122,6 +122,7 @@ export async function loadState(
 }
 
 export function blocked(test: Fields) {
+  if (test.archive) return "Avval testni arxivdan qaytaring.";
   if (test.status?.stringValue !== "published")
     return "Bekor qilingan yoki e’lon qilinmagan test kalitini o‘zgartirib bo‘lmaydi.";
   if (!(Date.parse(test.closesAt?.timestampValue ?? "") <= Date.now()))

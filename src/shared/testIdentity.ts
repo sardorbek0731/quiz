@@ -21,8 +21,9 @@ export function groupLabels(ids: string[]) {
       : "Guruh tanlanmagan";
 }
 
-export function testLabels(testIds: string[], groupIds: string[]) {
-  const test = idLabels(testIds);
+export function testLabels(testIds: string[] | null, groupIds: string[]) {
+  // Sahifalangan arxivda boshqa sahifalardagi IDlar noma’lum.
+  const test = testIds ? idLabels(testIds) : (id: string) => id;
   const group = groupLabels(groupIds);
   return (id: string, info: { groupId: string; groupName?: string }) =>
     `Test ID ${test(id)} · ${group(info.groupId, info.groupName)}`;

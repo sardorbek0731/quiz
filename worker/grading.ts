@@ -202,7 +202,8 @@ function plan(doc: Doc, batch: Batch) {
   const test = docs.get(`${base}/tests/${id}`);
   if (
     fields.status?.stringValue !== "active" ||
-    test?.fields?.status?.stringValue === "cancelled"
+    test?.fields?.status?.stringValue === "cancelled" ||
+    test?.fields?.status?.stringValue === "archived"
   ) {
     return fields.nextGradeAt ? reschedule(doc) : undefined;
   }

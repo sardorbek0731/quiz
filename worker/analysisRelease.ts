@@ -91,6 +91,7 @@ export async function analysisReview(
   const testId = test.name.split("/").pop()!;
   const released = archives.filter(publicArchive);
   function blocked() {
+    if (fields.archive) return "Avval testni arxivdan qaytaring.";
     if (fields.status?.stringValue !== "published") return "Test faol emas.";
     if (analysisLocked(fields)) return "Tahlil allaqachon ochilgan.";
     if (mode === "closed") return "Test uchun javoblar tahlili yopiq.";
@@ -220,6 +221,7 @@ export async function openAnalysis(
     );
     if (!test || test.fields.teacherId?.stringValue !== teacherId)
       return fail("Test topilmadi.", 404);
+    if (test.fields.archive) return fail("Avval testni arxivdan qaytaring.");
     if (
       analysisModeOf(test.fields) === "closed" ||
       analysisModeOf(test.fields) !== body.mode ||

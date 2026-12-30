@@ -355,40 +355,114 @@ export async function createTest(
   return Response.json({ id, review }, { status: 201 });
 }
 
-export async function listTests(env: Env & ServiceEnv, teacherId: string) {
-  const response = await firestore(env, "runQuery", {
-    structuredQuery: {
-      from: [{ collectionId: "tests" }],
-      where: {
-        fieldFilter: {
-          field: { fieldPath: "teacherId" },
-          op: "EQUAL",
-          value: text(teacherId),
-        },
-      },
-    },
+export async function listTests(
+  env: Env & ServiceEnv,
+  teacherId: string,
+  params?: URLSearchParams,
+) {
+  const archive = params?.get("archive") === "1";
+  const after = params?.get("after");
+  if (
+    (params?.has("archive") && !archive) ||
+    (after != null && (!archive || !isId(after)))
+  )
+    return fail("Arxiv sahifasi noto‘g‘ri.");
+  const size = 20;
+  // Eski testlarda ham status bor. Alohida belgi qo‘shish uchun ularni
+  // yalpi qayta yozmaymiz va asosiy ro‘yxatga arxivni yuklamaymiz.
+  const statuses = ["draft", "published", "cancelled"];
+  const equals = (fieldPath: string, value: string) => ({
+    fieldFilter: { field: { fieldPath }, op: "EQUAL", value: text(value) },
   });
-  const rows = await firestoreRows<{ document?: Doc; readTime?: string }>(
-    response,
-  );
+  type Row = { document?: Doc; readTime?: string };
+  const query = (status?: string, readTime?: string) =>
+    firestore(env, "runQuery", {
+      readTime,
+      structuredQuery: {
+        from: [{ collectionId: "tests" }],
+        where: {
+          compositeFilter: {
+            op: "AND",
+            filters: [
+              equals("teacherId", teacherId),
+              status
+                ? equals("status", status)
+                : {
+                    fieldFilter: {
+                      field: { fieldPath: "status" },
+                      op: "IN",
+                      value: { arrayValue: { values: statuses.map(text) } },
+                    },
+                  },
+            ],
+          },
+        },
+        ...(archive && {
+          orderBy: [
+            { field: { fieldPath: "__name__" }, direction: "ASCENDING" },
+          ],
+          ...(after && {
+            startAt: {
+              values: [{ referenceValue: `${rootOf(env)}/tests/${after}` }],
+              before: false,
+            },
+          }),
+          limit: size + 1,
+        }),
+      },
+    });
+  const response = await query(archive ? "archived" : undefined);
+  let rows: Row[];
+  if (!archive && response.status === 400) {
+    const { error } = (await response.json()) as {
+      error?: { status?: string; message?: string };
+    };
+    if (
+      error?.status !== "FAILED_PRECONDITION" ||
+      !/requires an index/i.test(error.message ?? "")
+    )
+      throw new Error("Testlar ro‘yxati olinmadi.");
+    // IN uchun indeks yetishmasa ham arxivni yuklamaymiz. Uchala
+    // holatni ayni vaqtda o‘qish test takrorlanishi yoki tushib qolishidan saqlaydi.
+    const first = await firestoreRows<Row>(await query(statuses[0]));
+    const readTime = first.at(-1)?.readTime;
+    if (!readTime) throw new Error("Ro‘yxat vaqti olinmadi.");
+    const rest = await Promise.all(
+      statuses
+        .slice(1)
+        .map(async (status) =>
+          firestoreRows<Row>(await query(status, readTime)),
+        ),
+    );
+    rows = [...first, ...rest.flat()];
+  } else rows = await firestoreRows<Row>(response);
   const docs = rows.flatMap(({ document }) =>
     document ? [effectiveTest(document)] : [],
   );
-  const states = await teacherStates(env, docs, rows.at(-1)?.readTime);
+  const states = archive
+    ? undefined
+    : await teacherStates(env, docs, rows.at(-1)?.readTime);
+  const items = (archive ? docs.slice(0, size) : docs).map((document) => {
+    const id = document.name.split("/").pop()!;
+    return {
+      id,
+      ...summary(document.fields),
+      questionCount: gradeRequirements(document.fields).total,
+      ...(states?.get(id) ?? {
+        phase: "archived",
+        archivedAt:
+          document.fields.archive?.mapValue?.fields?.at?.timestampValue,
+      }),
+      analysisOpenedAt: document.fields.analysisOpenedAt?.timestampValue,
+      cancelledAt: document.fields.cancelledAt?.timestampValue,
+      status: document.fields.status.stringValue,
+      revision: document.updateTime,
+    };
+  });
   return Response.json(
-    docs.map((document) => {
-      const id = document.name.split("/").pop()!;
-      return {
-        id,
-        ...summary(document.fields),
-        questionCount: gradeRequirements(document.fields).total,
-        ...states.get(id),
-        analysisOpenedAt: document.fields.analysisOpenedAt?.timestampValue,
-        cancelledAt: document.fields.cancelledAt?.timestampValue,
-        status: document.fields.status.stringValue,
-        revision: document.updateTime,
-      };
-    }),
+    archive
+      ? { items, next: docs.length > size ? items[size - 1].id : null }
+      : items,
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
@@ -410,6 +484,14 @@ export async function handleTest(
   }
   const preview =
     request.method === "GET" && params.get("publishReview") === "1";
+  if (
+    request.method === "DELETE" &&
+    (test.fields.status?.stringValue !== "draft" ||
+      test.fields.archive ||
+      test.fields.keyVersion ||
+      test.fields.cancelledAt)
+  )
+    return fail("Faqat qoralamani o‘chirish mumkin. Ro‘yxatni yangilang.", 409);
   if (test.fields.status.stringValue !== "draft")
     return fail("Test allaqachon e'lon qilingan", preview ? 409 : 400);
   const revision = request.headers.get("X-Draft-Revision");

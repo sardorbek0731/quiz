@@ -102,6 +102,7 @@ export async function handleKey(
       version: versionOf(key.fields),
       revision: key.updateTime,
       blocked: reason,
+      ...(test.fields.archive && { archived: true }),
       ...(test.fields.status?.stringValue === "cancelled" && {
         cancelled: true,
       }),
@@ -118,6 +119,7 @@ export async function handleKey(
     });
   }
   if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
+  if (test.fields.archive) return fail("Avval testni arxivdan qaytaring.", 409);
   const body = (await request.json().catch(() => null)) as Record<
     string,
     unknown

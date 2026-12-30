@@ -1,4 +1,10 @@
-import { useEffect, useState, type SubmitEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type SubmitEvent,
+} from "react";
 import {
   entrySchedule,
   idLabels,
@@ -36,6 +42,7 @@ interface Test {
   analysisOpenedAt?: string;
   status: string;
   cancelledAt?: string;
+  archivedAt?: string;
   phase: string;
   canFinish?: boolean;
   refreshInMs?: number;
@@ -97,6 +104,11 @@ const phaseLabels: Record<string, string> = {
 
 export function TestManager({ groups }: { groups: Group[] | null }) {
   const [tests, setTests] = useState<Test[] | null>(null);
+  // null — asosiy ro‘yxat. Arxivda faqat joriy sahifa va orqaga
+  // qaytish uchun avvalgi sahifalarning chegaralari saqlanadi.
+  const [archive, setArchive] = useState<string[] | null>(null);
+  const [nextPage, setNextPage] = useState<string | null>(null);
+  const changes = useRef(0);
   const [form, setForm] = useState<string | null>(null); // "new" yoki test ID
   const [review, setReview] = useState<{
     id: string;
@@ -111,10 +123,10 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
   const [listFailed, setListFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const reload = () => setVersion((v) => v + 1);
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
   const names = new Map(groups?.map((g) => [g.id, g.name]));
   const testIds = tests?.map((t) => t.id) ?? [];
-  const identify = testLabels(testIds, [
+  const identify = testLabels(archive ? null : testIds, [
     ...names.keys(),
     ...(tests?.map((t) => t.groupId) ?? []),
   ]);
@@ -127,22 +139,79 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
 
   useEffect(() => {
     let active = true;
+    const before = changes.current;
     let cancel: (() => void) | undefined;
-    load<Test[]>("/api/teacher/tests")
-      .then((next) => {
+    const path = "/api/teacher/tests";
+    const after = archive?.at(-1);
+    const page = archive
+      ? load<{ items: Test[]; next: string | null }>(
+          path +
+            "?archive=1" +
+            (after ? "&after=" + encodeURIComponent(after) : ""),
+        )
+      : load<Test[]>(path).then((items) => ({ items, next: null }));
+    page
+      .then(({ items, next }) => {
         if (!active) return;
-        setTests(next);
+        if (before !== changes.current) return reload();
+        setTests(items);
+        setNextPage(next);
         setListFailed(false);
-        cancel = scheduleTestRefresh(next, () => setVersion((v) => v + 1));
+        if (!archive) cancel = scheduleTestRefresh(items, reload);
       })
       .catch(() => {
-        if (active) setListFailed(true);
+        if (active && before === changes.current) setListFailed(true);
       });
     return () => {
       active = false;
       cancel?.();
     };
-  }, [version]);
+  }, [version, archive, reload]);
+
+  function showList(cursors: string[] | null) {
+    setTests(null);
+    setListFailed(false);
+    setError("");
+    setShownId(null);
+    setNextPage(null);
+    setArchive(cursors);
+  }
+
+  async function move(test: Test) {
+    const message = archive
+      ? "Test asosiy ro‘yxatga qaytarilsinmi? O‘quvchilar uchun kirish qayta ochilmaydi."
+      : "Test arxivga o‘tkazilsinmi? Natijalar va tarix saqlanadi. Testni keyin qaytarish mumkin.";
+    if (busy || !confirm(`“${test.title}”\n${details(test)}\n${message}`))
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await api("/api/teacher/test?id=" + test.id, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: archive ? "restore" : "archive",
+          revision: test.revision,
+        }),
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        setError(data.error || "Testni ko‘chirib bo‘lmadi.");
+        if (data.code !== "ARCHIVE_BLOCKED") reload();
+        return;
+      }
+      changes.current++;
+      setTests(
+        (current) => current?.filter((row) => row.id !== test.id) ?? null,
+      );
+      setShownId((current) => (current === test.id ? null : current));
+    } catch {
+      setError("Amal natijasini tekshirib bo‘lmadi. Ro‘yxatni yangilang.");
+      reload();
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function act(
     test: Test,
@@ -195,13 +264,21 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
 
   return (
     <div>
-      <h2>Testlarim</h2>
-      {tests?.some((test) => test.status === "published") && !listFailed && (
-        <button disabled={busy} onClick={reload}>
-          Holatlarni yangilash
-        </button>
-      )}
-      {review && !form && (
+      <h2>{archive ? "Testlar arxivi" : "Testlarim"}</h2>
+      <button
+        disabled={busy || !!form}
+        onClick={() => showList(archive ? null : [])}
+      >
+        {archive ? "Asosiy ro‘yxatga qaytish" : "Arxivni ochish"}
+      </button>
+      {!archive &&
+        tests?.some((test) => test.status === "published") &&
+        !listFailed && (
+          <button disabled={busy} onClick={reload}>
+            Holatlarni yangilash
+          </button>
+        )}
+      {!archive && review && !form && (
         <p role="status">
           Qoralama saqlandi (test ID {testIdLabel(review.id)}). E’lon qilishdan
           oldin quyidagi savollarni tekshiring — {review.numbers.join(", ")}.{" "}
@@ -230,8 +307,10 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
           }}
         />
       )}
-      {!groups && <p>Testni tahrirlash uchun guruhlar ro‘yxatini yuklang.</p>}
-      {!form && (
+      {!archive && !groups && (
+        <p>Testni tahrirlash uchun guruhlar ro‘yxatini yuklang.</p>
+      )}
+      {!archive && !form && (
         <button
           disabled={busy || !groups}
           onClick={() => {
@@ -262,6 +341,10 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
         />
       )}
       {error && <p role="alert">{error}</p>}
+      {!tests && !listFailed && <p>Testlar yuklanmoqda…</p>}
+      {archive && tests?.length === 0 && (
+        <p>Bu sahifada arxivlangan test yo‘q.</p>
+      )}
       {listFailed && (
         <p role="alert">
           Testlar ro‘yxatini yangilab bo‘lmadi.{" "}
@@ -282,7 +365,12 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
             {listFailed && test.status === "published"
               ? "Holat yangilanmadi"
               : (phaseLabels[test.phase] ?? "Holatni tekshirib bo‘lmadi")}
-            ){" "}
+            {archive && test.status === "cancelled" && " · Bekor qilingan"}){" "}
+            {test.archivedAt && (
+              <div>
+                Arxivlangan vaqt — {new Date(test.archivedAt).toLocaleString()}
+              </div>
+            )}
             {test.cancelledAt && (
               <div>
                 Bekor qilingan vaqt —{" "}
@@ -332,16 +420,28 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
                 Natijalar
               </button>
             )}
+            {(archive ||
+              test.phase === "finished" ||
+              test.status === "cancelled") && (
+              <button
+                disabled={busy || !!form || listFailed}
+                onClick={() => move(test)}
+              >
+                {archive ? "Arxivdan qaytarish" : "Arxivlash"}
+              </button>
+            )}
             {shownId === test.id && (
               <TestResults
                 key={test.revision}
+                testRevision={test.revision}
+                archived={!!archive}
                 onTestChanged={reload}
                 testId={test.id}
                 title={test.title}
                 details={details(test)}
               />
             )}
-            {test.status === "published" && (
+            {!archive && test.status === "published" && (
               <TestControls
                 identify={identify}
                 testId={test.id}
@@ -365,6 +465,23 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
           </li>
         ))}
       </ul>
+      {archive && (
+        <nav aria-label="Arxiv sahifalari">
+          <button
+            disabled={busy || !archive.length}
+            onClick={() => showList(archive.slice(0, -1))}
+          >
+            Oldingi sahifa
+          </button>
+          <span> {archive.length + 1}-sahifa </span>
+          <button
+            disabled={busy || !nextPage}
+            onClick={() => nextPage && showList([...archive, nextPage])}
+          >
+            Keyingi sahifa
+          </button>
+        </nav>
+      )}
     </div>
   );
 }

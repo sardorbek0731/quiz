@@ -29,6 +29,7 @@ interface Job {
 }
 interface KeyData {
   cancelled?: boolean;
+  archived?: boolean;
   version: number;
   revision: string;
   blocked: string | null;
@@ -152,7 +153,7 @@ export function AnswerKey({
     }
   }
   const job = data?.job;
-  const readOnly = data?.cancelled;
+  const readOnly = data?.cancelled || data?.archived;
   const active =
     !readOnly && job && job.phase !== "done" && job.phase !== "stale"
       ? job
