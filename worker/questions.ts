@@ -14,7 +14,7 @@ import {
 } from "./questionUsage";
 import { findTests, hasLookup, questionLookupKeys } from "./questionLookup";
 import { pageKey, signPage, readPage } from "./pageToken";
-import type { GradeDoc } from "./grades";
+import { list, type GradeDoc } from "./grades";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -61,10 +61,9 @@ async function writeTarget(
     documents: [questionPath, keyPath],
     mask: { fieldPaths: ["teacherId"] },
   });
-  if (!response.ok) throw new Error("Firestore o'qilmadi");
-  const rows = (await response.json()) as {
-    found?: { name: string; updateTime: string; fields: Fields };
-  }[];
+  const rows = await firestoreRows<{ found?: GradeDoc; missing?: string }>(
+    response,
+  );
   const question = rows.find((row) => row.found?.name === questionPath)?.found;
   const key = rows.find((row) => row.found?.name === keyPath)?.found;
   if (
@@ -72,6 +71,8 @@ async function writeTarget(
     (key && key.fields?.teacherId?.stringValue !== teacherId)
   )
     return fail("Savol topilmadi", 404);
+  if (!key && !rows.some((r) => r.missing === keyPath))
+    return fail("Javob kalitini tekshirib bo‘lmadi.", 503);
   if (
     request.headers.get("X-Question-Revision") !==
     questionVersion(question, key)
@@ -100,7 +101,16 @@ export async function deleteQuestion(
   if (target instanceof Response) return target;
   const response = await firestore(env, "commit", {
     writes: [
-      { delete: target.questionPath, currentDocument: target.question },
+      // Matn va variantlarni o‘chiramiz. Faqat egasi qoladi, shunda hali
+      // saqlanmagan tanlovni begona yoki uydirma ID dan ajrata olamiz.
+      // teacherId yo‘qligi uchun bu yozuv bank so‘rovlariga kirmaydi.
+      {
+        update: {
+          name: target.questionPath,
+          fields: { removedBy: text(teacherId) },
+        },
+        currentDocument: target.question,
+      },
       { delete: target.keyPath, currentDocument: target.key },
     ],
   });
@@ -193,19 +203,32 @@ export async function createQuestion(
   return Response.json({ id: target.id }, { status: 201 });
 }
 
-type Value = {
-  stringValue: string;
-  arrayValue: { values: Value[] };
-  mapValue: { fields: Record<string, Value> };
-};
-type Fields = Record<string, Value>;
-
 // Savol va kalit alohida hujjatlar. Ikkalasining ham versiyasi muhim.
 export function questionVersion(
   question: { updateTime: string },
   key?: { updateTime: string },
 ) {
   return `${question.updateTime}|${key?.updateTime ?? "missing"}`;
+}
+
+export function questionDetails(
+  question: Pick<GradeDoc, "fields" | "updateTime">,
+  key?: Pick<GradeDoc, "fields" | "updateTime">,
+) {
+  const { fields } = question;
+  const revision = questionVersion(question, key);
+  return {
+    revision,
+    version: key ? revision : null,
+    topic: fields.topic.stringValue,
+    text: fields.text.stringValue,
+    type: fields.type.stringValue,
+    options: list(fields.options).map((v) => ({
+      id: v.mapValue?.fields?.id?.stringValue,
+      text: v.mapValue?.fields?.text?.stringValue,
+    })),
+    correct: list(key?.fields.correct).map((v) => v.stringValue),
+  };
 }
 
 type Database = Env & ServiceEnv;
@@ -246,9 +269,7 @@ export async function listQuestions(
         },
       },
     });
-    const rows = await firestoreRows<{
-      document?: { name: string; fields: Fields; updateTime: string };
-    }>(response);
+    const rows = await firestoreRows<{ document?: GradeDoc }>(response);
     return rows.flatMap(({ document }) =>
       document
         ? [
@@ -296,26 +317,13 @@ export async function listQuestions(
   });
   const history = bankHistory(tests.items);
   const items = questions.map((question, i) => {
-    const { id, fields } = question;
-    const key = keysById.get(id);
-    const revision = questionVersion(question, key);
+    const { id } = question;
     return {
       id,
-      revision,
-      version: identities[i].version,
+      ...questionDetails(question, keysById.get(id)),
       usage: summary
         ? history.summary(identities[i])
         : history.full(identities[i]),
-      topic: fields.topic.stringValue,
-      text: fields.text.stringValue,
-      type: fields.type.stringValue,
-      options: fields.options.arrayValue.values.map((v) => ({
-        id: v.mapValue.fields.id.stringValue,
-        text: v.mapValue.fields.text.stringValue,
-      })),
-      correct:
-        key?.fields.correct?.arrayValue?.values?.map((v) => v.stringValue) ??
-        [],
     };
   });
   if (!scope) return Response.json(items);

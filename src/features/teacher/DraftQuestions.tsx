@@ -1,12 +1,9 @@
-import { QuestionUsage, type UsageQuestion } from "./QuestionUsage";
-
-export interface BankQuestion extends UsageQuestion {
-  topic: string;
-  text: string;
-  options: { id: string; text: string }[];
-  correct: string[];
-  version: string | null;
-}
+import { HistoryWarning, QuestionUsage } from "./QuestionUsage";
+import {
+  useQuestionBank,
+  type SelectedQuestion,
+  type BankQuestion,
+} from "./useQuestionBank";
 
 export interface Selection {
   id: string;
@@ -14,19 +11,43 @@ export interface Selection {
 }
 
 export function DraftQuestions({
-  questions,
-  snapshot,
+  initial,
   selected,
   onChange,
 }: {
-  questions: BankQuestion[];
-  snapshot: string;
+  initial: SelectedQuestion[] | null;
   selected: Selection[];
   onChange: (next: Selection[]) => void;
 }) {
-  const bank = new Map(questions.map((q) => [q.id, q]));
+  const { bank: full, loading, error, refresh } = useQuestionBank();
+  const openBank = (
+    <button type="button" disabled={loading} onClick={refresh}>
+      {loading
+        ? "Yuklanmoqda..."
+        : full
+          ? "Bankni yangilash"
+          : "Test uchun bankni ochish"}
+    </button>
+  );
+  const questions = full?.questions ?? initial;
+  if (!questions)
+    return (
+      <section>
+        <p role="alert">
+          Tanlangan {selected.length} ta savolni tekshirib bo‘lmadi. Tanlov
+          saqlanadi. Bankni ochib qayta tekshiring.
+        </p>
+        {openBank}
+        {error && (
+          <p role="alert">Bankni yuklab bo‘lmadi. Qayta urinib ko‘ring.</p>
+        )}
+      </section>
+    );
+  const bank = new Map<string, SelectedQuestion | BankQuestion>(
+    questions.map((q) => [q.id, q]),
+  );
   const ids = new Set(selected.map((item) => item.id));
-  const available = questions.filter((q) => !ids.has(q.id));
+  const available = full?.questions.filter((q) => !ids.has(q.id)) ?? [];
   const rows = selected.map((item) => {
     const question = bank.get(item.id);
     const usable = question?.version && question.correct.length;
@@ -54,6 +75,19 @@ export function DraftQuestions({
   return (
     <section>
       <h3>Tanlangan savollar ({selected.length}/100)</h3>
+      {openBank}
+      {!full && (
+        <p>
+          Savol qo‘shish, almashtirish yoki foydalanish tarixini ko‘rish uchun
+          bankni oching.
+        </p>
+      )}
+      {error && (
+        <p role="alert">
+          Bankni yuklab bo‘lmadi. Tanlov o‘zgarmadi. Qayta urinib ko‘ring.
+        </p>
+      )}
+      {full?.incomplete && <HistoryWarning />}
       {pending + missing > 0 && (
         <p role="status">
           Tasdiqlangan: {selected.length - pending - missing}. Tekshirish kerak:{" "}
@@ -67,11 +101,13 @@ export function DraftQuestions({
             {question ? (
               <>
                 <strong>{question.topic}</strong> — {question.text}
-                <QuestionUsage
-                  key={question.id + snapshot}
-                  question={question}
-                  snapshot={snapshot}
-                />
+                {full && "usage" in question && (
+                  <QuestionUsage
+                    key={question.id + full.snapshot}
+                    question={question}
+                    snapshot={full.snapshot}
+                  />
+                )}
                 {!usable ? (
                   <p>
                     Javob kaliti topilmadi. Savolni bankda tuzating yoki
@@ -150,29 +186,32 @@ export function DraftQuestions({
           </li>
         ))}
       </ol>
-      <h3>Savollar banki</h3>
-      {!questions.length && <p>Hozircha savol yo'q.</p>}
+      {full && <h3>Savollar banki</h3>}
+      {full && !questions.length && <p>Hozircha savol yo'q.</p>}
       {selected.length >= 100 && (
         <p>Ko'pi bilan 100 ta savol tanlash mumkin.</p>
       )}
-      {available.map((q) => (
-        <div key={q.id}>
-          <button
-            type="button"
-            disabled={selected.length >= 100 || !q.version || !q.correct.length}
-            onClick={() => choose(q.id)}
-          >
-            Qo'shish
-          </button>{" "}
-          <strong>{q.topic}</strong> — {q.text}
-          <QuestionUsage
-            key={q.id + snapshot}
-            question={q}
-            snapshot={snapshot}
-          />
-          {(!q.version || !q.correct.length) && " (kalit topilmadi)"}
-        </div>
-      ))}
+      {full &&
+        available.map((q) => (
+          <div key={q.id}>
+            <button
+              type="button"
+              disabled={
+                selected.length >= 100 || !q.version || !q.correct.length
+              }
+              onClick={() => choose(q.id)}
+            >
+              Qo'shish
+            </button>{" "}
+            <strong>{q.topic}</strong> — {q.text}
+            <QuestionUsage
+              key={q.id + full.snapshot}
+              question={q}
+              snapshot={full.snapshot}
+            />
+            {(!q.version || !q.correct.length) && " (kalit topilmadi)"}
+          </div>
+        ))}
     </section>
   );
 }

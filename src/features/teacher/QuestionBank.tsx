@@ -1,51 +1,26 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../../shared/api";
+import { QuestionUsage, HistoryWarning } from "./QuestionUsage";
 import {
-  QuestionUsage,
-  HistoryWarning,
-  type Bank,
-  type UsageQuestion,
-} from "./QuestionUsage";
-
-interface Question extends UsageQuestion {
-  topic: string;
-  text: string;
-  type: "single" | "multiple";
-  options: { id: string; text: string }[];
-  correct: string[];
-}
+  useQuestionBank,
+  type BankQuestion as Question,
+} from "./useQuestionBank";
 
 export function QuestionBank() {
-  const [bank, setBank] = useState<Bank<Question> | null>(null);
+  const { bank, loading, error, refresh } = useQuestionBank();
   const questions = bank?.questions;
-  const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<Question | null>(null);
   const [topic, setTopic] = useState("");
   const [text, setText] = useState("");
   const [type, setType] = useState<Question["type"]>("single");
   const [options, setOptions] = useState(["", ""]);
   const [correct, setCorrect] = useState<number[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const busy = writing || loading;
   const [message, setMessage] = useState("");
 
-  useEffect(() => {
-    let active = true;
-    api("/api/teacher/questions?summary=1", { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) throw new Error();
-        const rows = await response.json();
-        if (active) setBank(rows);
-      })
-      .catch(() => {
-        if (active) setMessage("Savollarni yuklab bo'lmadi");
-      });
-    return () => {
-      active = false;
-    };
-  }, [version]);
-
   async function prepareIndex() {
-    setBusy(true);
+    setWriting(true);
     let after: string | null = null;
     let prepared = 0,
       skipped = 0;
@@ -76,8 +51,8 @@ export function QuestionBank() {
     } catch {
       setMessage("Tayyorlash yakunlanmadi. Qayta urinib ko‘ring.");
     } finally {
-      setBusy(false);
-      setVersion((v) => v + 1);
+      setWriting(false);
+      void refresh();
     }
   }
 
@@ -123,13 +98,12 @@ export function QuestionBank() {
     const data = (await response.json()) as { error: string };
     setMessage(data.error);
     // Ro'yxat yangilansa ham, tahrirdagi matn o'z versiyasida qoladi.
-    if (response.status === 409 || response.status === 404)
-      setVersion((v) => v + 1);
+    if (response.status === 409 || response.status === 404) void refresh();
   }
 
   async function save() {
     if (!correct.length) return setMessage("To'g'ri javobni belgilang");
-    setBusy(true);
+    setWriting(true);
     setMessage("");
     try {
       const response = await api(
@@ -148,19 +122,19 @@ export function QuestionBank() {
       if (response.ok) {
         resetForm();
         setMessage("Savol saqlandi ✅");
-        setVersion((v) => v + 1);
+        if (bank) void refresh();
       } else {
         await showError(response);
       }
     } catch {
       setMessage("Server bilan bog'lanib bo'lmadi");
     }
-    setBusy(false);
+    setWriting(false);
   }
 
   async function remove({ id, revision }: Question) {
     if (!confirm("Savol o'chirilsinmi?")) return;
-    setBusy(true);
+    setWriting(true);
     try {
       const response = await api(`/api/teacher/questions?id=${id}`, {
         method: "DELETE",
@@ -169,14 +143,14 @@ export function QuestionBank() {
       if (response.ok) {
         if (editing?.id === id) resetForm();
         setMessage("Savol o'chirildi");
-        setVersion((v) => v + 1);
+        void refresh();
       } else {
         await showError(response);
       }
     } catch {
       setMessage("Savol o'chirilmadi");
     }
-    setBusy(false);
+    setWriting(false);
   }
 
   return (
@@ -253,7 +227,17 @@ export function QuestionBank() {
       )}
       {message && <p>{message}</p>}
 
-      <h2>Savollar banki ({questions?.length ?? "..."})</h2>
+      <h2>Savollar banki{questions && ` (${questions.length})`}</h2>
+      <button type="button" disabled={busy} onClick={refresh}>
+        {loading
+          ? "Yuklanmoqda..."
+          : bank
+            ? "Savollar ro‘yxatini yangilash"
+            : "Savollar bankini ochish"}
+      </button>
+      {error && (
+        <p role="alert">Bankni yuklab bo‘lmadi. Qayta urinib ko‘ring.</p>
+      )}
       {bank?.incomplete && <HistoryWarning />}
       {bank?.needsIndex && (
         <div>

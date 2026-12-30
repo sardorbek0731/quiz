@@ -1,20 +1,12 @@
 import { useEffect, useState, type SubmitEvent } from "react";
 import { api } from "../../shared/api";
-import {
-  DraftQuestions,
-  type BankQuestion,
-  type Selection,
-} from "./DraftQuestions";
+import { DraftQuestions, type Selection } from "./DraftQuestions";
+import type { SelectedQuestion } from "./useQuestionBank";
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { TestControls } from "./TestControls";
 import { TestResults } from "./TestResults";
 import { kindLabels, type TestKind } from "../../shared/testKind";
-import {
-  ReuseDialog,
-  HistoryWarning,
-  type Bank,
-  type Exposure,
-} from "./QuestionUsage";
+import { ReuseDialog, type Exposure } from "./QuestionUsage";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 
 interface Group {
@@ -52,6 +44,7 @@ interface Draft {
   analysisMode: AnalysisMode;
   questionIds: string[];
   questionVersions: Record<string, string>;
+  selected: SelectedQuestion[] | null;
 }
 
 async function load<T>(path: string): Promise<T> {
@@ -85,6 +78,10 @@ const statusLabels: Record<string, string> = {
 export function TestManager() {
   const [tests, setTests] = useState<Test[] | null>(null);
   const [form, setForm] = useState<string | null>(null); // "new" yoki test ID
+  const [review, setReview] = useState<{
+    id: string;
+    numbers: number[];
+  } | null>(null);
   const [shownId, setShownId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
     test: Test;
@@ -128,6 +125,7 @@ export function TestManager() {
       return;
     setBusy(true);
     setError("");
+    setReview(null);
     try {
       const response = await api(`/api/teacher/test?id=${test.id}`, {
         method,
@@ -152,6 +150,19 @@ export function TestManager() {
   return (
     <div>
       <h2>Testlarim</h2>
+      {review && !form && (
+        <p role="status">
+          Qoralama saqlandi. E’lon qilishdan oldin quyidagi savollarni
+          tekshiring — {review.numbers.join(", ")}.{" "}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setForm(review.id)}
+          >
+            Savollarni tekshirish
+          </button>
+        </p>
+      )}
       {notice && (
         <ReuseDialog
           title={notice.test.title}
@@ -171,6 +182,7 @@ export function TestManager() {
           disabled={busy}
           onClick={() => {
             setError("");
+            setReview(null);
             setForm("new");
           }}
         >
@@ -181,9 +193,13 @@ export function TestManager() {
         <TestForm
           key={form}
           testId={form === "new" ? null : form}
-          onClose={() => setForm(null)}
+          onClose={() => {
+            setReview(null);
+            setForm(null);
+          }}
           onConflict={reload}
-          onSaved={() => {
+          onSaved={(id, numbers) => {
+            setReview(numbers?.length ? { id, numbers } : null);
             setForm(null);
             reload();
           }}
@@ -280,11 +296,10 @@ function TestForm({
   testId: string | null;
   onClose: () => void;
   onConflict: () => void;
-  onSaved: () => void;
+  onSaved: (id: string, review?: number[]) => void;
 }) {
   const [data, setData] = useState<{
     groups: Group[];
-    bank: Bank<BankQuestion>;
     draft: Draft | null;
   } | null>(null);
   const [selected, setSelected] = useState<Selection[]>([]);
@@ -308,14 +323,13 @@ function TestForm({
     let active = true;
     Promise.all([
       load<Group[]>("/api/teacher/groups"),
-      load<Bank<BankQuestion>>("/api/teacher/questions?summary=1"),
       testId
-        ? load<Draft>(`/api/teacher/test?id=${testId}`)
+        ? load<Draft>(`/api/teacher/test?id=${testId}&selected=1`)
         : Promise.resolve(null),
     ])
-      .then(([groups, bank, draft]) => {
+      .then(([groups, draft]) => {
         if (!active) return;
-        setData({ groups, bank, draft });
+        setData({ groups, draft });
         setSelected(
           draft?.questionIds.map((id) => ({
             id,
@@ -381,15 +395,23 @@ function TestForm({
           }),
         },
       );
-      if (response.ok) return onSaved();
+      if (response.ok) {
+        const saved = (await response.json()) as {
+          id: string;
+          review?: number[];
+        };
+        return onSaved(saved.id, saved.review);
+      }
       const result = (await response.json()) as {
         error: string;
         code?: string;
         differences?: string[];
+        review?: number[];
       };
       if (result.code === "DRAFT_CONFLICT") {
         // Avvalgi PUT saqlangan, lekin uning javobi yo‘lda yo‘qolgan bo‘lishi mumkin.
-        if (result.differences?.length === 0) return onSaved();
+        if (testId && result.differences?.length === 0)
+          return onSaved(testId, result.review);
         const changes = result.differences?.join(", ");
         setMessage(
           result.error +
@@ -413,7 +435,7 @@ function TestForm({
         <button onClick={onClose}>Yopish</button>
       </div>
     );
-  const { groups, bank, draft } = data;
+  const { groups, draft } = data;
 
   return (
     <form onSubmit={submit} onChange={() => setDirty(true)}>
@@ -586,10 +608,8 @@ function TestForm({
           <p>Test e’lon qilingach, bu tartibni o‘zgartirib bo‘lmaydi.</p>
         </fieldset>
 
-        {bank.incomplete && <HistoryWarning />}
         <DraftQuestions
-          questions={bank.questions}
-          snapshot={bank.snapshot}
+          initial={draft ? draft.selected : []}
           selected={selected}
           onChange={(next) => {
             setSelected(next);

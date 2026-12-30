@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore, firestoreRows, writeConflict } from "./groups";
 import type { Env } from "./auth";
-import { optionError, questionVersion } from "./questions";
+import { optionError, questionDetails, questionVersion } from "./questions";
 import {
   draftDifferences,
   isId,
@@ -45,18 +45,49 @@ async function read(
   const docs = new Map<string, Doc>();
   if (!paths.length) return { docs };
   const root = rootOf(env);
+  const pending = new Set(paths.map((path) => `${root}/${path}`));
   const response = await firestore(env, "batchGet", {
-    documents: paths.map((path) => `${root}/${path}`),
+    documents: [...pending],
     ...(forPublish && { newTransaction: { readWrite: {} } }),
   });
   const rows = await firestoreRows<{
     found?: Doc;
+    missing?: string;
     transaction?: string;
   }>(response);
-  for (const { found } of rows) {
+  for (const { found, missing, transaction } of rows) {
+    const name = found?.name ?? missing;
+    if (!name && transaction) continue;
+    if (!name || !pending.delete(name))
+      throw new Error("Hujjat manzili mos emas.");
     if (found) docs.set(found.name, found);
   }
+  if (pending.size) throw new Error("Qoralama ma’lumotlari to‘liq olinmadi.");
   return { docs, transaction: rows[0]?.transaction };
+}
+
+const questionPaths = (ids: string[]) =>
+  ids.flatMap((id) => [`questions/${id}`, `answerKeys/${id}`]);
+
+// Tanlangan savollar uchun bankdagi boshqa savollar va foydalanish
+// tarixini o‘qimaymiz. Saqlangan tasdiqlarni joriy versiyaga almashtirmaymiz.
+async function selectedQuestions(
+  env: Env & ServiceEnv,
+  teacherId: string,
+  ids: string[],
+) {
+  if (ids.length > 100 || !ids.every(isId))
+    throw new Error("Savollar ro‘yxati noto‘g‘ri.");
+  const root = rootOf(env);
+  const { docs } = await read(env, questionPaths(ids));
+  return ids.flatMap((id) => {
+    const question = docs.get(`${root}/questions/${id}`);
+    if (question?.fields.teacherId?.stringValue !== teacherId) return [];
+    const key = docs.get(`${root}/answerKeys/${id}`);
+    const ownKey =
+      key?.fields.teacherId?.stringValue === teacherId ? key : undefined;
+    return [{ id, ...questionDetails(question, ownKey) }];
+  });
 }
 
 function summary(f: Doc["fields"]) {
@@ -91,9 +122,14 @@ function readDraft(f: Doc["fields"]): Draft {
   };
 }
 
-function draftConflict(error: string, differences?: string[], status = 409) {
+function draftConflict(
+  error: string,
+  differences?: string[],
+  status = 409,
+  review?: number[],
+) {
   return Response.json(
-    { code: "DRAFT_CONFLICT", error, differences },
+    { code: "DRAFT_CONFLICT", error, differences, review },
     { status },
   );
 }
@@ -106,6 +142,7 @@ async function resolveSaveConflict(
   editId: string | null,
   receiptPath: string,
   draft: Draft,
+  review: number[],
 ) {
   const root = rootOf(env);
   let id = editId;
@@ -129,8 +166,10 @@ async function resolveSaveConflict(
     return draftConflict(
       "Saqlash vaqtida qoralama boshqa oynada o‘zgardi.",
       differences,
+      409,
+      review,
     );
-  if (!differences.length) return Response.json({ id });
+  if (!differences.length) return Response.json({ id, review });
   return draftConflict(
     "Avval saqlangan qoralama bu nusxadan farq qiladi.",
     differences,
@@ -167,7 +206,7 @@ export async function createTest(
   const paths = [
     ...(editId ? [`tests/${editId}`] : []),
     ...(groupId ? [`groups/${groupId}`] : []),
-    ...questionIds.map((id) => `questions/${id}`),
+    ...questionPaths(questionIds),
   ];
   const { docs } = await read(env, paths);
   const current = docs.get(`${root}/tests/${editId}`);
@@ -178,15 +217,6 @@ export async function createTest(
     return draftConflict("Faqat qoralama tahrirlanadi", undefined, 400);
   const previous = current && readDraft(current.fields);
   if (
-    current &&
-    previous &&
-    (!current.updateTime || body.revision !== current.updateTime)
-  )
-    return draftConflict(
-      "Qoralama boshqa oynada o‘zgargan.",
-      draftDifferences(previous, draft),
-    );
-  if (
     groupId &&
     docs.get(`${root}/groups/${groupId}`)?.fields.teacherId.stringValue !==
       teacherId
@@ -194,19 +224,39 @@ export async function createTest(
     return fail("Guruh topilmadi", 404);
   }
   const versions: Record<string, Value> = {};
-  for (const q of questionIds) {
+  const review: number[] = [];
+  for (const [index, q] of questionIds.entries()) {
     const question = docs.get(`${root}/questions/${q}`);
-    // Avval tanlangan savol o'chirilsa, uni qoralamada ko'rsatishda davom etamiz.
-    if (
-      question
-        ? question.fields.teacherId.stringValue !== teacherId
-        : !previous?.questionIds.includes(q)
-    ) {
+    const key = docs.get(`${root}/answerKeys/${q}`);
+    const own = question?.fields.teacherId?.stringValue === teacherId;
+    // Eski qoralamalarda o‘chirilgan savolga tegishli hujjat umuman yo‘q.
+    const removed = question
+      ? question.fields.removedBy?.stringValue === teacherId
+      : previous?.questionIds.includes(q);
+    if (!own && !removed) {
       return fail("Savol topilmadi. Savollar bankini yangilang.", 404);
     }
     const version = draft.questionVersions[q] ?? previous?.questionVersions[q];
     if (version) versions[q] = text(version);
+    if (
+      !own ||
+      key?.fields.teacherId?.stringValue !== teacherId ||
+      !key.fields.correct?.arrayValue?.values?.length ||
+      version !== questionVersion(question, key)
+    )
+      review.push(index + 1);
   }
+  if (
+    current &&
+    previous &&
+    (!current.updateTime || body.revision !== current.updateTime)
+  )
+    return draftConflict(
+      "Qoralama boshqa oynada o‘zgargan.",
+      draftDifferences(previous, draft),
+      409,
+      review,
+    );
   const id = editId ?? crypto.randomUUID();
   const saved = await firestore(env, "commit", {
     writes: [
@@ -273,11 +323,18 @@ export async function createTest(
   });
   if (!saved.ok) {
     if (await writeConflict(saved))
-      return resolveSaveConflict(env, teacherId, editId, receipt, draft);
+      return resolveSaveConflict(
+        env,
+        teacherId,
+        editId,
+        receipt,
+        draft,
+        review,
+      );
     return fail("Test saqlanmadi", 500);
   }
 
-  return Response.json({ id }, { status: 201 });
+  return Response.json({ id, review }, { status: 201 });
 }
 
 export async function listTests(env: Env & ServiceEnv, teacherId: string) {
@@ -335,10 +392,21 @@ export async function handleTest(
   }
   const unchanged = { updateTime: test.updateTime };
   if (request.method === "GET") {
-    return Response.json({
-      ...readDraft(test.fields),
-      revision: test.updateTime,
-    });
+    const draft = readDraft(test.fields);
+    const selected =
+      new URL(request.url).searchParams.get("selected") === "1"
+        ? await selectedQuestions(env, teacherId, draft.questionIds).catch(
+            () => null,
+          )
+        : undefined;
+    return Response.json(
+      {
+        ...draft,
+        selected,
+        revision: test.updateTime,
+      },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 
   if (request.method === "DELETE") {
@@ -367,11 +435,7 @@ export async function handleTest(
   // O'qishdan keyin bank o'zgarsa, tranzaksiya eskirgan nusxani e'lon qilmaydi.
   const { docs, transaction } = await read(
     env,
-    [
-      `groups/${draft.groupId}`,
-      usagePath(teacherId),
-      ...ids.flatMap((q) => [`questions/${q}`, `answerKeys/${q}`]),
-    ],
+    [`groups/${draft.groupId}`, usagePath(teacherId), ...questionPaths(ids)],
     true,
   );
   if (!transaction) return fail("E'lon qilishni boshlab bo'lmadi", 500);
@@ -393,16 +457,20 @@ export async function handleTest(
     const question = docs.get(`${root}/questions/${q}`);
     const key = docs.get(`${root}/answerKeys/${q}`);
     if (
-      question?.fields.teacherId.stringValue !== teacherId ||
-      key?.fields.teacherId.stringValue !== teacherId
+      question?.fields.teacherId?.stringValue !== teacherId ||
+      key?.fields.teacherId?.stringValue !== teacherId
     ) {
-      return cancel("Savol yoki kalit topilmadi. Qoralamani tahrirlang.");
+      return cancel(
+        `${questions.length + 1}-savol yoki kalit topilmadi. Qoralamani tahrirlang.`,
+      );
     }
     if (
       !key.fields.correct?.arrayValue?.values?.length ||
       draft.questionVersions[q] !== questionVersion(question, key)
     ) {
-      return cancel("Savollarni tahrirlash oynasida tekshirib tasdiqlang.");
+      return cancel(
+        `${questions.length + 1}-savolni tahrirlash oynasida tekshirib tasdiqlang.`,
+      );
     }
     const { topic, text: body, type, options } = question.fields;
     const invalid = optionError(

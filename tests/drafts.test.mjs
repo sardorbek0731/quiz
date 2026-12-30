@@ -31,6 +31,8 @@ const save = (body, id) =>
     teacher,
   );
 const draft = (id) => handleTest(request("GET", id), env, teacher);
+const openForm = (id, owner = teacher) =>
+  handleTest(request("GET", id + "&selected=1"), env, owner);
 const publish = async (id) => {
   const req = request("POST", id);
   req.headers.set("X-Draft-Revision", (await ok(await draft(id))).revision);
@@ -626,6 +628,234 @@ test("a partial Firestore response cannot stand in for a complete list or draft"
   });
   await assert.rejects(listTests(env, teacher), /Firestore/);
   await assert.rejects(draft(id), /Firestore/);
+});
+
+test("a deletion before the first save preserves the slot, other answers and retries", async (t) => {
+  const { db, body } = await setup(t);
+  const [first, second] = body.questionIds;
+  await ok(await remove(first, body.questionVersions[first]));
+  assert.deepEqual(db.get("questions/" + first).fields, {
+    removedBy: str(teacher),
+  });
+  assert.equal(db.get("answerKeys/" + first), undefined);
+  assert.deepEqual(
+    (await ok(await listQuestions(env, teacher, true))).questions.map(
+      (q) => q.id,
+    ),
+    [second],
+  );
+  const key = crypto.randomUUID();
+  const create = () => createTest(newDraftRequest(body, key), env, teacher);
+  const result = await ok(await create());
+  assert.deepEqual(result.review, [1]);
+  assert.deepEqual(await ok(await create()), result);
+  const opened = await ok(await openForm(result.id));
+  assert.deepEqual(opened.questionIds, body.questionIds);
+  assert.deepEqual(opened.questionVersions, body.questionVersions);
+  assert.equal(opened.duration, body.duration);
+  assert.equal(opened.groupId, groupId);
+  assert.deepEqual(
+    opened.selected.map((q) => q.id),
+    [second],
+  );
+  assert.equal((await publish(result.id)).status, 409);
+  assert.equal(db.get("testContent/" + result.id), undefined);
+  assert.equal(db.get("testKeys/" + result.id), undefined);
+  assert.deepEqual(await ok(await listStudentTests(env, student)), []);
+  const added = await ok(await save({ title: "Started without questions" }));
+  const original = await ok(await draft(added.id));
+  const edited = await ok(
+    await save({ ...body, revision: original.revision }, added.id),
+  );
+  assert.deepEqual(edited.review, [1]);
+  assert.deepEqual(
+    (await ok(await draft(added.id))).questionIds,
+    body.questionIds,
+  );
+});
+
+test("missing and foreign IDs cannot be used as a teacher's deleted selection", async (t) => {
+  const { body } = await setup(t);
+  const [first] = body.questionIds;
+  const select = (id) =>
+    createTest(
+      newDraftRequest({
+        title: "Other",
+        questionIds: [id],
+        questionVersions: { [id]: body.questionVersions[first] },
+      }),
+      env,
+      "other",
+    );
+  assert.equal((await select(first)).status, 404);
+  await ok(await remove(first, body.questionVersions[first]));
+  assert.equal((await select(first)).status, 404);
+  assert.equal((await select(crypto.randomUUID())).status, 404);
+  assert.deepEqual(await ok(await listTests(env, "other")), []);
+});
+
+test("only the selected questions and keys are read in draft order, with no history scan", async (t) => {
+  const { db, body } = await setup(t);
+  const [a, b] = body.questionIds;
+  for (let n = 2; n < 100; n++) {
+    const id = crypto.randomUUID();
+    db.put("questions/" + id, db.get("questions/" + a).fields);
+    db.put("answerKeys/" + id, db.get("answerKeys/" + a).fields);
+  }
+  const { id } = await ok(await save({ ...body, questionIds: [b] }));
+  const empty = await ok(await save({ title: "Empty" }));
+  const send = globalThis.fetch;
+  const reads = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    assert.ok(url.endsWith(":batchGet"));
+    reads.push(
+      ...JSON.parse(init.body).documents.map(
+        (name) => name.split("/documents/")[1],
+      ),
+    );
+    return send(url, init);
+  });
+  const opened = await ok(await openForm(id));
+  assert.deepEqual(reads, ["tests/" + id, "questions/" + b, "answerKeys/" + b]);
+  assert.deepEqual(
+    opened.selected.map((q) => q.id),
+    [b],
+  );
+  assert.equal(opened.selected[0].version, body.questionVersions[b]);
+  assert.equal(opened.selected[0].text, "Ikkinchi");
+  reads.length = 0;
+  assert.deepEqual((await ok(await openForm(empty.id))).selected, []);
+  assert.deepEqual(reads, ["tests/" + empty.id]);
+  reads.length = 0;
+  assert.equal((await openForm(id, "other")).status, 404);
+  assert.deepEqual(reads, ["tests/" + id]);
+});
+
+test("a partial selection read is not treated as deletion or a new approval", async (t) => {
+  const { body } = await setup(t);
+  const { id } = await ok(await save(body));
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const res = await send(url, init);
+    if (
+      !url.endsWith(":batchGet") ||
+      JSON.parse(init.body).documents.length < 2
+    )
+      return res;
+    return Response.json((await res.json()).slice(1));
+  });
+  const form = await ok(await openForm(id));
+  assert.equal(form.selected, null);
+  assert.deepEqual(form.questionIds, body.questionIds);
+  assert.deepEqual(form.questionVersions, body.questionVersions);
+  await assert.rejects(save({ ...form, title: "Incomplete" }, id), /to‘liq/);
+  assert.equal((await ok(await draft(id))).title, body.title);
+});
+
+test("an edited question and a changed key require independent review before publication", async (t) => {
+  const { db, body } = await setup(t);
+  const { id } = await ok(await save(body));
+  const before = await ok(await openForm(id));
+  const [a, b] = body.questionIds;
+  await ok(await edit(a, body.questionVersions[a]));
+  db.put("answerKeys/" + b, {
+    teacherId: str(teacher),
+    correct: { arrayValue: { values: [str("a")] } },
+  });
+  const renamed = await ok(await save({ ...before, title: "Keep me" }, id));
+  assert.deepEqual(renamed.review, [1, 2]);
+  const after = await ok(await openForm(id));
+  assert.deepEqual(after.questionVersions, body.questionVersions);
+  assert.deepEqual(
+    after.selected.map((q) => q.id),
+    [a, b],
+  );
+  assert.equal(after.selected[0].text, "Updated");
+  assert.deepEqual(after.selected[1].correct, ["a"]);
+  const approved = {
+    ...after.questionVersions,
+    [a]: after.selected[0].version,
+  };
+  assert.deepEqual(
+    (await ok(await save({ ...after, questionVersions: approved }, id))).review,
+    [2],
+  );
+  const blocked = await publish(id);
+  assert.equal(blocked.status, 409);
+  assert.match((await blocked.json()).error, /2-savol/);
+  const last = await ok(await draft(id));
+  approved[b] = after.selected[1].version;
+  assert.deepEqual(
+    (await ok(await save({ ...last, questionVersions: approved }, id))).review,
+    [],
+  );
+  await ok(await publish(id));
+});
+
+test("a draft never returns another teacher's question or key", async (t) => {
+  const { db, body } = await setup(t);
+  const { id } = await ok(await save(body));
+  const [a, b] = body.questionIds;
+  db.put("questions/" + a, {
+    ...db.get("questions/" + a).fields,
+    teacherId: str("other"),
+  });
+  db.put("answerKeys/" + b, {
+    ...db.get("answerKeys/" + b).fields,
+    teacherId: str("other"),
+  });
+  const form = await ok(await openForm(id));
+  assert.deepEqual(
+    form.selected.map((q) => q.id),
+    [b],
+  );
+  assert.equal(form.selected[0].version, null);
+  assert.deepEqual(form.selected[0].correct, []);
+  assert.equal((await publish(id)).status, 409);
+});
+
+test("a legacy missing question remains in its original draft until removed", async (t) => {
+  const { db, body } = await setup(t);
+  const { id } = await ok(await save(body));
+  const path = "tests/" + id;
+  const fields = db.get(path).fields;
+  const missing = crypto.randomUUID();
+  db.put(path, {
+    ...fields,
+    questionIds: {
+      arrayValue: { values: [str(missing), ...body.questionIds.map(str)] },
+    },
+  });
+  const form = await ok(await openForm(id));
+  assert.equal(form.questionIds[0], missing);
+  assert.deepEqual(
+    form.selected.map((q) => q.id),
+    body.questionIds,
+  );
+  const edited = await ok(await save({ ...form, title: "Renamed" }, id));
+  assert.deepEqual(edited.review, [1]);
+  assert.equal((await publish(id)).status, 409);
+  const next = await ok(await draft(id));
+  assert.deepEqual(next.questionIds, form.questionIds);
+  await ok(await save({ ...next, questionIds: body.questionIds }, id));
+  await ok(await publish(id));
+});
+
+test("removing a bank question leaves the published copy and answer key unchanged", async (t) => {
+  const { db, body } = await setup(t);
+  const { id } = await ok(await save(body));
+  await ok(await publish(id));
+  const content = structuredClone(db.get("testContent/" + id));
+  const keys = structuredClone(db.get("testKeys/" + id));
+  const first = body.questionIds[0];
+  await ok(await remove(first, body.questionVersions[first]));
+  assert.deepEqual(db.get("testContent/" + id), content);
+  assert.deepEqual(db.get("testKeys/" + id), keys);
+  const started = await begin(id, "phone");
+  assert.deepEqual(
+    started.questions.map((q) => q.id),
+    body.questionIds,
+  );
 });
 
 test("deleted questions keep their slot until the teacher removes them", async (t) => {
