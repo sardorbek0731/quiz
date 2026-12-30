@@ -11,7 +11,13 @@ import { firestore, firestoreRows } from "./groups";
 import { orderedStudentRows } from "./members";
 import type { GradeDoc as Doc } from "./grades";
 import type { Env } from "./auth";
-import { attemptDeadline, finalizing, timingMode } from "./timing";
+import {
+  attemptDeadline,
+  entryWindow,
+  finalizing,
+  gradingTime,
+  timingMode,
+} from "./timing";
 
 export async function listStudentTests(
   env: Env & ServiceEnv,
@@ -79,8 +85,8 @@ export async function listStudentTests(
             title: f.title.stringValue!,
             groupName: group?.name.stringValue ?? "",
             duration: Number(f.duration.integerValue),
-            opensAt: f.opensAt.timestampValue!,
-            closesAt: f.closesAt.timestampValue!,
+            opensAt: f.opensAt?.timestampValue ?? "",
+            closesAt: f.closesAt?.timestampValue ?? "",
             timingMode: timingMode(f),
             scorePolicy: scorePolicyOf(f),
             analysisMode: analysisModeOf(f),
@@ -122,24 +128,49 @@ export async function listStudentTests(
     await Promise.all(
       tests.map(async ({ fields, updateTime, ...test }) => {
         const attempt = docs.get(`${root}/attempts/${test.id}_${uid}`);
-        const permission = usablePermission(
-          fields,
-          test.id,
-          uid,
-          attempt,
-          docs.get(`${root}/permissions/${test.id}_${uid}`),
-          now,
-        );
+        const window = entryWindow(fields, now);
+        const permission =
+          window === "invalid"
+            ? undefined
+            : usablePermission(
+                fields,
+                test.id,
+                uid,
+                attempt,
+                docs.get(`${root}/permissions/${test.id}_${uid}`),
+                now,
+              );
 
-        let state: "upcoming" | "open" | "resume" | "done" | "missed";
-        if (permission) state = "open";
-        else if (attempt) {
-          const running =
-            attempt.status.stringValue === "active" &&
-            now < attemptDeadline(fields, attempt);
+        const finishing = attempt && finalizing(fields, attempt, now);
+        let state:
+          | "upcoming"
+          | "open"
+          | "resume"
+          | "done"
+          | "missed"
+          | "unopened"
+          | "invalid";
+        let next: number | undefined;
+        if (permission) {
+          state = "open";
+          next = Date.parse(permission.expiresAt.timestampValue!);
+        } else if (attempt) {
+          const end = attemptDeadline(fields, attempt);
+          const running = attempt.status.stringValue === "active" && now < end;
           state = running ? "resume" : "done";
-        } else if (now >= Date.parse(test.closesAt)) state = "missed";
-        else state = now < Date.parse(test.opensAt) ? "upcoming" : "open";
+          if (running) next = end;
+          else if (finishing) next = gradingTime(fields, attempt);
+        } else if (window === "closed") state = "missed";
+        else if (window === "unopened") {
+          state = "unopened";
+          next = Date.parse(test.opensAt);
+        } else if (window === "scheduled") {
+          state = "upcoming";
+          next = Date.parse(test.opensAt);
+        } else {
+          state = window;
+          if (window === "open") next = Date.parse(test.closesAt);
+        }
 
         const notices =
           attempt && views && readTime
@@ -162,8 +193,8 @@ export async function listStudentTests(
             noticesUnavailable: true,
           }),
           state,
-          ...(attempt &&
-            finalizing(fields, attempt, now) && { finalizing: true }),
+          ...(next && next > now && { refreshInMs: next - now }),
+          ...(finishing && { finalizing: true }),
           retake: permission?.type.stringValue === "retake",
           permissionType: permission?.type.stringValue,
           permissionId: permission?.permissionId.stringValue,

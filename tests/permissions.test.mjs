@@ -868,15 +868,20 @@ test("a permission read outage cannot leave a half-removed member", async (t) =>
   assert.equal(f.slot().status.stringValue, "available");
 });
 
-test("makeup is available after closing only, with no early entry even on a legacy grant or early close", async (t) => {
+test("a legacy early closure or permission cannot enable entry before the scheduled opening", async (t) => {
   const f = await fixture(t);
   assert.equal((await f.grant()).ok, false);
-  await ok(await f.edit(f.id));
+  assert.equal((await f.edit(f.id)).status, 409);
+  const path = "tests/" + f.id;
+  f.db.put(path, {
+    ...f.db.get(path).fields,
+    closesAt: { timestampValue: iso("09:00") },
+  });
   assert.equal((await f.grant()).ok, false);
   f.db.put("permissions/" + f.id + "_b", {
     expiresAt: { timestampValue: iso("12:00") },
   });
-  assert.notEqual((await f.list("b"))[0].state, "open");
+  assert.equal((await f.list("b"))[0].state, "unopened");
   assert.equal((await f.start(f.id, "b")).ok, false);
   assert.equal((await f.row()).canGrant, undefined);
   f.at("10:00");

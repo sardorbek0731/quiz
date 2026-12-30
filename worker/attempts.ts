@@ -42,6 +42,7 @@ import {
 import {
   answersClosed,
   attemptDeadline,
+  entryWindow,
   gradingDue,
   initialDeadline,
   nextGradeAt,
@@ -189,11 +190,12 @@ async function createAttempt(
     const now = Date.now();
     const checked = entry(test, testId, uid, previous, slot, now);
     const { permission } = checked;
-    const closed = now >= Date.parse(test.fields.closesAt.timestampValue!);
+    const window = entryWindow(test.fields, now);
+    const closed = window === "closed" || window === "unopened";
     if (
       checked.revision !== revision ||
-      (!permission && (previous || closed)) ||
-      now < Date.parse(test.fields.opensAt.timestampValue!)
+      window === "invalid" ||
+      (!permission && (previous || window !== "open"))
     )
       return staleAttempt();
     const writes: unknown[] = [];
@@ -421,6 +423,8 @@ export async function startAttempt(
     if (!slots) return readUnavailable();
     const slot = slots[0].found;
     const now = Date.now();
+    const window = entryWindow(test, now);
+    if (window === "invalid") return fail("Test jadvali noto‘g‘ri.", 409);
     const { permission, revision } = entry(
       testDoc,
       testId,
@@ -438,10 +442,8 @@ export async function startAttempt(
     }
     if (!preview && request.headers.get("X-Start-Revision") !== revision)
       return staleAttempt();
-    const closesAt = Date.parse(test.closesAt.timestampValue!);
-    if (now < Date.parse(test.opensAt.timestampValue!))
-      return fail("Test hali ochilmagan");
-    if (!permission && now >= closesAt) return fail("Test yopilgan");
+    if (window === "scheduled") return fail("Test hali ochilmagan");
+    if (!permission && window !== "open") return fail("Test yopilgan");
     const mode = permission ? "full" : timingMode(test);
     const deadline = initialDeadline(test, mode, now);
     if (preview) {

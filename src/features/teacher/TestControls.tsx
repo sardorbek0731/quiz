@@ -3,11 +3,13 @@ import { api } from "../../shared/api";
 
 export function TestControls({
   testId,
+  canClose,
   fullTime,
   locked,
   onDone,
 }: {
   testId: string;
+  canClose: boolean;
   fullTime: boolean;
   locked: boolean;
   onDone: () => void;
@@ -33,9 +35,19 @@ export function TestControls({
         }),
       });
       if (response.ok) onDone();
-      else setError(((await response.json()) as { error: string }).error);
+      else {
+        setError(((await response.json()) as { error: string }).error);
+        if (
+          action === "close" ||
+          response.status === 409 ||
+          response.status === 404
+        )
+          onDone();
+      }
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
+      // Javob yo‘qolgan bo‘lsa ham, amal serverda bajarilgan bo‘lishi mumkin.
+      onDone();
     }
     setBusy(false);
   }
@@ -46,19 +58,21 @@ export function TestControls({
         <p>Javoblar tahlili ochilgan. Testga kirishni qayta ochib bo‘lmaydi.</p>
       ) : (
         <>
-          <button
-            disabled={busy}
-            onClick={() =>
-              send(
-                "close",
-                fullTime
-                  ? "Yangi kirish yopilsinmi? Boshlagan o'quvchilar davom etadi."
-                  : "Test yopilsinmi? Oddiy urinishlar hozir tugaydi. Alohida berilgan vaqt va qayta ishlash ruxsati saqlanadi.",
-              )
-            }
-          >
-            Yopish
-          </button>
+          {canClose && (
+            <button
+              disabled={busy}
+              onClick={() =>
+                send(
+                  "close",
+                  fullTime
+                    ? "Yangi kirish yopilsinmi? Boshlagan o'quvchilar davom etadi."
+                    : "Test yopilsinmi? Oddiy urinishlar hozir tugaydi. Alohida berilgan vaqt va qayta ishlash ruxsati saqlanadi.",
+                )
+              }
+            >
+              Yopish
+            </button>
+          )}
           <input
             type="datetime-local"
             value={closesAt}

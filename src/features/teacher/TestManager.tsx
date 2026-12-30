@@ -1,5 +1,6 @@
 import { useEffect, useState, type SubmitEvent } from "react";
 import { api } from "../../shared/api";
+import { scheduleTestRefresh } from "../../shared/testRefresh";
 import { DraftQuestions, type Selection } from "./DraftQuestions";
 import type { SelectedQuestion } from "./useQuestionBank";
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
@@ -26,6 +27,8 @@ interface Test {
   analysisMode: AnalysisMode;
   analysisOpenedAt?: string;
   status: string;
+  phase: string;
+  refreshInMs?: number;
   revision: string;
 }
 interface Draft {
@@ -69,10 +72,17 @@ const resultLabels: Record<string, string> = {
   manual: "Men e'lon qilganda",
 };
 
-const statusLabels: Record<string, string> = {
-  draft: "qoralama",
-  published: "e'lon qilingan",
-  cancelled: "bekor qilingan",
+const phaseLabels: Record<string, string> = {
+  draft: "Qoralama",
+  scheduled: "Rejalashtirilgan",
+  open: "Ochiq",
+  closed: "Kirish yopilgan · faol urinishlar bor",
+  finished: "Yakunlangan",
+  cancelled: "Bekor qilingan",
+  archived: "Arxivlangan",
+  unopened: "Test ochilmagan · jadvalni tekshiring",
+  invalid: "Jadvalni tekshiring",
+  unverified: "Kirish yopilgan · faol urinishlarni tekshirib bo‘lmadi",
 };
 
 export function TestManager() {
@@ -95,17 +105,20 @@ export function TestManager() {
 
   useEffect(() => {
     let active = true;
+    let cancel: (() => void) | undefined;
     load<Test[]>("/api/teacher/tests")
       .then((next) => {
         if (!active) return;
         setTests(next);
         setListFailed(false);
+        cancel = scheduleTestRefresh(next, () => setVersion((v) => v + 1));
       })
       .catch(() => {
         if (active) setListFailed(true);
       });
     return () => {
       active = false;
+      cancel?.();
     };
   }, [version]);
 
@@ -155,6 +168,11 @@ export function TestManager() {
   return (
     <div>
       <h2>Testlarim</h2>
+      {tests?.some((test) => test.status === "published") && !listFailed && (
+        <button disabled={busy} onClick={reload}>
+          Holatlarni yangilash
+        </button>
+      )}
       {review && !form && (
         <p role="status">
           Qoralama saqlandi. E’lon qilishdan oldin quyidagi savollarni
@@ -229,8 +247,11 @@ export function TestManager() {
             {test.timingMode === "full"
               ? ", to'liq vaqt"
               : ", qat'iy yakunlash"}{" "}
-            ({statusLabels[test.status]}){" "}
-            <div>Natija ko‘rinishi — {resultLabels[test.results]}</div>
+            (
+            {listFailed && test.status === "published"
+              ? "Holat yangilanmadi"
+              : (phaseLabels[test.phase] ?? "Holatni tekshirib bo‘lmadi")}
+            ) <div>Natija ko‘rinishi — {resultLabels[test.results]}</div>
             <div>Test turi — {kindLabels[test.testKind]}</div>
             <div>
               Javoblar tahlili — {analysisLabels[test.analysisMode]}
@@ -273,7 +294,7 @@ export function TestManager() {
             {shownId === test.id && (
               <TestResults
                 key={test.revision}
-                onAnalysisOpened={reload}
+                onTestChanged={reload}
                 testId={test.id}
                 title={test.title}
               />
@@ -281,6 +302,7 @@ export function TestManager() {
             {test.status === "published" && (
               <TestControls
                 testId={test.id}
+                canClose={test.phase === "open" && !listFailed}
                 fullTime={test.timingMode === "full"}
                 locked={!!test.analysisOpenedAt}
                 onDone={reload}

@@ -224,11 +224,11 @@ function AnalysisRelease({
 export function TestResults({
   testId,
   title,
-  onAnalysisOpened,
+  onTestChanged,
 }: {
   testId: string;
   title: string;
-  onAnalysisOpened: () => void;
+  onTestChanged: () => void;
 }) {
   const [data, setData] = useState<Results | null>(null);
   const [page, setPage] = useState(0);
@@ -240,6 +240,7 @@ export function TestResults({
   const [answersFor, setAnswersFor] = useState<string | null>(null);
   const url = `/api/teacher/results?testId=${testId}`;
   const analysisUrl = `/api/teacher/analysis?testId=${testId}`;
+  const timeUrl = `/api/teacher/time?testId=${testId}&studentId=`;
   const pagination = data?.pagination;
   const start = pagination ? page * pagination.size : 0;
   const visible = pagination
@@ -383,7 +384,7 @@ export function TestResults({
           return;
         }
       }
-      if (path === analysisUrl) onAnalysisOpened();
+      if (path === analysisUrl || path.startsWith(timeUrl)) onTestChanged();
       reload();
     } catch {
       if (student) reload();
@@ -516,7 +517,7 @@ export function TestResults({
                   <AddTime
                     onAdd={(minutes) =>
                       post(
-                        `/api/teacher/time?testId=${testId}&studentId=${s.uid}`,
+                        timeUrl + s.uid,
                         { minutes, timeRevision: s.timeRevision },
                         s.attemptId,
                       )

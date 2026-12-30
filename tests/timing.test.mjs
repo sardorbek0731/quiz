@@ -24,13 +24,18 @@ test("automatic grading rechecks the deadline if the teacher just added time", a
   assert.equal((await ok(await f.start(id))).remaining, 10 * minute);
 });
 
-test("closing before opening blocks the scheduled start", async (t) => {
+test("closing before opening cannot remove a student's chance to start", async (t) => {
   const f = await setup(t);
   const id = await f.make("full");
-  await ok(await f.edit(id));
-  assert.equal((await f.list())[0].state, "missed");
+  const before = structuredClone(f.db.get("tests/" + id));
+  f.at("09:30");
+  assert.equal((await f.edit(id)).status, 409);
+  assert.deepEqual(f.db.get("tests/" + id), before);
+  assert.equal((await f.list())[0].state, "upcoming");
   f.at("10:00");
-  assert.equal((await f.start(id)).status, 400);
+  assert.equal((await f.edit(id)).status, 409);
+  assert.deepEqual(f.db.get("tests/" + id), before);
+  await ok(await f.start(id));
 });
 
 test("a stale result or sync request cannot start a new attempt", async (t) => {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AttemptHistory } from "../../shared/AttemptHistory";
 import { api } from "../../shared/api";
+import { scheduleTestRefresh } from "../../shared/testRefresh";
 import {
   scoreLabels,
   type Result,
@@ -35,7 +36,15 @@ interface Test {
   permissionId?: string;
   expiresAt?: string;
   finalizing?: boolean;
-  state: "upcoming" | "open" | "resume" | "done" | "missed";
+  state:
+    | "upcoming"
+    | "open"
+    | "resume"
+    | "done"
+    | "missed"
+    | "unopened"
+    | "invalid";
+  refreshInMs?: number;
 }
 
 const labels = {
@@ -44,6 +53,8 @@ const labels = {
   resume: "Davom etmoqda",
   done: "Yakunlangan",
   missed: "Qatnashmagan",
+  unopened: "Test ochilmagan",
+  invalid: "Test jadvalini o‘qituvchi bilan aniqlashtiring",
 };
 
 const permissionLabel = {
@@ -87,22 +98,27 @@ export function StudentTests({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
+  const [clockVersion, setClockVersion] = useState(0);
 
   useEffect(() => {
     let active = true;
+    let cancel: (() => void) | undefined;
     api("/api/student/tests?confirmRelease=1", { method: "POST" })
       .then(async (response) => {
         if (!response.ok) throw new Error();
         const data = await response.json();
-        if (active) setTests(data);
+        if (!active) return;
+        setTests(data);
+        cancel = scheduleTestRefresh(data, () => setClockVersion((v) => v + 1));
       })
       .catch(() => {
         if (active) setError("Testlarni yuklab bo'lmadi");
       });
     return () => {
       active = false;
+      cancel?.();
     };
-  }, [version]);
+  }, [version, clockVersion]);
 
   async function start(test: Test, resultOnly = false) {
     setBusy(true);
@@ -221,7 +237,9 @@ export function StudentTests({
                   {new Date(test.closesAt).toLocaleString()} gacha{" "}
                 </>
               )}
-            {test.state !== "upcoming" && test.state !== "missed" && (
+            {(test.state === "open" ||
+              test.state === "resume" ||
+              test.state === "done") && (
               <button disabled={busy} onClick={() => start(test)}>
                 {test.permissionType
                   ? permissionLabel[test.permissionType]

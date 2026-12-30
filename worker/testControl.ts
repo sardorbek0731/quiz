@@ -1,7 +1,12 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-import { fixedGradingTime, reopeningFields, timingMode } from "./timing";
+import {
+  entryWindow,
+  fixedGradingTime,
+  reopeningFields,
+  timingMode,
+} from "./timing";
 import { validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import { regradeBlock, regradePath } from "./regradeGuard";
@@ -69,10 +74,20 @@ export async function controlTest(
       return fail(lockedMessage, 409);
 
     if (action === "close") {
-      if (Date.parse(test.fields.closesAt.timestampValue!) <= Date.now()) {
-        return fail("Test allaqachon yopilgan");
-      }
-      fields.closesAt = { timestampValue: new Date(Date.now()).toISOString() };
+      const now = Date.now();
+      const state = entryWindow(test.fields, now);
+      if (state === "scheduled")
+        return fail("Test hali ochilmagan. Uni oldindan yopib bo‘lmaydi.", 409);
+      if (state === "closed") return fail("Test allaqachon yopilgan", 409);
+      if (
+        state !== "open" ||
+        now <= Date.parse(test.fields.opensAt.timestampValue!)
+      )
+        return fail(
+          "Yopilish vaqti ochilish vaqtidan keyin bo‘lishi kerak.",
+          409,
+        );
+      fields.closesAt = { timestampValue: new Date(now).toISOString() };
     } else if (action === "extend") {
       const block = regradeBlock(rows, jobName);
       if (block) return fail(block.error, block.status);

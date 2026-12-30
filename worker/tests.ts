@@ -17,6 +17,7 @@ import {
   type Draft,
 } from "./draft";
 import { timingMode } from "./timing";
+import { teacherStates } from "./testState";
 import { analysisModeOf } from "./analysisPolicy";
 import {
   testKindOf,
@@ -366,22 +367,24 @@ export async function listTests(env: Env & ServiceEnv, teacherId: string) {
       },
     },
   });
-  const rows = await firestoreRows<{ document?: Doc }>(response);
+  const rows = await firestoreRows<{ document?: Doc; readTime?: string }>(
+    response,
+  );
+  const docs = rows.flatMap(({ document }) => document ?? []);
+  const states = await teacherStates(env, docs, rows.at(-1)?.readTime);
   return Response.json(
-    rows.flatMap(({ document }) =>
-      document
-        ? [
-            {
-              id: document.name.split("/").pop()!,
-              ...summary(document.fields),
-              analysisOpenedAt:
-                document.fields.analysisOpenedAt?.timestampValue,
-              status: document.fields.status.stringValue,
-              revision: document.updateTime,
-            },
-          ]
-        : [],
-    ),
+    docs.map((document) => {
+      const id = document.name.split("/").pop()!;
+      return {
+        id,
+        ...summary(document.fields),
+        ...states.get(id),
+        analysisOpenedAt: document.fields.analysisOpenedAt?.timestampValue,
+        status: document.fields.status.stringValue,
+        revision: document.updateTime,
+      };
+    }),
+    { headers: { "Cache-Control": "private, no-store" } },
   );
 }
 

@@ -6,6 +6,18 @@ export function timingMode(test: Fields): TimingMode {
   return test.timingMode?.stringValue === "full" ? "full" : "fixed";
 }
 
+// Umumiy kirish oralig‘i. Shaxsiy ruxsat va boshlangan urinishning
+// muddati alohida tekshiriladi.
+export function entryWindow(test: Fields, now: number) {
+  const opens = Date.parse(test.opensAt?.timestampValue ?? "");
+  const closes = Date.parse(test.closesAt?.timestampValue ?? "");
+  if (![opens, closes, now].every(Number.isFinite)) return "invalid";
+  // Eski versiyada hali boshlanmagan testni ham yopish mumkin edi.
+  if (closes <= opens) return "unopened";
+  if (now < opens) return "scheduled";
+  return now < closes ? "open" : "closed";
+}
+
 // Qayta ochilganda hali baholanmagan urinishlar ham o'z muddatini saqlaydi.
 // Kech saqlangan jadvalni o'qishda va mustahkamlashda bir xil chegara keladi.
 export function reopeningFields(
