@@ -106,7 +106,12 @@ for (const policy of ["instant", "afterClose", "manual", "afterAll"]) {
       assert.equal(review.permissionSnapshot, undefined);
       assert.deepEqual(f.db.get("attempts/" + id + "_a"), attempts);
       await ok(await move(f, id, "restore"));
-      assert.deepEqual(stored(f, id).fields, fields);
+      assert.deepEqual(stored(f, id).fields, {
+        ...fields,
+        scheduleCount: {
+          integerValue: String(Number(fields.scheduleCount.integerValue) + 2),
+        },
+      });
       assert.equal((await ok(await f.all()))[0].phase, "finished");
       assert.deepEqual(await result(f, id), before);
       assert.equal((await archive()).items.length, 0);

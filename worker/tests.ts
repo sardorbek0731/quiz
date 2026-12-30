@@ -8,6 +8,7 @@ import {
 import type { Env } from "./auth";
 import { questionDetails, questionVersion } from "./questions";
 import { publicationContent } from "./publication";
+import { scheduleRecord } from "./scheduleHistory";
 import { pageKey, signText } from "./pageToken";
 import {
   draftDifferences,
@@ -623,10 +624,16 @@ export async function handleTest(
       );
     }
 
+    const event = scheduleRecord(root, test, "publish", {
+      opensAt: test.fields.opensAt,
+      closesAt: test.fields.closesAt,
+    });
+    if (event instanceof Response) return event;
     const saved = await firestore(env, "commit", {
       transaction,
       writes: [
         usageChange(root, teacherId),
+        event.write,
         {
           currentDocument: { exists: false },
           update: {
@@ -649,6 +656,7 @@ export async function handleTest(
             name: test.name,
             fields: {
               status: text("published"),
+              scheduleCount: event.count,
               testKind: text(draft.testKind),
               questionPrints,
               questionLookupKeys: questionLookupKeys(
@@ -666,6 +674,7 @@ export async function handleTest(
           updateMask: {
             fieldPaths: [
               "status",
+              "scheduleCount",
               "testKind",
               "questionPrints",
               "questionLookupKeys",

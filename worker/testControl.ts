@@ -3,6 +3,7 @@ import { firestore } from "./groups";
 import { orderedStudentRows } from "./members";
 import { reviewCancel } from "./cancelReview";
 import { archiveDecision } from "./testArchive";
+import { scheduleRecord } from "./scheduleHistory";
 import { reviewClose, type CloseRequest } from "./closeReview";
 import type { Env } from "./auth";
 import { fixedGradingTime } from "./timing";
@@ -59,6 +60,12 @@ export async function controlTest(
   if (!scheduling && !closing && !cancelling && !moving)
     return fail("So‘rov noto‘g‘ri");
   const writing = body?.preview !== true;
+  const reason = scheduling || closing ? body?.reason : undefined;
+  if (
+    reason !== undefined &&
+    (typeof reason !== "string" || reason.trim().length > 500)
+  )
+    return fail("Sabab ko‘pi bilan 500 ta belgidan iborat bo‘lsin.");
   if (moving && !writing) return fail("So‘rov noto‘g‘ri");
   const jobName = regradePath(root, id);
   const documents = [
@@ -139,6 +146,17 @@ export async function controlTest(
       );
     if (decision instanceof Response) return decision;
     const { fields, audit, scanAt } = decision;
+    const event = scheduleRecord(root, test, action, {
+      ...audit,
+      ...(closing && {
+        previousClose: test.fields.closesAt,
+        closesAt: fields.closesAt ?? test.fields.closesAt,
+      }),
+      ...(typeof reason === "string" &&
+        reason.trim() && { reason: { stringValue: reason.trim() } }),
+    });
+    if (event instanceof Response) return event;
+    fields.scheduleCount = event.count;
     const release: Release | undefined = decision.stats
       ? { cause: "afterAll", stats: decision.stats }
       : decision.release;
@@ -165,18 +183,7 @@ export async function controlTest(
               },
             ]
           : []),
-        {
-          update: {
-            name: `${root}/auditLog/${crypto.randomUUID()}`,
-            fields: {
-              action: { stringValue: `test:${action}` },
-              teacherId: { stringValue: teacherId },
-              testId: { stringValue: id },
-              at: { timestampValue: new Date(Date.now()).toISOString() },
-              ...audit,
-            },
-          },
-        },
+        event.write,
       ],
     });
     committed = saved.ok;

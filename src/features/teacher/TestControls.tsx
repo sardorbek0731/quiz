@@ -13,7 +13,12 @@ import {
 
 type Command =
   | ScheduleChange
-  | { action: "close"; mode?: CloseMode; confirmation?: string }
+  | {
+      action: "close";
+      mode?: CloseMode;
+      confirmation?: string;
+      reason?: string;
+    }
   | { action: "cancel"; reason?: string; confirmation?: string };
 
 export function TestControls({
@@ -82,8 +87,13 @@ export function TestControls({
           review={review}
           details={identify(testId, review)}
           onCancel={() => setReview(null)}
-          onConfirm={(mode) =>
-            void send({ action: "close", mode, confirmation: review[mode] })
+          onConfirm={(mode, reason) =>
+            void send({
+              action: "close",
+              mode,
+              reason,
+              confirmation: review[mode],
+            })
           }
         />
       )}
@@ -107,9 +117,10 @@ export function TestControls({
             review={schedule}
             details={identify(testId, schedule)}
             onBack={() => setSchedule(null)}
-            onConfirm={() =>
+            onConfirm={(reason) =>
               void send({
                 action: schedule.action,
+                reason,
                 window: schedule.window,
                 closesAt: schedule.closesAt,
                 confirmation: schedule.confirmation,

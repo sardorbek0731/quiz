@@ -43,15 +43,13 @@ export async function restoreCancellationTime(
     test.cancelledAt = at;
 }
 
-// Bir sahifadagi test, urinish, ruxsat va kalit bitta vaqtdagi holatdan o‘qiladi.
-export async function historyStore(
+// Bir sahifadagi barcha hujjatlar test bilan bir vaqtdagi holatdan o‘qiladi.
+export function historyReader(
   env: Database,
-  testId: string,
-  studentId: string,
+  scope: { testId: string } & ({ studentId: string } | { teacherId: string }),
 ) {
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const path = (name: string) => root + "/" + name;
-  const currentPath = `attempts/${testId}_${studentId}`;
   let readTime: string | undefined;
 
   async function read(paths: string[], fieldPaths?: string[]) {
@@ -90,7 +88,7 @@ export async function historyStore(
     fields: string[],
     limit?: number,
   ): Promise<Doc[]> {
-    const filters = Object.entries({ testId, studentId, ...conditions }).map(
+    const filters = Object.entries({ ...conditions, ...scope }).map(
       ([fieldPath, stringValue]) => ({
         fieldFilter: {
           field: { fieldPath },
@@ -114,7 +112,10 @@ export async function historyStore(
         limit,
       },
     });
-    if (response.status === 400 && Array.isArray(conditions.attemptId)) {
+    const [field, values] =
+      Object.entries(conditions).find(([, value]) => Array.isArray(value)) ??
+      [];
+    if (response.status === 400 && field && Array.isArray(values)) {
       const { error } = (await response.json()) as {
         error?: { status?: string; message?: string };
       };
@@ -123,8 +124,8 @@ export async function historyStore(
         /requires an index/i.test(error.message ?? "")
       ) {
         const batches = await Promise.all(
-          conditions.attemptId.map((attemptId) =>
-            query(collectionId, { ...conditions, attemptId }, fields),
+          values.map((value) =>
+            query(collectionId, { ...conditions, [field]: value }, fields),
           ),
         );
         return batches.flat();
@@ -134,21 +135,33 @@ export async function historyStore(
     return rows.flatMap(({ document }) => (document ? [document] : []));
   }
 
-  const testPath = "tests/" + testId;
-  const testDoc = effectiveTest(await readOne(testPath));
-  const belongs = (f: Fields) =>
-    belongsTo(f, testId, studentId, testDoc?.fields.teacherId?.stringValue);
   return {
     root,
-    testId,
-    studentId,
-    testDoc,
-    currentPath,
-    belongs,
-    readTime,
     read,
     readOne,
     query,
+    get readTime() {
+      return readTime;
+    },
+  };
+}
+
+export async function historyStore(
+  env: Database,
+  testId: string,
+  studentId: string,
+) {
+  const reader = historyReader(env, { testId, studentId });
+  const testDoc = effectiveTest(await reader.readOne("tests/" + testId));
+  const belongs = (f: Fields) =>
+    belongsTo(f, testId, studentId, testDoc?.fields.teacherId?.stringValue);
+  return {
+    ...reader,
+    testId,
+    studentId,
+    testDoc,
+    currentPath: `attempts/${testId}_${studentId}`,
+    belongs,
   };
 }
 

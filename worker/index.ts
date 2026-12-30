@@ -23,6 +23,7 @@ import { handleUsers } from "./adminUsers";
 import { handleKey } from "./answerKey";
 import { addTime } from "./extraTime";
 import { controlTest } from "./testControl";
+import { scheduleHistory } from "./scheduleHistory";
 import { studentAnswers } from "./studentAnswers";
 import { attemptHistory } from "./attemptHistory";
 import { openAnalysis } from "./analysisRelease";
@@ -130,6 +131,16 @@ async function route(
     if (request.method === "GET")
       return listTests(env, teacher.uid, searchParams);
     if (request.method === "POST") return createTest(request, env, teacher.uid);
+  }
+
+  if (
+    pathname === "/api/teacher/schedule-history" &&
+    request.method === "GET"
+  ) {
+    const teacher = await getUser(request, env, "teacher");
+    if (!teacher)
+      return Response.json({ error: "Ruxsat yo‘q" }, { status: 401 });
+    return scheduleHistory(request, env, teacher.uid);
   }
 
   if (pathname === "/api/teacher/test") {

@@ -17,6 +17,7 @@ import { DraftQuestions, type Selection } from "./DraftQuestions";
 import type { SelectedQuestion } from "./useQuestionBank";
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { TestControls } from "./TestControls";
+import { ScheduleHistory } from "./ScheduleHistory";
 import { TestResults } from "./TestResults";
 import { kindLabels, type TestKind } from "../../shared/testKind";
 import { PublishDialog, type PublicationReview } from "./PublishDialog";
@@ -414,11 +415,21 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
                 </button>
               </>
             ) : (
-              <button
-                onClick={() => setShownId(shownId === test.id ? null : test.id)}
-              >
-                Natijalar
-              </button>
+              <>
+                <button
+                  onClick={() =>
+                    setShownId(shownId === test.id ? null : test.id)
+                  }
+                >
+                  Natijalar
+                </button>
+                <ScheduleHistory
+                  key={test.revision}
+                  testId={test.id}
+                  revision={test.revision}
+                  reload={reload}
+                />
+              </>
             )}
             {(archive ||
               test.phase === "finished" ||

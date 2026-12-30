@@ -11,6 +11,7 @@ export interface ScheduleChange {
   action: keyof typeof labels;
   window: ScheduleWindow;
   closesAt: string;
+  reason?: string;
   confirmation?: string;
 }
 
@@ -75,6 +76,27 @@ export function ScheduleForm({
 }
 
 const date = (value: string) => new Date(value).toLocaleString();
+export function ScheduleReason({
+  reason,
+  setReason,
+}: {
+  reason: string;
+  setReason: (value: string) => void;
+}) {
+  return (
+    <p>
+      <label>
+        Sabab (ixtiyoriy, faqat sizga ko‘rinadi){" "}
+        <textarea
+          maxLength={500}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </label>
+    </p>
+  );
+}
+
 export function ScheduleDialog({
   review,
   details,
@@ -84,9 +106,10 @@ export function ScheduleDialog({
   review: ScheduleReview;
   details: string;
   onBack: () => void;
-  onConfirm: () => void;
+  onConfirm: (reason: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [reason, setReason] = useState("");
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -136,10 +159,11 @@ export function ScheduleDialog({
           </p>
         ))
       )}
+      <ScheduleReason reason={reason} setReason={setReason} />
       <button type="button" onClick={onBack}>
         Ortga
       </button>{" "}
-      <button type="button" onClick={onConfirm}>
+      <button type="button" onClick={() => onConfirm(reason)}>
         {label}ni tasdiqlash
       </button>
     </dialog>

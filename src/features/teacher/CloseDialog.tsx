@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ScheduleReason } from "./ScheduleDialog";
 
 const reasons = {
   ordinary: "Oddiy urinish",
@@ -34,9 +35,10 @@ export function CloseDialog({
   review: CloseReview;
   details: string;
   onCancel: () => void;
-  onConfirm: (mode: CloseMode) => void;
+  onConfirm: (mode: CloseMode, reason: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [reason, setReason] = useState("");
   const [mode, setMode] = useState<CloseMode>(review.open ? "entry" : "finish");
   useEffect(() => {
     dialog.current?.showModal();
@@ -131,13 +133,14 @@ export function CloseDialog({
           ))}
         </ul>
       )}
+      <ScheduleReason reason={reason} setReason={setReason} />
       <button type="button" onClick={onCancel}>
         Ortga qaytish
       </button>{" "}
       <button
         type="button"
         disabled={!review[mode]}
-        onClick={() => onConfirm(mode)}
+        onClick={() => onConfirm(mode, reason)}
       >
         {stop
           ? review.open
