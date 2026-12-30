@@ -380,6 +380,7 @@ export async function listTests(env: Env & ServiceEnv, teacherId: string) {
         ...summary(document.fields),
         ...states.get(id),
         analysisOpenedAt: document.fields.analysisOpenedAt?.timestampValue,
+        cancelledAt: document.fields.cancelledAt?.timestampValue,
         status: document.fields.status.stringValue,
         revision: document.updateTime,
       };

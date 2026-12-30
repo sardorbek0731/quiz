@@ -88,6 +88,10 @@ export async function releaseHistory(
   try {
     const record = await releases(store, numbers);
     const close = test.closesAt?.timestampValue;
+    const at =
+      test.status?.stringValue === "cancelled"
+        ? Date.parse(test.cancelledAt?.timestampValue ?? "")
+        : snapshotTime(store.readTime);
     return json({
       mode,
       revision: doc.updateTime,
@@ -95,8 +99,7 @@ export async function releaseHistory(
       nextCursor:
         start > numbers.length ? String(start - numbers.length) : null,
       ...(mode === "afterClose" &&
-        test.status?.stringValue === "published" &&
-        Date.parse(close ?? "") <= snapshotTime(store.readTime) && {
+        Date.parse(close ?? "") <= at && {
           currentClose: close,
         }),
     });

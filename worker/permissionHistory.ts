@@ -3,7 +3,11 @@ import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc } from "./grades";
 import { isId } from "./draft";
 import { firestore, firestoreRows } from "./groups";
-import { historyStore, type HistoryStore } from "./historyStore";
+import {
+  historyStore,
+  restoreCancellationTime,
+  type HistoryStore,
+} from "./historyStore";
 import {
   legacyPermissionId,
   permissionInfo,
@@ -138,6 +142,7 @@ export async function permissionHistory(
       return missing();
     if (!store.readTime || !Number.isFinite(Date.parse(store.readTime)))
       return unavailable();
+    await restoreCancellationTime(env, testId, test, store.readTime);
     const slot = await store.readOne("permissions/" + testId + "_" + uid);
     if (!slot || !store.belongs(slot.fields)) return missing();
     const attempt = slot.fields.permissionId
@@ -157,6 +162,7 @@ export async function permissionHistory(
         uid,
         attempt?.fields,
         Date.parse(store.readTime),
+        test,
       ),
     );
     if (params.get("revision") !== permissionRevision(slot, current.status))

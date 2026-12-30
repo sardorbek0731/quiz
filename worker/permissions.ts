@@ -51,6 +51,7 @@ export function permissionState(
   uid: string,
   attempt: Fields | undefined,
   now: number,
+  test?: Fields,
 ): Fields {
   const legacy =
     !fields.permissionId?.stringValue && !fields.status?.stringValue;
@@ -59,8 +60,15 @@ export function permissionState(
   const expiresAt = fields.expiresAt?.timestampValue;
   let status = fields.status?.stringValue;
   if (legacy) status = attempt ? "used" : "available";
-  if (status === "available" && !(now < Date.parse(expiresAt ?? "")))
-    status = "expired";
+  if (status === "available") {
+    const cancelled = test?.status?.stringValue === "cancelled";
+    const at = cancelled
+      ? Date.parse(test.cancelledAt?.timestampValue ?? "")
+      : now;
+    if (cancelled && (!Number.isFinite(at) || at < Date.parse(expiresAt ?? "")))
+      status = "cancelled";
+    else if (!(at < Date.parse(expiresAt ?? ""))) status = "expired";
+  }
   return {
     ...fields,
     testId: fields.testId ?? text(testId),
@@ -86,6 +94,7 @@ export function usablePermission(
 ) {
   if (
     !fields ||
+    test.status?.stringValue === "cancelled" ||
     analysisLocked(test) ||
     !(now >= Date.parse(test.opensAt.timestampValue!))
   )
@@ -277,13 +286,14 @@ export async function revokeGroupPermissions(
   const tests = await readUsageDocs(
     env,
     slots.map(({ id }) => "tests/" + id),
-    ["groupId", "teacherId"],
+    ["groupId", "teacherId", "status"],
     { transaction },
   );
   const matching = slots.filter(({ id }) => {
     const test = tests.get("tests/" + id);
     return (
       test?.groupId?.stringValue === groupId &&
+      test.status?.stringValue !== "cancelled" &&
       test.teacherId?.stringValue === teacherId
     );
   });

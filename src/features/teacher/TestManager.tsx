@@ -27,6 +27,7 @@ interface Test {
   analysisMode: AnalysisMode;
   analysisOpenedAt?: string;
   status: string;
+  cancelledAt?: string;
   phase: string;
   canFinish?: boolean;
   refreshInMs?: number;
@@ -252,11 +253,21 @@ export function TestManager() {
             {listFailed && test.status === "published"
               ? "Holat yangilanmadi"
               : (phaseLabels[test.phase] ?? "Holatni tekshirib bo‘lmadi")}
-            ) <div>Natija ko‘rinishi — {resultLabels[test.results]}</div>
+            ){" "}
+            {test.cancelledAt && (
+              <div>
+                Bekor qilingan vaqt —{" "}
+                {new Date(test.cancelledAt).toLocaleString()}
+              </div>
+            )}
+            <div>Natija ko‘rinishi — {resultLabels[test.results]}</div>
             <div>Test turi — {kindLabels[test.testKind]}</div>
             <div>
               Javoblar tahlili — {analysisLabels[test.analysisMode]}
-              {test.analysisOpenedAt && " (ochilgan)"}
+              {test.analysisOpenedAt &&
+                (test.status === "cancelled"
+                  ? " (avval ochilgan)"
+                  : " (ochilgan)")}
             </div>
             <div>
               Yakuniy baholash tartibi — {scoreLabels[test.scorePolicy]}

@@ -102,6 +102,9 @@ export async function handleKey(
       version: versionOf(key.fields),
       revision: key.updateTime,
       blocked: reason,
+      ...(test.fields.status?.stringValue === "cancelled" && {
+        cancelled: true,
+      }),
       history: changes ?? [],
       ...(!changes && { historyUnavailable: true }),
       job: job && describeJob(job),

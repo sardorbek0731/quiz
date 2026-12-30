@@ -23,7 +23,11 @@ import {
 import { studentResult } from "./studentResult";
 import { snapshotTime } from "./releaseRounds";
 import { answersClosed, attemptTimingFields, finalizing } from "./timing";
-import { historyStore, type HistoryStore } from "./historyStore";
+import {
+  historyStore,
+  restoreCancellationTime,
+  type HistoryStore,
+} from "./historyStore";
 import { reviewAttempt } from "./reviewAttempt";
 import { releaseHistory, resultHistory } from "./resultHistory";
 import { availableAnalysis } from "./analysisPolicy";
@@ -199,12 +203,24 @@ export async function attemptHistory(
   const { testDoc, currentPath } = store;
   if (!testDoc) return missing();
   const test = testDoc.fields;
+  const cancelled = test.status?.stringValue === "cancelled";
   if (teacher) {
     if (
       test.teacherId?.stringValue !== uid ||
       test.status?.stringValue === "draft"
     )
       return missing();
+    try {
+      await restoreCancellationTime(env, testId, test, store.readTime);
+    } catch {
+      return Response.json(
+        {
+          error:
+            "Bekor qilish vaqtini tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
+        },
+        { status: 503 },
+      );
+    }
     if (releases) return releaseHistory(store, params);
   } else {
     if (test.status?.stringValue !== "published") return missing();
@@ -295,11 +311,15 @@ export async function attemptHistory(
     let state;
     if (!teacher && !archived && finalizing(test, f, now)) state = "finalizing";
     else if (!archived && f.status?.stringValue === "active")
-      state = answersClosed(test, f, now) ? "expired" : "active";
+      state = cancelled
+        ? "cancelled"
+        : answersClosed(test, f, now)
+          ? "expired"
+          : "active";
     else if (!graded) state = "ungraded";
     else if (visible) state = "released";
     else if (!archived && visibility === null) state = "unavailable";
-    else if (!archived) state = "pending";
+    else if (!archived) state = cancelled ? "unreleased" : "pending";
     else state = visible === false ? "unreleased" : "unknown";
     // O‘quvchi uchun faqat ochiq maydonlarni ajratamiz. Ichki hujjat tarqatilmaydi.
     const show = graded && (teacher || visible === true);
@@ -382,6 +402,7 @@ export async function attemptHistory(
         }),
       items,
       count,
+      ...(cancelled && { cancelled }),
       revision,
       nextCursor: page > 0 ? String(page - 1) : null,
       ...(cursor === null && {

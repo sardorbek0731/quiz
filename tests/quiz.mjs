@@ -216,8 +216,24 @@ export async function setup(t, results, scorePolicy, analysisMode) {
         env,
         teacher,
       ),
-    cancel: (id) =>
-      controlTest(req(id, { action: "cancel" }, "PATCH"), env, teacher),
+    cancel: async (id, reason = "Test bekor qilindi") => {
+      const body = {
+        action: "cancel",
+        revision: db.get("tests/" + id)?.updateTime,
+      };
+      const preview = await controlTest(
+        req(id, { ...body, preview: true }, "PATCH"),
+        env,
+        teacher,
+      );
+      if (!preview.ok) return preview;
+      const { confirmation } = await preview.json();
+      return controlTest(
+        req(id, { ...body, confirmation, reason }, "PATCH"),
+        env,
+        teacher,
+      );
+    },
     results: async (id) => (await review(id)).students,
     list: async (uid = "a") => ok(await listStudentTests(env, uid)),
     start,

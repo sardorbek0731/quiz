@@ -148,6 +148,7 @@ export async function resultRows(
   const root = testDoc.name.slice(0, testDoc.name.lastIndexOf("/tests/"));
   const testId = testDoc.name.split("/").pop()!;
   const { readTime, allGraded } = snapshot;
+  const cancelled = test.status.stringValue === "cancelled";
   const now = Date.parse(readTime);
   const summary = archivedPermissions === undefined;
   const ids = new Set(members.map((m) => m.uid));
@@ -204,7 +205,11 @@ export async function resultRows(
       score = Number(attempt.score.integerValue);
       total = Number(attempt.total.integerValue);
     } else if (attempt?.status?.stringValue === "active") {
-      state = answersClosed(test, attempt, now) ? "expired" : "active";
+      state = cancelled
+        ? "cancelled"
+        : answersClosed(test, attempt, now)
+          ? "expired"
+          : "active";
     } else if (attempt) {
       state = "ungraded";
     }
@@ -227,7 +232,7 @@ export async function resultRows(
     const permission =
       slot &&
       permissionInfo(
-        permissionState(slot.fields, testId, member.uid, attempt, now),
+        permissionState(slot.fields, testId, member.uid, attempt, now, test),
       );
     const permissionHistory = summary
       ? undefined
@@ -266,12 +271,14 @@ export async function resultRows(
       attemptId,
       name: member.name ?? names.get(member.uid) ?? "Sobiq o'quvchi",
       state,
-      ...(attempt?.status?.stringValue === "active" && {
-        timeRevision: timeRevision(attempt),
-      }),
-      ...(attempt?.needsGradeReview?.booleanValue && {
-        needsGradeReview: true,
-      }),
+      ...(!cancelled &&
+        attempt?.status?.stringValue === "active" && {
+          timeRevision: timeRevision(attempt),
+        }),
+      ...(!cancelled &&
+        attempt?.needsGradeReview?.booleanValue && {
+          needsGradeReview: true,
+        }),
       score,
       total,
       released,

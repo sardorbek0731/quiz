@@ -1,4 +1,5 @@
 import { effectiveTest, snapshotTime } from "./releaseRounds";
+import { restoreCancellationTime } from "./historyStore";
 import { readGroupKey } from "./gradeReadiness";
 import { isArchivedAttempt, isCurrentAttempt } from "./attemptId";
 import { changePermission, permissionState } from "./permissions";
@@ -70,6 +71,17 @@ export async function handleResults(
     return fail("Test topilmadi", 404);
   }
   const test = testDoc.fields;
+  const cancelled = test.status.stringValue === "cancelled";
+  if (cancelled) {
+    try {
+      await restoreCancellationTime(env, testId, test, testDoc.readTime);
+    } catch {
+      return fail(
+        "Bekor qilish vaqtini tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
+        503,
+      );
+    }
+  }
   // Sahifani almashtirish baholash, e’lon yoki ruxsat yozuviga o‘ta olmaydi.
   if (params.has("page") || request.headers.has("X-Results-Page")) {
     if (
@@ -154,7 +166,7 @@ export async function handleResults(
   const scope = { readTime: testDoc.readTime };
   const [attempts, key] = await Promise.all([
     testDocuments(env, testId, "attempts", scope),
-    readGroupKey(env, testId, test, scope).catch(() => null),
+    cancelled ? null : readGroupKey(env, testId, test, scope).catch(() => null),
   ]);
   const keyReady = key?.ready ?? null;
   let gradingDeferred = false;
@@ -236,7 +248,7 @@ export async function handleResults(
   const manual = test.results?.stringValue === "manual";
   const summary = params.has("summary");
   const checkAnalysis =
-    analysisModeOf(test) !== "closed" && !analysisLocked(test);
+    !cancelled && analysisModeOf(test) !== "closed" && !analysisLocked(test);
   // Tahlil tasdig‘i barcha ochiq urinishlar versiyasiga bog‘liq.
   // Uni tayyorlashda ham, eski testlarda ham arxivni qisqartirmaymiz.
   const needsAll =
@@ -257,7 +269,7 @@ export async function handleResults(
     summary
       ? undefined
       : testDocuments(env, testId, "permissionHistory", scope),
-    manual || checkAnalysis
+    (manual && !cancelled) || checkAnalysis
       ? readRegradeBlock(env, regradePath(root, testId), scope.readTime)
       : undefined,
   ]);
@@ -321,7 +333,7 @@ export async function handleResults(
         needsHistory(test, row, snapshot),
     );
   let nextExpiry: number | undefined;
-  if (pagination)
+  if (pagination && !cancelled)
     for (const { fields } of slots) {
       const uid = fields.studentId.stringValue!;
       if (shown.has(uid)) continue;
@@ -352,7 +364,11 @@ export async function handleResults(
   return Response.json({
     pagination,
     nextExpiry,
-    cancelled: test.status.stringValue === "cancelled",
+    cancelled,
+    ...(cancelled && {
+      cancelledAt: test.cancelledAt?.timestampValue,
+      cancelReason: test.cancelReason?.stringValue,
+    }),
     // Faol yoki tekshirilmagan urinishlar bo‘lsa, hisobotni qayta ochish
     // baholash va e’lon holatini ham yangilaydi.
     permissionSnapshot:

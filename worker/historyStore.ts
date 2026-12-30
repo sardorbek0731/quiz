@@ -7,6 +7,42 @@ import { firestore, firestoreRows } from "./groups";
 
 type Database = Env & ServiceEnv;
 
+// Eski testlarda vaqt faqat jurnalda saqlangan. Testning updateTime
+// qiymati savollar indeksi yangilanganda ham o‘zgarishi mumkin.
+export async function restoreCancellationTime(
+  env: Database,
+  testId: string,
+  test: Fields,
+  readTime?: string,
+) {
+  if (test.status?.stringValue !== "cancelled" || test.cancelledAt || !readTime)
+    return;
+  const filters = Object.entries({
+    testId,
+    teacherId: test.teacherId.stringValue,
+    action: "test:cancel",
+  }).map(([fieldPath, stringValue]) => ({
+    fieldFilter: { field: { fieldPath }, op: "EQUAL", value: { stringValue } },
+  }));
+  const response = await firestore(env, "runQuery", {
+    readTime,
+    structuredQuery: {
+      from: [{ collectionId: "auditLog" }],
+      where: { compositeFilter: { op: "AND", filters } },
+      select: { fields: [{ fieldPath: "at" }] },
+      limit: 2,
+    },
+  });
+  const rows = await firestoreRows<{ document?: Doc }>(response);
+  const entries = rows.flatMap((row) => row.document ?? []);
+  const at = entries[0]?.fields.at;
+  if (
+    entries.length === 1 &&
+    Date.parse(at?.timestampValue ?? "") <= Date.parse(readTime)
+  )
+    test.cancelledAt = at;
+}
+
 // Bir sahifadagi test, urinish, ruxsat va kalit bitta vaqtdagi holatdan o‘qiladi.
 export async function historyStore(
   env: Database,

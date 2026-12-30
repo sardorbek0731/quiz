@@ -28,6 +28,7 @@ interface Job {
   };
 }
 interface KeyData {
+  cancelled?: boolean;
   version: number;
   revision: string;
   blocked: string | null;
@@ -151,8 +152,11 @@ export function AnswerKey({
     }
   }
   const job = data?.job;
+  const readOnly = data?.cancelled;
   const active =
-    job && job.phase !== "done" && job.phase !== "stale" ? job : null;
+    !readOnly && job && job.phase !== "done" && job.phase !== "stale"
+      ? job
+      : null;
   const question = data?.questions.find((q) => q.id === active?.questionId);
   const report = active?.report;
   return (
@@ -247,7 +251,7 @@ export function AnswerKey({
                 {index + 1}. {q.text}
               </legend>
               <p>Amaldagi javob — {choices(q, q.correct)}</p>
-              {draft ? (
+              {readOnly ? null : draft ? (
                 <>
                   {q.options.map((o) => (
                     <label key={o.id} style={{ display: "block" }}>

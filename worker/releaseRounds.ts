@@ -78,9 +78,13 @@ export function effectiveTest<T extends Doc | undefined>(test: T): T {
 
 // E’lon qilingan testga keyingi har qanday yozuv avval eski chegarani
 // mustahkamlaydi. Keyingi updateTime eski jadvalga ta’sir qilmaydi.
-type Release =
+export type Release =
   | { cause: "manual"; count: number }
-  | { cause: "afterAll" | "entry" | "reopen"; count?: never; stats?: Fields };
+  | {
+      cause: "afterAll" | "entry" | "reopen";
+      count?: never;
+      stats?: Fields;
+    };
 export function testWrites(test: Doc, changes: Fields, release?: Release) {
   const previous = boundaryFields(test);
   const fields: Fields = { ...previous, ...changes };

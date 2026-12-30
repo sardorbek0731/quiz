@@ -1,6 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { orderedStudentRows } from "./members";
+import { reviewCancel } from "./cancelReview";
 import { reviewClose, type CloseRequest } from "./closeReview";
 import type { Env } from "./auth";
 import { fixedGradingTime, reopeningFields, timingMode } from "./timing";
@@ -17,6 +18,7 @@ import {
   firstWriteTime,
   nextResultsRound,
   releaseStats,
+  type Release,
 } from "./releaseRounds";
 
 const fail = (error: string, status = 400) =>
@@ -35,23 +37,26 @@ export async function controlTest(
     | (CloseRequest & {
         action?: unknown;
         closesAt?: unknown;
+        reason?: unknown;
       })
     | null;
   const action = body?.action;
   const extending = action === "extend";
   const closing = action === "close";
-  const writingSchedule = extending || (closing && body?.preview !== true);
+  const cancelling = action === "cancel";
+  const writing =
+    extending || ((closing || cancelling) && body?.preview !== true);
   const jobName = regradePath(root, id);
   const documents = [
     root + "/tests/" + id,
-    ...(closing && writingSchedule ? [root + "/attemptChanges/" + id] : []),
-    ...(extending
-      ? [usageGate(root, teacherId), root + "/attemptChanges/" + id, jobName]
-      : []),
+    ...(writing ? [root + "/attemptChanges/" + id] : []),
+    ...(cancelling && writing ? [root + "/permissionChanges/" + id] : []),
+    ...(extending ? [usageGate(root, teacherId)] : []),
+    ...(extending || cancelling ? [jobName] : []),
   ];
   const found = await firestore(env, "batchGet", {
     documents,
-    ...(writingSchedule && { newTransaction: { readWrite: {} } }),
+    ...(writing && { newTransaction: { readWrite: {} } }),
   });
   if (!found.ok) return fail("Test holatini tekshirib bo‘lmadi.", 503);
   const rows = (await found.json().catch(() => null)) as {
@@ -60,8 +65,8 @@ export async function controlTest(
     readTime?: string;
   }[];
   const transaction = rows?.[0]?.transaction;
-  if (writingSchedule && !transaction)
-    return fail("Jadvalni tekshirib bo‘lmadi.", 503);
+  if (writing && !transaction)
+    return fail("Test holatini tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
     if (!Array.isArray(rows) || !orderedStudentRows(documents, rows))
@@ -75,29 +80,40 @@ export async function controlTest(
     const fields: typeof test.fields = {};
     let scanAt: number | undefined;
     let audit: typeof test.fields = {};
-    let release = false;
-    const stats = releaseStats(test.fields);
+    let release: Release | undefined;
     if (action !== "cancel" && analysisLocked(test.fields))
       return fail(lockedMessage, 409);
 
-    if (closing) {
+    if (closing || cancelling) {
       const scope = transaction
         ? { transaction }
         : testRow?.readTime
           ? { readTime: testRow.readTime }
           : undefined;
       if (!scope) return fail("Test holatini tekshirib bo‘lmadi.", 503);
-      const decision = await reviewClose(env, test, body!, scope).catch(
-        () => null,
-      );
+      const decision = await (
+        cancelling
+          ? reviewCancel(
+              env,
+              test,
+              body!,
+              scope,
+              rows.find((r) => r.found?.name === jobName)?.found,
+            )
+          : reviewClose(env, test, body!, scope)
+      ).catch(() => null);
       if (!decision)
         return fail(
-          "Faol urinishlarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
+          cancelling
+            ? "Bekor qilish oqibatlarini tekshirib bo‘lmadi. Qayta urinib ko‘ring."
+            : "Faol urinishlarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
           503,
         );
       if (decision instanceof Response) return decision;
       Object.assign(fields, decision.fields);
-      scanAt = decision.scanAt;
+      if ("scanAt" in decision) scanAt = decision.scanAt;
+      if ("stats" in decision && decision.stats)
+        release = { cause: "afterAll", stats: decision.stats };
       audit = decision.audit;
     } else if (action === "extend") {
       const block = regradeBlock(rows, jobName);
@@ -126,6 +142,7 @@ export async function controlTest(
         if (blocked) return blocked;
       }
       if (closesAt.getTime() > Date.parse(previousClose)) {
+        const stats = releaseStats(test.fields);
         const eligible = await preserveRound(
           env,
           id,
@@ -139,7 +156,7 @@ export async function controlTest(
             fields,
             reopeningFields(test.fields, test.fields.closesAt),
           );
-          release = eligible;
+          if (eligible) release = { cause: "reopen", stats: stats.data };
         } else {
           fields.scheduleBoundary = {
             mapValue: {
@@ -155,8 +172,6 @@ export async function controlTest(
         }
       }
       fields.closesAt = { timestampValue: closesAt.toISOString() };
-    } else if (action === "cancel") {
-      fields.status = { stringValue: "cancelled" };
     } else {
       return fail("So'rov noto'g'ri");
     }
@@ -173,11 +188,7 @@ export async function controlTest(
     const saved = await firestore(env, "commit", {
       transaction,
       writes: [
-        ...testWrites(
-          test,
-          fields,
-          release ? { cause: "reopen", stats: stats.data } : undefined,
-        ),
+        ...testWrites(test, fields, release),
         ...(extending ? [usageChange(root, teacherId)] : []),
         ...(scanAt !== undefined
           ? [

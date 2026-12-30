@@ -228,6 +228,7 @@ export async function manualReview(
   blockedReason?: string,
 ) {
   const fields = test.fields;
+  const cancelled = fields.status.stringValue === "cancelled";
   let active = 0,
     ungraded = 0,
     graded = 0,
@@ -237,12 +238,11 @@ export async function manualReview(
     if (!isCurrentAttempt(doc, test)) ungraded++;
     else if (validGrade(fields, attempt)) {
       graded++;
-      if (!resultReleased(fields, attempt)) pending++;
-    } else if (
-      attempt.status?.stringValue === "active" &&
-      !answersClosed(fields, attempt, now)
-    ) {
-      active++;
+      if (!cancelled && !resultReleased(fields, attempt)) pending++;
+    } else if (attempt.status?.stringValue === "active") {
+      if (cancelled) continue;
+      if (answersClosed(fields, attempt, now)) ungraded++;
+      else active++;
     } else ungraded++;
   }
 

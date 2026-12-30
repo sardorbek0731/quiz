@@ -43,10 +43,14 @@ export function isReleased(
   if (mode === "instant") return true;
   if (mode === "manual") return resultReleased(test, attempt);
   if (mode !== "afterClose" && mode !== "afterAll") return false;
+  const cancelled = test.status?.stringValue === "cancelled";
+  const at = cancelled
+    ? Date.parse(test.cancelledAt?.timestampValue ?? "")
+    : now;
   return (
     resultReleased(test, attempt) ||
-    (now >= Date.parse(test.closesAt.timestampValue!) &&
-      (mode === "afterClose" || allGraded))
+    (at >= Date.parse(test.closesAt.timestampValue!) &&
+      (mode === "afterClose" || (!cancelled && allGraded)))
   );
 }
 
@@ -327,6 +331,7 @@ export async function resultWait(
 ): Promise<Waiting> {
   const fields = test.fields;
   const attempt = selected.fields;
+  if (fields.status?.stringValue === "cancelled") return "retry";
   if (isReleased(fields, attempt, now, false)) return;
   const wait = pendingRelease(fields, now);
   if (wait !== "attempts") return wait;

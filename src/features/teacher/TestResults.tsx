@@ -43,6 +43,8 @@ interface Results {
   scorePolicy: ScorePolicy;
   canPublish: boolean;
   cancelled: boolean;
+  cancelledAt?: string;
+  cancelReason?: string;
   gradingDeferred: boolean;
   manual?: ManualReview;
   students: {
@@ -50,7 +52,13 @@ interface Results {
     attemptId?: string;
     timeRevision?: number;
     name: string;
-    state: "notStarted" | "active" | "expired" | "submitted" | "ungraded";
+    state:
+      | "notStarted"
+      | "active"
+      | "expired"
+      | "submitted"
+      | "ungraded"
+      | "cancelled";
     needsGradeReview?: boolean;
     released?: boolean;
     releaseUnavailable?: boolean;
@@ -78,6 +86,7 @@ type PermissionUpdate = {
 const labels = {
   notStarted: "Boshlamagan",
   active: "Ishlayapti",
+  cancelled: "Urinish bekor qilingan",
   expired: "Vaqti tugagan, tekshirilmagan",
   submitted: "Yakunlagan",
   ungraded: "Ballni tekshirish kerak",
@@ -131,7 +140,7 @@ function ManualRelease({
       <dialog ref={dialog} aria-label="Natijalarni e’lon qilishni tasdiqlash">
         <h3>“{title}” natijalarini e’lon qilish</h3>
         <ResultCounts review={review} />
-        <p>E’lon qilingan natijalarni qayta yashirib bo‘lmaydi.</p>
+        <p>Test bekor qilinmaguncha e’lon qilingan natijalar ochiq qoladi.</p>
         <p>Keyingi urinishlar alohida tasdiq talab qiladi.</p>
         <button onClick={() => dialog.current?.close()}>
           Bekor qilish
@@ -406,13 +415,44 @@ export function TestResults({
           yangilang.
         </p>
       )}
+      {data?.cancelled && (
+        <section aria-label="Bekor qilish tafsilotlari">
+          <strong>
+            Test bekor qilingan
+            {data.cancelledAt &&
+              " — " + new Date(data.cancelledAt).toLocaleString()}
+            .
+          </strong>
+          <p>
+            {data.cancelReason
+              ? "Sabab — " + data.cancelReason
+              : "Bekor qilish sababi qayd etilmagan."}
+          </p>
+          {!data.cancelledAt && (
+            <p role="status">
+              Bekor qilish vaqti noma’lum. Faqat tasdiqlangan e’lonlar hisobga
+              olindi.
+            </p>
+          )}
+          <p>
+            Bu tarixiy hisobot. O‘quvchilarga test, baholar va tahlil yopilgan.
+            Yangi natijalar e’lon qilinmaydi.
+          </p>
+          {data.analysis.openedAt && (
+            <p>
+              Tahlil avval ochilgan —{" "}
+              {new Date(data.analysis.openedAt).toLocaleString()}.
+            </p>
+          )}
+        </section>
+      )}
       {data && (
         <p>
           Yakuniy ball — {scoreLabels[data.scorePolicy]}. Faqat e’lon qilingan
           urinishlar hisobga olinadi.
         </p>
       )}
-      {data?.manual && (
+      {data?.manual && !data.cancelled && (
         <ManualRelease
           title={title}
           review={data.manual}
@@ -471,7 +511,11 @@ export function TestResults({
               {s.releaseUnavailable
                 ? " (e’lon holatini tekshirib bo‘lmadi)"
                 : s.released !== undefined &&
-                  (s.released ? " (e’lon qilingan)" : " (e’lon qilinmagan)")}
+                  (s.released
+                    ? data.cancelled
+                      ? " (avval e’lon qilingan)"
+                      : " (e’lon qilingan)"
+                    : " (e’lon qilinmagan)")}
               {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
               {s.finalUnavailable ? (
                 <div role="status">
@@ -480,12 +524,14 @@ export function TestResults({
               ) : s.finalResult ? (
                 <div>
                   <strong>
-                    Yakuniy ball — {s.finalResult.score} / {s.finalResult.total}
+                    {data.cancelled ? "Avvalgi yakuniy ball" : "Yakuniy ball"} —{" "}
+                    {s.finalResult.score} / {s.finalResult.total}
                   </strong>
                   {s.finalResult.attemptId !== s.attemptId &&
                     " (avvalgi urinish)"}
                 </div>
               ) : (
+                !data.cancelled &&
                 s.state === "submitted" && (
                   <div>Yakuniy ball hali e’lon qilinmagan.</div>
                 )

@@ -9,7 +9,7 @@ export interface Permission {
   grantedBy?: string;
   grantedAt?: string;
   expiresAt: string;
-  status: "available" | "used" | "expired" | "revoked";
+  status: "available" | "used" | "expired" | "revoked" | "cancelled";
   usedAt?: string;
   revokedAt?: string;
   revokeReason?: string;
@@ -33,6 +33,7 @@ const state = {
   used: "Ishlatilgan",
   expired: "Muddati tugagan",
   revoked: "Bekor qilingan",
+  cancelled: "Test bekor qilingani uchun kuchini yo‘qotgan",
 };
 const date = (value: string) => new Date(value).toLocaleString();
 
@@ -165,6 +166,9 @@ export function PermissionControls({
   return (
     <>
       {revoke && <PermissionRecord item={permission} />}
+      {permission?.status === "cancelled" && (
+        <div>Ruxsat test bekor qilinganda kuchini yo‘qotgan.</div>
+      )}
       {enabled &&
         label &&
         (!open ? (

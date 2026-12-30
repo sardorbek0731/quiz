@@ -14,6 +14,7 @@ import { ResultHistory } from "./ResultHistory";
 
 const labels = {
   active: "Davom etmoqda",
+  cancelled: "Urinish bekor qilingan",
   finalizing: "Yakunlanmoqda — oxirgi javoblar tekshirilmoqda",
   expired: "Vaqt tugagan, tekshirilmoqda",
   ungraded: "Bahosi aniqlanmagan",
@@ -38,6 +39,7 @@ interface Row {
   finishReason?: "manual" | "expired" | null;
 }
 interface History {
+  cancelled?: boolean;
   result?: Result;
   receipt?: Receipt;
   items: Row[];
@@ -180,9 +182,11 @@ export function AttemptHistory({
             </p>
           ) : final ? (
             <strong>
-              {data.items[0]?.state === "released" || studentId
-                ? "Yakuniy natija"
-                : "Hozirgi e’lon qilingan yakuniy baho"}{" "}
+              {data.cancelled
+                ? "Avvalgi yakuniy ball"
+                : data.items[0]?.state === "released" || studentId
+                  ? "Yakuniy natija"
+                  : "Hozirgi e’lon qilingan yakuniy baho"}{" "}
               — {final.score} / {final.total}
               {data.finalAttemptNumber &&
                 ` (${data.finalAttemptNumber}-urinish)`}
@@ -190,7 +194,11 @@ export function AttemptHistory({
           ) : !studentId && data.items[0]?.state === "ungraded" ? (
             <p>Bahoni tekshirish kerak. O‘qituvchiga xabar bering.</p>
           ) : (
-            <p>Yakuniy ball hali e’lon qilinmagan.</p>
+            <p>
+              {data.cancelled
+                ? "Yakuniy ball e’lon qilinmagan."
+                : "Yakuniy ball hali e’lon qilinmagan."}
+            </p>
           )}
           <div style={{ overflowX: "auto" }}>
             <table>
@@ -237,10 +245,16 @@ export function AttemptHistory({
                           </>
                         )}
                         <td>
-                          {labels[item.state]}
+                          {data.cancelled && item.state === "released"
+                            ? "Avval e’lon qilingan"
+                            : labels[item.state]}
                           {!data.finalUnavailable &&
                             item.attemptId === final?.attemptId && (
-                              <strong> 🏆 Yakuniy natija</strong>
+                              <strong>
+                                {data.cancelled
+                                  ? " · Avvalgi yakuniy ball"
+                                  : " 🏆 Yakuniy natija"}
+                              </strong>
                             )}
                           {!studentId &&
                             item.state === "released" &&
