@@ -56,17 +56,92 @@ export function initialDeadline(test: Fields, mode: TimingMode, start: number) {
   return mode === "full" ? end : Math.min(end, cutoff(test, start));
 }
 
-// Eski urinishda qo'shimcha vaqt yoki qayta ishlash huquqi bo'lishi mumkin.
-// Uni va to'liq vaqtli urinishni saqlangan muddat bo'yicha davom ettiramiz.
-export function attemptDeadline(test: Fields, attempt: Fields) {
-  if (attempt.timingMode?.stringValue !== "fixed") {
-    return Date.parse(attempt.deadline?.timestampValue ?? "");
-  }
+// Har bir amal testga bir marta yoziladi. Urinish faqat o‘zi
+// boshlanganidan keyingi qarorlarni ko‘radi, hatto ayni millisekundda
+// test yopilib, qayta ochilsa ham.
+export function workClosures(test: Fields) {
+  return test.workClosures?.arrayValue?.values ?? [];
+}
 
+export function personalTime(test: Fields, attempt: Fields) {
+  if (attempt.permissionId || attempt.permissionType) return "permission";
+  if (attempt.extraUntil || Number(attempt.timeRevision?.integerValue) > 0)
+    return "extra";
+  if (!attempt.timingMode) return "legacy";
+  // Eski to‘liq vaqtli urinishlarda qo‘shilgan daqiqalar faqat
+  // deadline ichida saqlangan. Qat’iy testda to‘liq vaqt alohida beriladi.
+  if (attempt.timingMode.stringValue === "full") {
+    if (timingMode(test) === "fixed") return "permission";
+    const start = Date.parse(attempt.startedAt?.timestampValue ?? "");
+    const end = Date.parse(attempt.deadline?.timestampValue ?? "");
+    if (end > start + Number(test.duration.integerValue) * 60_000)
+      return "extra";
+    if (
+      !attempt.attemptId ||
+      attempt.attemptId.stringValue?.startsWith("legacy-")
+    )
+      return "legacy";
+  }
+}
+
+// Ro‘yxat, hisobot va taymer bir xil shaxsiy vaqt maydonlarini oladi.
+export const attemptTimingFields = [
+  "startedAt",
+  "timingMode",
+  "deadline",
+  "extraUntil",
+  "timeRevision",
+  "permissionId",
+  "permissionType",
+  "workIndex",
+  "extraAfterStop",
+];
+
+function limits(test: Fields, attempt: Fields) {
+  const fixed = attempt.timingMode?.stringValue === "fixed";
   const start = Date.parse(attempt.startedAt?.timestampValue ?? "");
-  const regular = initialDeadline(test, "fixed", start);
+  const decisions = workClosures(test);
+  const index = Number(attempt.workIndex?.integerValue ?? 0);
+  let close = fixed ? cutoff(test, start) : Infinity;
+  // Faqat kirish yopilganda oldingi jadval boshlangan urinishga saqlanadi.
+  // Oldinroq tabiiy yopilgan oynaga keyingi qaror ta’sir qilmaydi.
+  const first = decisions[index]?.mapValue?.fields;
+  if (
+    fixed &&
+    first?.scheduledUntil &&
+    (!first.since || start >= Date.parse(first.since.timestampValue!))
+  )
+    close = Date.parse(first.scheduledUntil.timestampValue!);
+
   const extra = attempt.extraUntil?.timestampValue;
-  return extra ? Math.max(regular, Date.parse(extra)) : regular;
+  const deadline = fixed
+    ? Math.max(
+        Math.min(start + Number(test.duration.integerValue) * 60_000, close),
+        extra ? Date.parse(extra) : -Infinity,
+      )
+    : Date.parse(attempt.deadline?.timestampValue ?? "");
+  // O‘qituvchi majburiy yakundan so‘ng yana vaqt bersa, faqat yangi
+  // muddat amal qiladi. Avvalgi oddiy vaqt qayta tiklanmaydi.
+  if (attempt.extraAfterStop?.booleanValue && extra)
+    return { deadline: Date.parse(extra), close: Infinity, stopped: false };
+  if (index < decisions.length && !personalTime(test, attempt)) {
+    for (let i = index; i < decisions.length; i++) {
+      const decision = decisions[i].mapValue!.fields!;
+      if (!decision.finish?.booleanValue) continue;
+      const at = Date.parse(decision.at.timestampValue!);
+      if (at < deadline) return { deadline: at, close: at, stopped: true };
+      break;
+    }
+  }
+  return { deadline, close, stopped: false };
+}
+
+export function attemptDeadline(test: Fields, attempt: Fields) {
+  return limits(test, attempt).deadline;
+}
+
+export function stoppedEarly(test: Fields, attempt: Fields) {
+  return limits(test, attempt).stopped;
 }
 
 // Qat’iy yopilishdan keyin faqat oldin tekshirilgan javoblarning
@@ -74,18 +149,10 @@ export function attemptDeadline(test: Fields, attempt: Fields) {
 export const fixedGradingTime = (close: number) => close + 5000;
 
 function submissionTimes(test: Fields, attempt: Fields) {
-  // Shaxsiy muddatdan 5 soniya o‘tgan paytda ham javob qabul qilinadi.
-  const deadline = attemptDeadline(test, attempt);
+  const { deadline, close } = limits(test, attempt);
   const afterGrace = deadline + 5001;
-  if (attempt.timingMode?.stringValue === "fixed") {
-    const close = cutoff(
-      test,
-      Date.parse(attempt.startedAt?.timestampValue ?? ""),
-    );
-    // Alohida berilgan vaqt yopilishdan keyin tugasa, shaxsiy muddat amal qiladi.
-    if (deadline <= close && close <= afterGrace)
-      return { close, grade: fixedGradingTime(close) };
-  }
+  if (deadline <= close && close <= afterGrace)
+    return { close, grade: fixedGradingTime(close) };
   return { close: afterGrace, grade: afterGrace };
 }
 

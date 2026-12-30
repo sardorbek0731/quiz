@@ -42,11 +42,13 @@ import {
 import {
   answersClosed,
   attemptDeadline,
+  attemptTimingFields,
   entryWindow,
   gradingDue,
   initialDeadline,
   nextGradeAt,
   timingMode,
+  workClosures,
 } from "./timing";
 
 const fail = (error: string, status = 400) =>
@@ -331,10 +333,8 @@ const syncFields = [
   "testId",
   "attemptId",
   "deviceId",
-  "startedAt",
-  "deadline",
-  "extraUntil",
-  "timingMode",
+  ...attemptTimingFields,
+  "workClosures",
   "duration",
   "closesAt",
   "closedThrough",
@@ -485,7 +485,9 @@ export async function startAttempt(
       };
     });
 
+    const workIndex = workClosures(test).length;
     const timing = {
+      ...(workIndex && { workIndex: { integerValue: String(workIndex) } }),
       startedAt: { timestampValue: new Date(now).toISOString() },
       timingMode: text(mode),
       deadline: { timestampValue: new Date(deadline).toISOString() },
@@ -776,14 +778,17 @@ async function writeAnswer(
           error?: { status?: string };
         } | null
       )?.error?.status === "FAILED_PRECONDITION");
-  if (change && (saved.status === 409 || preconditionFailed)) {
+  // Yopish aynan yozish vaqtiga to‘g‘ri kelsa, avval tekshirilgan javob
+  // saqlanishi mumkin. Eski mijozda ham yuqoridagi bo‘sh savol sharti
+  // har bir qayta urinishda tekshiriladi.
+  if (saved.status === 409 || preconditionFailed) {
     const left = retry?.left ?? 2;
     if (left)
       return writeAnswer(request, env, uid, testId, body, {
         checkedAt,
         left: left - 1,
       });
-    return changedAnswer();
+    if (change) return changedAnswer();
   }
   if (!saved.ok) return fail("Javob saqlanmadi", 503);
   return ack();

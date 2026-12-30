@@ -8,7 +8,8 @@ import {
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import type { Env } from "./auth";
-import { attemptDeadline, nextGradeAt } from "./timing";
+import { attemptDeadline, nextGradeAt, stoppedEarly } from "./timing";
+import { orderedStudentRows } from "./members";
 import type { GradeDoc, GradeFields } from "./grades";
 
 const fail = (error: string, status = 400) =>
@@ -47,109 +48,133 @@ export async function addTime(
   const testName = `${root}/tests/${testId}`;
   const found = await firestore(env, "batchGet", {
     documents: [attemptName, testName],
+    newTransaction: { readWrite: {} },
   });
   if (!found.ok) return fail("Vaqtni tekshirib bo‘lmadi.", 503);
-  const rows = (await found.json()) as { found?: GradeDoc }[];
-  const attempt = rows.find((row) => row.found?.name === attemptName)?.found;
-  const testDoc = effectiveTest(
-    rows.find((row) => row.found?.name === testName)?.found,
-  );
-  const test = testDoc?.fields;
-  if (
-    !testDoc ||
-    test?.teacherId?.stringValue !== teacherId ||
-    test.status?.stringValue !== "published"
-  ) {
-    return fail("Faol test topilmadi", 404);
-  }
-  if (!attempt) return staleAttempt();
-  if (
-    attempt.fields.teacherId?.stringValue !== teacherId ||
-    !isCurrentAttempt(attempt, testDoc)
-  )
-    return fail("Urinish topilmadi", 404);
-  if (!matchesAttempt(request, attempt.fields)) return staleAttempt();
-  const revision = body?.timeRevision;
-  if (
-    typeof revision !== "number" ||
-    !Number.isSafeInteger(revision) ||
-    revision < 0 ||
-    revision >= Number.MAX_SAFE_INTEGER
-  )
-    return staleTime();
-  const attemptId = attemptIdOf(attempt.fields);
-  const auditName = `${root}/auditLog/addTime_${attemptId}_${revision}`;
-  const success = () => Response.json({ ok: true });
-  // Muddat va audit birga yoziladi. Tasdiq yo‘qolganda yoki parallel
-  // so‘rov yutganda ayni amalni qayta bajarmasdan tekshiramiz.
-  async function receipt() {
-    const response = await firestore(env, "batchGet", {
-      documents: [auditName],
+  const rows = (await found.json().catch(() => null)) as {
+    found?: GradeDoc;
+    transaction?: string;
+  }[];
+  const transaction = rows?.[0]?.transaction;
+  if (!transaction) return fail("Vaqtni tekshirib bo‘lmadi.", 503);
+  let committed = false;
+  try {
+    if (!orderedStudentRows([attemptName, testName], rows))
+      return fail("Vaqtni tekshirib bo‘lmadi.", 503);
+    const attempt = rows.find((row) => row.found?.name === attemptName)?.found;
+    const testDoc = effectiveTest(
+      rows.find((row) => row.found?.name === testName)?.found,
+    );
+    const test = testDoc?.fields;
+    if (
+      !testDoc ||
+      test?.teacherId?.stringValue !== teacherId ||
+      test.status?.stringValue !== "published"
+    ) {
+      return fail("Faol test topilmadi", 404);
+    }
+    if (!attempt) return staleAttempt();
+    if (
+      attempt.fields.teacherId?.stringValue !== teacherId ||
+      !isCurrentAttempt(attempt, testDoc)
+    )
+      return fail("Urinish topilmadi", 404);
+    if (!matchesAttempt(request, attempt.fields)) return staleAttempt();
+    const revision = body?.timeRevision;
+    if (
+      typeof revision !== "number" ||
+      !Number.isSafeInteger(revision) ||
+      revision < 0 ||
+      revision >= Number.MAX_SAFE_INTEGER
+    )
+      return staleTime();
+    const attemptId = attemptIdOf(attempt.fields);
+    const auditName = `${root}/auditLog/addTime_${attemptId}_${revision}`;
+    const success = () => Response.json({ ok: true });
+    // Muddat va audit birga yoziladi. Tasdiq yo‘qolganda yoki parallel
+    // so‘rov yutganda ayni amalni qayta bajarmasdan tekshiramiz.
+    async function receipt() {
+      const response = await firestore(env, "batchGet", {
+        documents: [auditName],
+      }).catch(() => null);
+      if (!response?.ok)
+        return fail("Vaqt qo‘shilganini tekshirib bo‘lmadi.", 503);
+      const [row] = (await response.json()) as { found?: GradeDoc }[];
+      const saved = row?.found?.fields;
+      if (!saved) return;
+      return saved.action?.stringValue === "addTime" &&
+        saved.attemptId?.stringValue === attemptId &&
+        saved.studentId?.stringValue === studentId &&
+        saved.testId?.stringValue === testId &&
+        saved.teacherId?.stringValue === teacherId &&
+        saved.minutes?.integerValue === String(minutes)
+        ? success()
+        : staleTime();
+    }
+    const latest = timeRevision(attempt.fields);
+    if (revision !== latest)
+      return revision < latest
+        ? ((await receipt()) ?? staleTime())
+        : staleTime();
+    if (attempt.fields.status.stringValue !== "active")
+      return fail("Urinish yakunlangan");
+
+    const current = attemptDeadline(test, attempt.fields);
+    const field =
+      attempt.fields.timingMode?.stringValue === "fixed"
+        ? "extraUntil"
+        : "deadline";
+    const deadline = new Date(
+      Math.max(current, Date.now()) + minutes * 60_000,
+    ).toISOString();
+
+    const changes: GradeFields = {
+      [field]: { timestampValue: deadline },
+      timeRevision: { integerValue: String(revision + 1) },
+    };
+    if (field === "extraUntil" && stoppedEarly(test, attempt.fields))
+      changes.extraAfterStop = { booleanValue: true };
+    const saved = await firestore(env, "commit", {
+      transaction,
+      writes: [
+        {
+          update: {
+            name: attempt.name,
+            fields: {
+              ...changes,
+              nextGradeAt: nextGradeAt(test, { ...attempt.fields, ...changes }),
+            },
+          },
+          updateMask: { fieldPaths: [...Object.keys(changes), "nextGradeAt"] },
+          currentDocument: { updateTime: attempt.updateTime },
+        },
+        {
+          update: {
+            name: auditName,
+            fields: {
+              action: { stringValue: "addTime" },
+              attemptId: { stringValue: attemptId },
+              minutes: { integerValue: String(minutes) },
+              teacherId: { stringValue: teacherId },
+              testId: { stringValue: testId },
+              studentId: { stringValue: studentId },
+              at: { timestampValue: new Date(Date.now()).toISOString() },
+            },
+          },
+          currentDocument: { exists: false },
+        },
+      ],
     }).catch(() => null);
-    if (!response?.ok)
-      return fail("Vaqt qo‘shilganini tekshirib bo‘lmadi.", 503);
-    const [row] = (await response.json()) as { found?: GradeDoc }[];
-    const saved = row?.found?.fields;
-    if (!saved) return;
-    return saved.action?.stringValue === "addTime" &&
-      saved.attemptId?.stringValue === attemptId &&
-      saved.studentId?.stringValue === studentId &&
-      saved.testId?.stringValue === testId &&
-      saved.teacherId?.stringValue === teacherId &&
-      saved.minutes?.integerValue === String(minutes)
-      ? success()
-      : staleTime();
+    if (saved?.ok) {
+      committed = true;
+      return success();
+    }
+    return (
+      (await receipt()) ??
+      fail("Vaqt qo‘shilganini tasdiqlab bo‘lmadi. Natijalarni yangilang.", 503)
+    );
+  } finally {
+    if (!committed)
+      await firestore(env, "rollback", { transaction }).catch(() => null);
   }
-  const latest = timeRevision(attempt.fields);
-  if (revision !== latest)
-    return revision < latest ? ((await receipt()) ?? staleTime()) : staleTime();
-  if (attempt.fields.status.stringValue !== "active")
-    return fail("Urinish yakunlangan");
-
-  const current = attemptDeadline(test, attempt.fields);
-  const field =
-    attempt.fields.timingMode?.stringValue === "fixed"
-      ? "extraUntil"
-      : "deadline";
-  const deadline = new Date(
-    Math.max(current, Date.now()) + minutes * 60_000,
-  ).toISOString();
-
-  const changes = { [field]: { timestampValue: deadline } };
-  const saved = await firestore(env, "commit", {
-    writes: [
-      {
-        update: {
-          name: attempt.name,
-          fields: {
-            ...changes,
-            timeRevision: { integerValue: String(revision + 1) },
-            nextGradeAt: nextGradeAt(test, { ...attempt.fields, ...changes }),
-          },
-        },
-        updateMask: { fieldPaths: [field, "nextGradeAt", "timeRevision"] },
-        currentDocument: { updateTime: attempt.updateTime },
-      },
-      {
-        update: {
-          name: auditName,
-          fields: {
-            action: { stringValue: "addTime" },
-            attemptId: { stringValue: attemptId },
-            minutes: { integerValue: String(minutes) },
-            teacherId: { stringValue: teacherId },
-            testId: { stringValue: testId },
-            studentId: { stringValue: studentId },
-            at: { timestampValue: new Date(Date.now()).toISOString() },
-          },
-        },
-        currentDocument: { exists: false },
-      },
-    ],
-  }).catch(() => null);
-  if (saved?.ok) return success();
-  return (
-    (await receipt()) ??
-    fail("Vaqt qo‘shilganini tasdiqlab bo‘lmadi. Natijalarni yangilang.", 503)
-  );
 }

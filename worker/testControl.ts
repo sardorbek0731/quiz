@@ -1,12 +1,9 @@
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
+import { orderedStudentRows } from "./members";
+import { reviewClose, type CloseRequest } from "./closeReview";
 import type { Env } from "./auth";
-import {
-  entryWindow,
-  fixedGradingTime,
-  reopeningFields,
-  timingMode,
-} from "./timing";
+import { fixedGradingTime, reopeningFields, timingMode } from "./timing";
 import { validTime } from "./draft";
 import { analysisLocked, lockedMessage } from "./analysisPolicy";
 import { regradeBlock, regradePath } from "./regradeGuard";
@@ -34,33 +31,41 @@ export async function controlTest(
   if (!/^[0-9a-f-]{36}$/.test(id)) return fail("Test topilmadi", 404);
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-  const body = (await request.json().catch(() => null)) as {
-    action?: unknown;
-    closesAt?: unknown;
-  } | null;
+  const body = (await request.json().catch(() => null)) as
+    | (CloseRequest & {
+        action?: unknown;
+        closesAt?: unknown;
+      })
+    | null;
   const action = body?.action;
   const extending = action === "extend";
+  const closing = action === "close";
+  const writingSchedule = extending || (closing && body?.preview !== true);
   const jobName = regradePath(root, id);
+  const documents = [
+    root + "/tests/" + id,
+    ...(closing && writingSchedule ? [root + "/attemptChanges/" + id] : []),
+    ...(extending
+      ? [usageGate(root, teacherId), root + "/attemptChanges/" + id, jobName]
+      : []),
+  ];
   const found = await firestore(env, "batchGet", {
-    documents: [
-      root + "/tests/" + id,
-      ...(extending
-        ? [usageGate(root, teacherId), root + "/attemptChanges/" + id, jobName]
-        : []),
-    ],
-    ...(extending && { newTransaction: { readWrite: {} } }),
+    documents,
+    ...(writingSchedule && { newTransaction: { readWrite: {} } }),
   });
   if (!found.ok) return fail("Test holatini tekshirib bo‘lmadi.", 503);
-  const rows = (await found.json()) as {
+  const rows = (await found.json().catch(() => null)) as {
     found?: GradeDoc;
     transaction?: string;
     readTime?: string;
   }[];
-  const transaction = rows[0]?.transaction;
-  if (extending && !transaction)
+  const transaction = rows?.[0]?.transaction;
+  if (writingSchedule && !transaction)
     return fail("Jadvalni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
+    if (!Array.isArray(rows) || !orderedStudentRows(documents, rows))
+      return fail("Test holatini tekshirib bo‘lmadi.", 503);
     const testRow = rows.find((r) => r.found?.name === root + "/tests/" + id);
     const test = effectiveTest(testRow?.found);
     if (test?.fields.teacherId.stringValue !== teacherId)
@@ -68,26 +73,32 @@ export async function controlTest(
     if (test.fields.status.stringValue !== "published")
       return fail("Test faol emas");
     const fields: typeof test.fields = {};
+    let scanAt: number | undefined;
+    let audit: typeof test.fields = {};
     let release = false;
     const stats = releaseStats(test.fields);
     if (action !== "cancel" && analysisLocked(test.fields))
       return fail(lockedMessage, 409);
 
-    if (action === "close") {
-      const now = Date.now();
-      const state = entryWindow(test.fields, now);
-      if (state === "scheduled")
-        return fail("Test hali ochilmagan. Uni oldindan yopib bo‘lmaydi.", 409);
-      if (state === "closed") return fail("Test allaqachon yopilgan", 409);
-      if (
-        state !== "open" ||
-        now <= Date.parse(test.fields.opensAt.timestampValue!)
-      )
+    if (closing) {
+      const scope = transaction
+        ? { transaction }
+        : testRow?.readTime
+          ? { readTime: testRow.readTime }
+          : undefined;
+      if (!scope) return fail("Test holatini tekshirib bo‘lmadi.", 503);
+      const decision = await reviewClose(env, test, body!, scope).catch(
+        () => null,
+      );
+      if (!decision)
         return fail(
-          "Yopilish vaqti ochilish vaqtidan keyin bo‘lishi kerak.",
-          409,
+          "Faol urinishlarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
+          503,
         );
-      fields.closesAt = { timestampValue: new Date(now).toISOString() };
+      if (decision instanceof Response) return decision;
+      Object.assign(fields, decision.fields);
+      scanAt = decision.scanAt;
+      audit = decision.audit;
     } else if (action === "extend") {
       const block = regradeBlock(rows, jobName);
       if (block) return fail(block.error, block.status);
@@ -152,10 +163,13 @@ export async function controlTest(
 
     // Qisqartirilgan jadvalda avval yozilgan shaxsiy muddat kech bo'lishi mumkin.
     const newClose = fields.closesAt?.timestampValue;
-    const earlier =
+    if (
+      extending &&
       newClose &&
       timingMode(test.fields) === "fixed" &&
-      Date.parse(newClose) < Date.parse(test.fields.closesAt.timestampValue!);
+      Date.parse(newClose) < Date.parse(test.fields.closesAt.timestampValue!)
+    )
+      scanAt = Date.parse(newClose);
     const saved = await firestore(env, "commit", {
       transaction,
       writes: [
@@ -165,7 +179,7 @@ export async function controlTest(
           release ? { cause: "reopen", stats: stats.data } : undefined,
         ),
         ...(extending ? [usageChange(root, teacherId)] : []),
-        ...(earlier
+        ...(scanAt !== undefined
           ? [
               {
                 update: {
@@ -174,7 +188,7 @@ export async function controlTest(
                     testId: { stringValue: id },
                     dueAt: {
                       timestampValue: new Date(
-                        fixedGradingTime(Date.parse(newClose)),
+                        fixedGradingTime(scanAt),
                       ).toISOString(),
                     },
                   },
@@ -189,7 +203,8 @@ export async function controlTest(
               action: { stringValue: `test:${action}` },
               teacherId: { stringValue: teacherId },
               testId: { stringValue: id },
-              at: { timestampValue: new Date().toISOString() },
+              at: { timestampValue: new Date(Date.now()).toISOString() },
+              ...audit,
             },
           },
         },

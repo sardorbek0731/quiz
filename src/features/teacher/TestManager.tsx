@@ -28,6 +28,7 @@ interface Test {
   analysisOpenedAt?: string;
   status: string;
   phase: string;
+  canFinish?: boolean;
   refreshInMs?: number;
   revision: string;
 }
@@ -303,6 +304,8 @@ export function TestManager() {
               <TestControls
                 testId={test.id}
                 canClose={test.phase === "open" && !listFailed}
+                canFinish={!!test.canFinish && !listFailed}
+                revision={test.revision}
                 fullTime={test.timingMode === "full"}
                 locked={!!test.analysisOpenedAt}
                 onDone={reload}

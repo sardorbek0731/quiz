@@ -2,27 +2,33 @@ import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { isCurrentAttempt } from "./attemptId";
 import type { GradeDoc } from "./grades";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, firestoreRows, type ReadScope } from "./groups";
 import { effectiveTest, snapshotTime } from "./releaseRounds";
-import { attemptDeadline, entryWindow } from "./timing";
+import {
+  attemptDeadline,
+  attemptTimingFields,
+  entryWindow,
+  personalTime,
+} from "./timing";
 
 type Database = Env & ServiceEnv;
 
 // Bitta testga alohida so‘rov yubormaymiz. Faol urinishning muddati
 // uchun javoblar, baholar yoki o‘quvchi profili kerak emas.
-async function activeAttempts(env: Database, ids: string[], readTime: string) {
+export async function activeAttempts(
+  env: Database,
+  ids: string[],
+  scope: ReadScope,
+) {
   const fields = [
     "testId",
     "studentId",
     "teacherId",
     "attemptId",
-    "timingMode",
-    "startedAt",
-    "deadline",
-    "extraUntil",
+    ...attemptTimingFields,
   ];
   const response = await firestore(env, "runQuery", {
-    readTime,
+    ...scope,
     structuredQuery: {
       from: [{ collectionId: "attempts" }],
       select: { fields: fields.map((fieldPath) => ({ fieldPath })) },
@@ -56,7 +62,7 @@ async function activeAttempts(env: Database, ids: string[], readTime: string) {
   return firestoreRows<{ document?: GradeDoc }>(response);
 }
 
-type State = { phase: string; refreshInMs?: number };
+type State = { phase: string; refreshInMs?: number; canFinish?: boolean };
 
 export async function teacherStates(
   env: Database,
@@ -99,7 +105,7 @@ export async function teacherStates(
   for (let i = 0; i < ids.length; i += 30) {
     const batch = ids.slice(i, i + 30);
     const rows = readTime
-      ? await activeAttempts(env, batch, readTime).catch(() => null)
+      ? await activeAttempts(env, batch, { readTime }).catch(() => null)
       : null;
     // O‘qish uzilganida «faol urinish yo‘q» degan xulosa chiqarmaymiz.
     if (!rows) {
@@ -116,11 +122,19 @@ export async function teacherStates(
         : NaN;
       const state = states.get(id)!;
       if (!Number.isFinite(end)) states.set(id, { phase: "unverified" });
-      else if (end > now && state.phase !== "unverified")
+      else if (end > now && state.phase !== "unverified") {
+        // Oxirgi oddiy urinish tugagach «Yakunlash» tugmasini olib
+        // tashlaymiz. Shaxsiy vaqtli urinishlar keyinroq tugashi mumkin.
+        const canFinish = !personalTime(test.fields, document.fields);
+        if (state.canFinish && !canFinish) continue;
+        const previous =
+          state.canFinish === canFinish ? state.refreshInMs : undefined;
         states.set(id, {
           phase: "closed",
-          refreshInMs: Math.max(end - now, state.refreshInMs ?? 0),
+          canFinish,
+          refreshInMs: Math.max(end - now, previous ?? 0),
         });
+      }
     }
   }
   return states;

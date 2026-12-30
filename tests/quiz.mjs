@@ -152,8 +152,38 @@ export async function setup(t, results, scorePolicy, analysisMode) {
       request.headers.set("X-Start-Revision", info.startRevision);
     return startAttempt(request, env, uid);
   }
+  const close = (id, options) =>
+    controlTest(
+      req(
+        id,
+        {
+          action: "close",
+          revision: db.get("tests/" + id)?.updateTime,
+          ...options,
+        },
+        "PATCH",
+      ),
+      env,
+      teacher,
+    );
+  const reviewClose = (id) => close(id, { preview: true });
+  const closeAs = async (id, choice) => {
+    const response = await reviewClose(id);
+    if (!response.ok) return response;
+    const details = await response.json();
+    const mode =
+      choice ??
+      (db.get("tests/" + id).fields.timingMode?.stringValue !== "full" &&
+      details.finish
+        ? "finish"
+        : "entry");
+    return close(id, { mode, confirmation: details[mode] });
+  };
   return {
     activeId,
+    reviewClose,
+    closeAs,
+    close,
     db,
     at,
     save,
@@ -210,17 +240,13 @@ export async function setup(t, results, scorePolicy, analysisMode) {
         uid,
       ),
     edit: (id, close) =>
-      controlTest(
-        req(
-          id,
-          close
-            ? { action: "extend", closesAt: iso(close) }
-            : { action: "close" },
-          "PATCH",
-        ),
-        env,
-        teacher,
-      ),
+      close
+        ? controlTest(
+            req(id, { action: "extend", closesAt: iso(close) }, "PATCH"),
+            env,
+            teacher,
+          )
+        : closeAs(id),
     extra: (id, minutes) =>
       addTime(
         req(

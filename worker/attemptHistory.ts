@@ -22,7 +22,7 @@ import {
 } from "./resultRelease";
 import { studentResult } from "./studentResult";
 import { snapshotTime } from "./releaseRounds";
-import { answersClosed, finalizing } from "./timing";
+import { answersClosed, attemptTimingFields, finalizing } from "./timing";
 import { historyStore, type HistoryStore } from "./historyStore";
 import { reviewAttempt } from "./reviewAttempt";
 import { releaseHistory, resultHistory } from "./resultHistory";
@@ -214,9 +214,7 @@ export async function attemptHistory(
   }
   const current = await store.readOne(currentPath, [
     ...summary,
-    "timingMode",
-    "deadline",
-    "extraUntil",
+    ...attemptTimingFields.filter((field) => !summary.includes(field)),
   ]);
   if (
     current &&

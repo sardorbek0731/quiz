@@ -1,15 +1,20 @@
 import { useState } from "react";
 import { api } from "../../shared/api";
+import { CloseDialog, type CloseMode, type CloseReview } from "./CloseDialog";
 
 export function TestControls({
   testId,
   canClose,
+  canFinish,
+  revision,
   fullTime,
   locked,
   onDone,
 }: {
   testId: string;
   canClose: boolean;
+  canFinish: boolean;
+  revision: string;
   fullTime: boolean;
   locked: boolean;
   onDone: () => void;
@@ -17,24 +22,39 @@ export function TestControls({
   const [closesAt, setClosesAt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [review, setReview] = useState<CloseReview | null>(null);
 
-  async function send(action: "close" | "extend" | "cancel", question: string) {
+  async function send(
+    action: "close" | "extend" | "cancel",
+    question?: string,
+    mode?: CloseMode,
+  ) {
+    if (busy) return;
     if (action === "extend" && !closesAt)
       return setError("Yangi yopilish vaqtini tanlang");
-    if (!confirm(question)) return;
+    if (question && !confirm(question)) return;
     setBusy(true);
     setError("");
+    setReview(null);
     try {
       const response = await api(`/api/teacher/test?id=${testId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
+          ...(action === "close" && {
+            revision,
+            ...(mode
+              ? { mode, confirmation: review?.[mode] }
+              : { preview: true }),
+          }),
           closesAt:
             action === "extend" ? new Date(closesAt).toISOString() : undefined,
         }),
       });
-      if (response.ok) onDone();
+      if (response.ok && action === "close" && !mode)
+        setReview(await response.json());
+      else if (response.ok) onDone();
       else {
         setError(((await response.json()) as { error: string }).error);
         if (
@@ -54,23 +74,20 @@ export function TestControls({
 
   return (
     <div>
+      {review && (
+        <CloseDialog
+          review={review}
+          onCancel={() => setReview(null)}
+          onConfirm={(mode) => void send("close", undefined, mode)}
+        />
+      )}
       {locked ? (
         <p>Javoblar tahlili ochilgan. Testga kirishni qayta ochib bo‘lmaydi.</p>
       ) : (
         <>
-          {canClose && (
-            <button
-              disabled={busy}
-              onClick={() =>
-                send(
-                  "close",
-                  fullTime
-                    ? "Yangi kirish yopilsinmi? Boshlagan o'quvchilar davom etadi."
-                    : "Test yopilsinmi? Oddiy urinishlar hozir tugaydi. Alohida berilgan vaqt va qayta ishlash ruxsati saqlanadi.",
-                )
-              }
-            >
-              Yopish
+          {(canClose || canFinish) && (
+            <button disabled={busy} onClick={() => send("close")}>
+              {canClose ? "Yopish" : "Faol urinishlarni yakunlash"}
             </button>
           )}
           <input
@@ -99,7 +116,7 @@ export function TestControls({
       >
         Bekor qilish
       </button>
-      {error && <p>{error}</p>}
+      {error && <p role="alert">{error}</p>}
     </div>
   );
 }

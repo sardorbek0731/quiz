@@ -3,7 +3,7 @@ import type { ServiceEnv } from "./google";
 import { firestore, firestoreRows, type ReadScope } from "./groups";
 import { resultReleased, testWrites } from "./releaseRounds";
 import { regradeBlock, regradePath } from "./regradeGuard";
-import { answersClosed } from "./timing";
+import { answersClosed, attemptTimingFields } from "./timing";
 import { isCurrentAttempt } from "./attemptId";
 import { groupKeyReady } from "./gradeReadiness";
 import {
@@ -42,12 +42,8 @@ const resultFields = {
     "testId",
     "studentId",
     "teacherId",
-    "startedAt",
     "status",
-    "timingMode",
-    "deadline",
-    "extraUntil",
-    "timeRevision",
+    ...attemptTimingFields,
     "needsGradeReview",
     "score",
     "stagedGrade",
