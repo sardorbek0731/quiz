@@ -18,6 +18,7 @@ import {
 } from "./draft";
 import { timingMode } from "./timing";
 import { teacherStates } from "./testState";
+import { effectiveTest } from "./releaseRounds";
 import { analysisModeOf } from "./analysisPolicy";
 import {
   testKindOf,
@@ -370,7 +371,9 @@ export async function listTests(env: Env & ServiceEnv, teacherId: string) {
   const rows = await firestoreRows<{ document?: Doc; readTime?: string }>(
     response,
   );
-  const docs = rows.flatMap(({ document }) => document ?? []);
+  const docs = rows.flatMap(({ document }) =>
+    document ? [effectiveTest(document)] : [],
+  );
   const states = await teacherStates(env, docs, rows.at(-1)?.readTime);
   return Response.json(
     docs.map((document) => {

@@ -3,7 +3,7 @@ import type { ServiceEnv } from "./google";
 import { isCurrentAttempt } from "./attemptId";
 import type { GradeDoc } from "./grades";
 import { firestore, firestoreRows, type ReadScope } from "./groups";
-import { effectiveTest, snapshotTime } from "./releaseRounds";
+import { snapshotTime } from "./releaseRounds";
 import {
   attemptDeadline,
   attemptTimingFields,
@@ -97,7 +97,7 @@ export async function teacherStates(
           (phase === "unopened" &&
             now >= Date.parse(f.opensAt.timestampValue!)))
       )
-        closed.set(id, effectiveTest(doc));
+        closed.set(id, doc);
     }
   }
 

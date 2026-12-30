@@ -35,7 +35,7 @@ export function releaseStats(test: Fields) {
   };
 }
 
-export const nextResultsRound = (fields: Fields) => ({
+const nextResultsRound = (fields: Fields) => ({
   integerValue: String(round(fields) + 1),
 });
 
@@ -52,13 +52,20 @@ export async function firstWriteTime(saved: Response) {
   return result?.writeResults?.[0]?.updateTime;
 }
 
-// Muddatni uzaytirish avvalgi yopilish paytidan o‘tib ketishi mumkin.
-// Yozishdan avval buning aniq vaqtini bilmaymiz. Firestore qaytargan
-// updateTime aynan shu jadval qachon kuchga kirganini bildiradi.
+// Firestore updateTime jadval qachon kuchga kirganini bildiradi.
+// Yangi jadval kech yozilsa, birinchi o‘qishdan boshlab eski muddat
+// amal qiladi. validBefore bo‘lmagan eski uzaytirishlarda esa oldin
+// ochilgan davr va avvalgi urinishlar chegarasi saqlanishi kerak.
 function boundaryFields(test: Doc): Fields {
   const boundary = test.fields.scheduleBoundary?.mapValue?.fields;
   if (!boundary) return {};
   const at = Date.parse(test.updateTime);
+  if (boundary.validBefore) {
+    const before = Date.parse(boundary.validBefore.timestampValue!);
+    if (!Number.isFinite(at) || !Number.isFinite(before))
+      throw new Error("Jadval saqlangan vaqtni tekshirib bo‘lmadi.");
+    return at < before ? {} : { closesAt: boundary.closesAt };
+  }
   const cutoff = Date.parse(boundary.closesAt.timestampValue!);
   if (!Number.isFinite(at) || !Number.isFinite(cutoff))
     throw new Error("Jadval saqlangan vaqtni tekshirib bo‘lmadi.");

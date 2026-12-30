@@ -9,6 +9,7 @@ import {
 } from "./grades";
 import { analysisModeOf } from "./analysisPolicy";
 import { findTests, type Search } from "./questionLookup";
+import { effectiveTest } from "./releaseRounds";
 
 type Database = Env & ServiceEnv;
 export type TestKind = "control" | "practice";
@@ -185,7 +186,14 @@ export async function usageTests(
     "questionPrints",
   ];
   if (!search.brief)
-    fields.push("title", "testKind", "groupId", "opensAt", "closesAt");
+    fields.push(
+      "title",
+      "testKind",
+      "groupId",
+      "opensAt",
+      "closesAt",
+      "scheduleBoundary",
+    );
   const summary = include === "history" && search.brief;
   const { docs: found, needsIndex } = await findTests(
     env,
@@ -197,7 +205,7 @@ export async function usageTests(
   const docs = found.filter((d) => include === "history" || include(d));
   let incomplete = false;
   const tests = docs.map((doc) => {
-    const f = doc.fields;
+    const f = effectiveTest(doc).fields;
     const id = doc.name.split("/").pop()!;
     return {
       testId: id,

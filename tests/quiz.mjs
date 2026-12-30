@@ -12,6 +12,7 @@ const { startAttempt, saveAnswer, finishAttempt } = await import(
 );
 const { listStudentTests } = await import("../worker/studentTests.ts");
 const { controlTest } = await import("../worker/testControl.ts");
+const { effectiveTest } = await import("../worker/releaseRounds.ts");
 const { addTime } = await import("../worker/extraTime.ts");
 const { handleResults } = await import("../worker/results.ts");
 
@@ -167,6 +168,33 @@ export async function setup(t, results, scorePolicy, analysisMode) {
       teacher,
     );
   const reviewClose = (id) => close(id, { preview: true });
+  const schedule = (id, body) =>
+    controlTest(req(id, body, "PATCH"), env, teacher);
+  const editSchedule = async (id, close) => {
+    const { fields, updateTime: revision } = effectiveTest(
+      db.get("tests/" + id),
+    );
+    const opens = Date.parse(fields.opensAt.timestampValue);
+    const previous = Date.parse(fields.closesAt.timestampValue);
+    const window =
+      previous <= opens || previous <= now
+        ? "closed"
+        : now < opens
+          ? "scheduled"
+          : "open";
+    const closesAt = iso(close);
+    const action =
+      window === "closed"
+        ? "reopen"
+        : Date.parse(closesAt) < previous
+          ? "shorten"
+          : "extend";
+    const body = { action, window, revision, closesAt };
+    const preview = await schedule(id, { ...body, preview: true });
+    if (!preview.ok) return preview;
+    const { confirmation } = await preview.json();
+    return schedule(id, { ...body, confirmation });
+  };
   const closeAs = async (id, choice) => {
     const response = await reviewClose(id);
     if (!response.ok) return response;
@@ -255,14 +283,8 @@ export async function setup(t, results, scorePolicy, analysisMode) {
         env,
         uid,
       ),
-    edit: (id, close) =>
-      close
-        ? controlTest(
-            req(id, { action: "extend", closesAt: iso(close) }, "PATCH"),
-            env,
-            teacher,
-          )
-        : closeAs(id),
+    schedule,
+    edit: (id, close) => (close ? editSchedule(id, close) : closeAs(id)),
     extra: (id, minutes) =>
       addTime(
         req(

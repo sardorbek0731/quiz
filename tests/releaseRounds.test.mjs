@@ -90,8 +90,16 @@ for (const mode of ["afterClose", "afterAll"]) {
               offset < 0 ? null : 1,
             );
         });
-        await ok(await f.edit(f.id, "12:00"));
+        const extension = await f.edit(f.id, "12:00");
         raced();
+        if (offset < 0) await ok(extension);
+        else {
+          assert.equal(extension.status, 409);
+          assert.equal(f.fields().closesAt.timestampValue, iso("11:00"));
+          assert.equal((await f.start(f.id, "c")).ok, false);
+          assert.equal(f.record(), undefined);
+          await ok(await f.edit(f.id, "12:00"));
+        }
         assert.equal(
           f.fields().resultsRound?.integerValue,
           offset >= 0 ? "1" : undefined,
@@ -103,7 +111,7 @@ for (const mode of ["afterClose", "afterAll"]) {
         if (offset >= 0) {
           assert.equal(f.record().closesAt.timestampValue, iso("11:00"));
           assert.equal(
-            Date.parse(f.record().scheduleChangedAt.timestampValue),
+            Date.parse(f.db.get("resultReleases/" + f.id + "_1").updateTime),
             Date.parse(iso("11:00")) + offset,
           );
         }
@@ -273,29 +281,37 @@ test("failed schedule commit leaves the old time and journal intact", async (t) 
   assert.equal(f.record().resultsRound.integerValue, "1");
 });
 
-test("a crossed cutoff survives an interrupted journal write, read-only history and a subsequent release", async (t) => {
+test("an already stored legacy extension with an interrupted journal survives history reads and a subsequent release", async (t) => {
   const f = await fixture(t);
-  f.at("11:00", -1);
+  f.at("11:00", 1);
+  f.db.put("tests/" + f.id, {
+    ...f.fields(),
+    closesAt: { timestampValue: iso("12:00") },
+    scheduleBoundary: {
+      mapValue: {
+        fields: {
+          closesAt: { timestampValue: iso("11:00") },
+          nextRound: { integerValue: "1" },
+        },
+      },
+    },
+  });
   const send = globalThis.fetch;
   let writes = 0;
-  const warn = t.mock.method(console, "warn", () => {});
   const offline = t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.endsWith(":commit")) {
       writes++;
-      if (writes === 1) f.at("11:00", 1);
-      else throw new Error("connection lost");
+      throw new Error("connection lost");
     }
     return send(url, init);
   });
-  await ok(await f.edit(f.id, "12:00"));
-  assert.equal(warn.mock.callCount(), 1);
   assert.equal(f.record(), undefined);
   assert.equal(
     f.fields().scheduleBoundary.mapValue.fields.nextRound.integerValue,
     "1",
   );
   await f.verify(true);
-  assert.equal(writes, 2);
+  assert.equal(writes, 0);
   offline.mock.restore();
   await f.submit("b");
   await f.verify(false, "b");
@@ -304,6 +320,10 @@ test("a crossed cutoff survives an interrupted journal write, read-only history 
   assert.equal(f.fields().scheduleBoundary, undefined);
   assert.equal(f.fields().resultsRound.integerValue, "2");
   assert.equal(f.record().closesAt.timestampValue, iso("11:00"));
+  assert.equal(
+    Date.parse(f.record().scheduleChangedAt.timestampValue),
+    Date.parse(iso("11:00")) + 1,
+  );
   assert.equal(f.record(2).closesAt.timestampValue, iso("12:00"));
   assert.equal(f.record(2).cause.stringValue, "afterAll");
 });
@@ -320,9 +340,13 @@ test("later edits cannot turn a timely extension into a publication", async (t) 
   assert.equal(f.fields().closedThrough, undefined);
   await ok(await f.edit(f.id, "12:30"));
   await f.verify(false);
-  assert.equal(f.fields().scheduleBoundary, undefined);
+  assert.equal(
+    f.fields().scheduleBoundary.mapValue.fields.validBefore.timestampValue,
+    iso("12:30"),
+  );
   f.at("12:30");
   await f.verify(true);
+  assert.equal(f.fields().scheduleBoundary, undefined);
   assert.equal(f.record().closesAt.timestampValue, iso("12:30"));
 });
 
@@ -331,8 +355,10 @@ test("a crossing never revives an already expired fixed attempt or releases a st
   f.at("10:59");
   await ok(await f.start(f.id, "b"));
   const raced = f.duringEdit(() => f.at("11:00"));
-  await ok(await f.edit(f.id, "12:00"));
+  assert.equal((await f.edit(f.id, "12:00")).status, 409);
   raced();
+  assert.equal((await f.start(f.id, "c")).ok, false);
+  await ok(await f.edit(f.id, "12:00"));
   assert.equal((await f.answer(f.id, "b")).status, 410);
   assert.equal((await f.list("b"))[0].state, "done");
   assert.equal(f.fields().closedThrough.timestampValue, iso("11:00"));

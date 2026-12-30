@@ -15,6 +15,7 @@ import {
 import { findTests, hasLookup, questionLookupKeys } from "./questionLookup";
 import { pageKey, signPage, readPage } from "./pageToken";
 import { list, type GradeDoc } from "./grades";
+import { testWrites } from "./releaseRounds";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -440,9 +441,13 @@ export async function prepareQuestionIndex(
       { maintenance: { after, limit: size + 1 } },
     );
     const batch = docs.slice(0, size).filter((d) => !hasLookup(d.fields));
+    // Eski chegarani mustahkamlash uchun e’lon davri ham kerak bo‘lishi
+    // mumkin. Yangi jadvalning kuchga kirishi esa updateTime dan aniq.
+    const legacyBoundary = (doc: GradeDoc) =>
+      doc.fields.scheduleBoundary &&
+      !doc.fields.scheduleBoundary.mapValue?.fields?.validBefore;
     const published = batch.filter(
-      (d) =>
-        d.fields.status?.stringValue !== "draft" && !d.fields.scheduleBoundary,
+      (d) => d.fields.status?.stringValue !== "draft" && !legacyBoundary(d),
     );
     const pathOf = (d: GradeDoc) => "testContent/" + d.name.split("/").pop();
     const content = await readUsageDocs(
@@ -483,8 +488,7 @@ export async function prepareQuestionIndex(
     }
     const writes = [];
     for (const doc of batch) {
-      // Vaqt chegarasining kuchga kirishi testning updateTime maydoniga bog‘liq.
-      if (doc.fields.scheduleBoundary) continue;
+      if (legacyBoundary(doc)) continue;
       const ids = questionsOf(doc.fields);
       const draft = doc.fields.status?.stringValue === "draft";
       if (!draft && !safe.has(doc.name)) continue;
@@ -504,11 +508,7 @@ export async function prepareQuestionIndex(
           },
         };
       }
-      writes.push({
-        update: { name: doc.name, fields },
-        updateMask: { fieldPaths: Object.keys(fields) },
-        currentDocument: { updateTime: doc.updateTime },
-      });
+      writes.push(...testWrites(doc, fields));
     }
     if (writes.length) {
       const result = await firestore(env, "commit", { writes, transaction });

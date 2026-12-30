@@ -264,7 +264,7 @@ test("later reopenings do not replace extra time or truncate full-duration attem
   );
 });
 
-test("a second reopening committed across the cutoff survives interrupted settlement and a later edit", async (t) => {
+test("a late extension cannot reopen a second window even with interrupted cleanup and a later edit", async (t) => {
   const f = await setup(t);
   const id = await f.make("fixed");
   f.at("10:55");
@@ -283,9 +283,11 @@ test("a second reopening committed across the cutoff survives interrupted settle
     return send(url, init);
   });
   t.mock.method(console, "warn", () => {});
-  await ok(await f.edit(id, "11:10"));
+  assert.equal((await f.edit(id, "11:10")).status, 409);
   interrupted.mock.restore();
   assert.equal(commits, 2);
+  assert.equal((await ok(await f.all()))[0].closesAt, iso("11:02"));
+  assert.equal((await f.start(id, "c")).ok, false);
   assert.equal((await f.answer(id, "b")).status, 410);
   await ok(await f.edit(id, "11:30"));
   f.at("11:02", 5000);

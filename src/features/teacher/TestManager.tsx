@@ -317,7 +317,16 @@ export function TestManager() {
                 canClose={test.phase === "open" && !listFailed}
                 canFinish={!!test.canFinish && !listFailed}
                 revision={test.revision}
-                fullTime={test.timingMode === "full"}
+                previousClose={test.closesAt}
+                window={
+                  listFailed
+                    ? undefined
+                    : test.phase === "scheduled" || test.phase === "open"
+                      ? test.phase
+                      : ["closed", "finished", "unopened"].includes(test.phase)
+                        ? "closed"
+                        : undefined
+                }
                 locked={!!test.analysisOpenedAt}
                 onDone={reload}
               />
