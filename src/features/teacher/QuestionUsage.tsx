@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { api } from "../../shared/api";
 import { kindLabels, type TestKind } from "../../shared/testKind";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
@@ -181,51 +181,4 @@ export function AnalysisConflicts({
   );
 }
 
-export interface Exposure {
-  revision: string;
-  sources: (Source & { numbers: number[] })[];
-}
-export function ReuseDialog({
-  title,
-  exposure,
-  onCancel,
-  onPublish,
-}: {
-  title: string;
-  exposure: Exposure;
-  onCancel: () => void;
-  onPublish: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      aria-label="Takrorlangan savollarni tekshirish"
-      onCancel={onCancel}
-    >
-      <h3>“{title}” testidagi ayrim savollar avval ochilgan</h3>
-      <p>
-        O‘quvchilar ushbu savollarni yoki ularning to‘g‘ri javoblarini oldin
-        ko‘rgan bo‘lishi mumkin. Nazorat uchun ularni almashtirish tavsiya
-        etiladi.
-      </p>
-      <ul>
-        {exposure.sources.map((s) => (
-          <li key={s.testId}>
-            {s.group && s.group + " · "}“{s.title}” · {analysisLabels[s.mode]}.
-            Yangi testdagi savol raqamlari — {s.numbers.join(", ")}.
-          </li>
-        ))}
-      </ul>
-      <button type="button" onClick={onCancel}>
-        Qoralamaga qaytish
-      </button>
-      <button type="button" onClick={onPublish}>
-        Ogohlantirishni tushundim, e’lon qilish
-      </button>
-    </dialog>
-  );
-}
+export type ExposureSource = Source & { numbers: number[] };

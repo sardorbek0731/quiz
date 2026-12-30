@@ -1,7 +1,14 @@
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows, writeConflict } from "./groups";
+import {
+  checkedFirestoreRows,
+  firestore,
+  firestoreRows,
+  writeConflict,
+} from "./groups";
 import type { Env } from "./auth";
-import { optionError, questionDetails, questionVersion } from "./questions";
+import { questionDetails, questionVersion } from "./questions";
+import { publicationContent } from "./publication";
+import { pageKey, signText } from "./pageToken";
 import {
   draftDifferences,
   isId,
@@ -13,7 +20,6 @@ import { timingMode } from "./timing";
 import { analysisModeOf } from "./analysisPolicy";
 import {
   testKindOf,
-  questionPrint,
   priorExposure,
   usagePath,
   usageChange,
@@ -50,20 +56,30 @@ async function read(
     documents: [...pending],
     ...(forPublish && { newTransaction: { readWrite: {} } }),
   });
-  const rows = await firestoreRows<{
-    found?: Doc;
-    missing?: string;
-    transaction?: string;
-  }>(response);
-  for (const { found, missing, transaction } of rows) {
-    const name = found?.name ?? missing;
-    if (!name && transaction) continue;
-    if (!name || !pending.delete(name))
-      throw new Error("Hujjat manzili mos emas.");
-    if (found) docs.set(found.name, found);
+  if (!response.ok) throw new Error("Firestore o‘qilmadi.");
+  const raw: unknown = await response.json();
+  // Oqim keyingi satrda uzilsa ham birinchi satrdagi tranzaksiyani yopamiz.
+  const transaction: string | undefined =
+    forPublish && Array.isArray(raw) ? raw[0]?.transaction : undefined;
+  try {
+    const rows = checkedFirestoreRows<{
+      found?: Doc;
+      missing?: string;
+      transaction?: string;
+    }>(raw);
+    for (const { found, missing, transaction: marker } of rows) {
+      const name = found?.name ?? missing;
+      if (!name && marker) continue;
+      if (!name || !pending.delete(name))
+        throw new Error("Hujjat manzili mos emas.");
+      if (found) docs.set(found.name, found);
+    }
+    if (pending.size) throw new Error("Qoralama ma’lumotlari to‘liq olinmadi.");
+    return { docs, transaction };
+  } catch (error) {
+    if (transaction) await firestore(env, "rollback", { transaction });
+    throw error;
   }
-  if (pending.size) throw new Error("Qoralama ma’lumotlari to‘liq olinmadi.");
-  return { docs, transaction: rows[0]?.transaction };
 }
 
 const questionPaths = (ids: string[]) =>
@@ -374,7 +390,8 @@ export async function handleTest(
   env: Env & ServiceEnv,
   teacherId: string,
 ) {
-  const id = new URL(request.url).searchParams.get("id") ?? "";
+  const params = new URL(request.url).searchParams;
+  const id = params.get("id") ?? "";
   if (!isId(id)) return fail("Test topilmadi", 404);
 
   const root = rootOf(env);
@@ -383,18 +400,22 @@ export async function handleTest(
   if (!test || test.fields.teacherId.stringValue !== teacherId) {
     return fail("Test topilmadi", 404);
   }
-  if (test.fields.status.stringValue !== "draft") {
-    return fail("Test allaqachon e'lon qilingan");
-  }
+  const preview =
+    request.method === "GET" && params.get("publishReview") === "1";
+  if (test.fields.status.stringValue !== "draft")
+    return fail("Test allaqachon e'lon qilingan", preview ? 409 : 400);
   const revision = request.headers.get("X-Draft-Revision");
-  if (request.method !== "GET" && (!revision || revision !== test.updateTime)) {
+  if (
+    (preview || request.method !== "GET") &&
+    (!revision || revision !== test.updateTime)
+  ) {
     return fail("Qoralama o'zgargan. Yangilangan testni tekshiring.", 409);
   }
   const unchanged = { updateTime: test.updateTime };
-  if (request.method === "GET") {
+  if (request.method === "GET" && !preview) {
     const draft = readDraft(test.fields);
     const selected =
-      new URL(request.url).searchParams.get("selected") === "1"
+      params.get("selected") === "1"
         ? await selectedQuestions(env, teacherId, draft.questionIds).catch(
             () => null,
           )
@@ -421,165 +442,162 @@ export async function handleTest(
     return Response.json({ ok: true });
   }
 
-  if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
+  if (request.method !== "POST" && !preview)
+    return fail("Ruxsat etilmagan amal", 405);
 
   const draft = parseDraft({
     ...readDraft(test.fields),
     scorePolicy: test.fields.scorePolicy?.stringValue ?? "latest",
+    timingMode: test.fields.timingMode?.stringValue ?? "fixed",
+    testKind: test.fields.testKind?.stringValue ?? "control",
+    analysisMode: test.fields.analysisMode?.stringValue ?? "closed",
   });
   if (typeof draft === "string") return fail(draft);
   const error = publishError(draft);
   if (error) return fail(error);
+  if (test.fields.gradeSet)
+    return fail("Baholash sozlamalarini tekshiring.", 409);
 
   const ids = draft.questionIds;
-  // O'qishdan keyin bank o'zgarsa, tranzaksiya eskirgan nusxani e'lon qilmaydi.
-  const { docs, transaction } = await read(
+  // Tasdiqni kutayotganda tranzaksiya ochiq qolmaydi. Yakuniy so‘rov
+  // ayni qoidalarni yangi tranzaksiyada qayta tekshiradi.
+  const batch = await read(
     env,
     [`groups/${draft.groupId}`, usagePath(teacherId), ...questionPaths(ids)],
     true,
-  );
-  if (!transaction) return fail("E'lon qilishni boshlab bo'lmadi", 500);
-  async function cancel(message: string, status = 409) {
-    await firestore(env, "rollback", { transaction });
-    return fail(message, status);
-  }
-  if (
-    docs.get(`${root}/groups/${draft.groupId}`)?.fields.teacherId
-      .stringValue !== teacherId
-  ) {
-    return cancel("Guruh topilmadi", 404);
-  }
-
-  const questions: Value[] = [];
-  const prints: Record<string, Value> = {};
-  const answers: Record<string, Value> = {};
-  for (const q of ids) {
-    const question = docs.get(`${root}/questions/${q}`);
-    const key = docs.get(`${root}/answerKeys/${q}`);
-    if (
-      question?.fields.teacherId?.stringValue !== teacherId ||
-      key?.fields.teacherId?.stringValue !== teacherId
-    ) {
-      return cancel(
-        `${questions.length + 1}-savol yoki kalit topilmadi. Qoralamani tahrirlang.`,
-      );
-    }
-    if (
-      !key.fields.correct?.arrayValue?.values?.length ||
-      draft.questionVersions[q] !== questionVersion(question, key)
-    ) {
-      return cancel(
-        `${questions.length + 1}-savolni tahrirlash oynasida tekshirib tasdiqlang.`,
-      );
-    }
-    const { topic, text: body, type, options } = question.fields;
-    const invalid = optionError(
-      (options?.arrayValue?.values ?? []).map(
-        (o) => o.mapValue?.fields.text?.stringValue ?? "",
-      ),
+  ).catch(() => null);
+  if (!batch?.transaction)
+    return fail(
+      "Guruh va savollarni tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
+      503,
     );
-    if (invalid) return cancel(`${questions.length + 1}-savol. ${invalid}`);
-    const signature = await questionPrint(question.fields);
-    if (!signature) return cancel("Savol matni va variantlarini tekshiring.");
-    prints[q] = text(signature);
-    questions.push({
-      mapValue: { fields: { id: text(q), topic, text: body, type, options } },
-    });
-    answers[q] = key.fields.correct;
-  }
-
-  const questionPrints = { mapValue: { fields: prints } };
-  let exposure;
+  const { docs, transaction } = batch;
+  let committed = false;
   try {
-    exposure = await priorExposure(
+    const group = docs.get(`${root}/groups/${draft.groupId}`)?.fields;
+    if (
+      group?.teacherId?.stringValue !== teacherId ||
+      !group.name?.stringValue?.trim()
+    )
+      return fail("Guruh topilmadi", 404);
+    const content = await publicationContent(draft, teacherId, root, docs);
+    if (typeof content === "string") return fail(content, 409);
+    const { questions, answers, prints, duplicates } = content;
+    const questionPrints = { mapValue: { fields: prints } };
+    const exposure = await priorExposure(
       env,
       { ...test, fields: { ...test.fields, questionPrints } },
       transaction,
-    );
-  } catch {
-    return cancel(
-      "Savollar tarixini tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
-      503,
-    );
-  }
-  // Tasdiq faqat o‘qituvchi ko‘rgan qoralama va ogohlantirishga tegishli.
-  const confirmation =
-    exposure.revision && exposure.revision + "." + test.updateTime;
-  if (
-    confirmation &&
-    request.headers.get("X-Reuse-Revision") !== confirmation
-  ) {
-    await firestore(env, "rollback", { transaction });
-    return Response.json(
-      {
-        code: "REUSED_QUESTIONS",
-        error: "Tanlangan savollar avval boshqa test tahlilida ochilgan.",
-        sources: exposure.sources,
-        revision: confirmation,
-      },
-      { status: 409 },
-    );
-  }
-  const saved = await firestore(env, "commit", {
-    transaction,
-    writes: [
-      usageChange(root, teacherId),
-      {
-        update: {
-          name: `${root}/testContent/${id}`,
-          fields: { questions: { arrayValue: { values: questions } } },
-        },
-      },
-      {
-        update: {
-          name: `${root}/testKeys/${id}`,
-          fields: {
-            answers: { mapValue: { fields: answers } },
-            keyVersion: { integerValue: "1" },
-          },
-        },
-      },
-      {
-        update: {
-          name: test.name,
-          fields: {
-            status: text("published"),
-            testKind: text(draft.testKind),
-            questionPrints,
-            questionLookupKeys: questionLookupKeys(
-              ids.map((id) => ({ id, print: prints[id].stringValue })),
-            ),
-            ...(exposure.revision && {
-              acceptedExposure: text(exposure.revision),
-            }),
-            analysisMode: text(draft.analysisMode),
-            scorePolicy: text(draft.scorePolicy),
-            historyPageSize: { integerValue: String(historyPageSize) },
-            keyVersion: { integerValue: "1" },
-          },
-        },
-        updateMask: {
-          fieldPaths: [
-            "status",
-            "testKind",
-            "questionPrints",
-            "questionLookupKeys",
-            ...(exposure.revision ? ["acceptedExposure"] : []),
-            "analysisMode",
-            "scorePolicy",
-            "historyPageSize",
-            "keyVersion",
-          ],
-        },
-        currentDocument: unchanged,
-      },
-    ],
-  });
-  if (!saved.ok)
-    return cancel(
-      "E'lon qilinmadi. Qoralamani qayta tekshiring.",
-      (await writeConflict(saved)) ? 409 : 500,
-    );
+    ).catch(() => null);
+    if (!exposure)
+      return fail(
+        "Savollar tarixini tekshirib bo‘lmadi. Qayta urinib ko‘ring.",
+        503,
+      );
 
-  return Response.json({ ok: true });
+    const { questionIds, questionVersions, ...settings } = draft;
+    const details = {
+      ...settings,
+      groupName: group.name.stringValue,
+      questionCount: ids.length,
+      opensNow: Date.parse(draft.opensAt) <= Date.now(),
+      duplicates,
+      sources: exposure.sources,
+    };
+    const confirmation = await signText(
+      await pageKey(env, "test-publication", [teacherId, id]),
+      JSON.stringify([
+        test.updateTime,
+        questionIds,
+        questionVersions,
+        exposure.revision,
+        details,
+      ]),
+    );
+    const expired = publishError(draft);
+    if (expired) return fail(expired);
+    if (preview || request.headers.get("X-Publish-Revision") !== confirmation) {
+      return Response.json(
+        {
+          ...details,
+          revision: confirmation,
+          code: exposure.revision ? "REUSED_QUESTIONS" : "PUBLISH_REVIEW",
+          ...(!preview && {
+            error: "E’lon qilishdan oldin ma’lumotlarni qayta tekshiring.",
+          }),
+        },
+        {
+          status: preview ? 200 : 409,
+          headers: { "Cache-Control": "private, no-store" },
+        },
+      );
+    }
+
+    const saved = await firestore(env, "commit", {
+      transaction,
+      writes: [
+        usageChange(root, teacherId),
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${root}/testContent/${id}`,
+            fields: { questions: { arrayValue: { values: questions } } },
+          },
+        },
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: `${root}/testKeys/${id}`,
+            fields: {
+              answers: { mapValue: { fields: answers } },
+              keyVersion: { integerValue: "1" },
+            },
+          },
+        },
+        {
+          update: {
+            name: test.name,
+            fields: {
+              status: text("published"),
+              testKind: text(draft.testKind),
+              questionPrints,
+              questionLookupKeys: questionLookupKeys(
+                ids.map((id) => ({ id, print: prints[id].stringValue })),
+              ),
+              ...(exposure.revision && {
+                acceptedExposure: text(exposure.revision),
+              }),
+              analysisMode: text(draft.analysisMode),
+              scorePolicy: text(draft.scorePolicy),
+              historyPageSize: { integerValue: String(historyPageSize) },
+              keyVersion: { integerValue: "1" },
+            },
+          },
+          updateMask: {
+            fieldPaths: [
+              "status",
+              "testKind",
+              "questionPrints",
+              "questionLookupKeys",
+              ...(exposure.revision ? ["acceptedExposure"] : []),
+              "analysisMode",
+              "scorePolicy",
+              "historyPageSize",
+              "keyVersion",
+            ],
+          },
+          currentDocument: unchanged,
+        },
+      ],
+    });
+    committed = saved.ok;
+    if (!committed)
+      return fail(
+        "E'lon qilinmadi. Qoralamani qayta tekshiring.",
+        (await writeConflict(saved)) ? 409 : 500,
+      );
+    return Response.json({ ok: true });
+  } finally {
+    if (!committed) await firestore(env, "rollback", { transaction });
+  }
 }

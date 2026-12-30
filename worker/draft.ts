@@ -106,6 +106,8 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
   ) {
     return "Bankdan ko'pi bilan 100 ta savol tanlang";
   }
+  if (new Set(questionIds).size !== questionIds.length)
+    return "Bitta savol bir necha marta tanlangan. Tanlovni tekshiring.";
   const versions = body.questionVersions ?? {};
   if (typeof versions !== "object" || Array.isArray(versions)) {
     return "Savollar versiyasini tekshiring";
@@ -132,7 +134,7 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
     analysisMode,
     testKind,
     scorePolicy,
-    questionIds: [...new Set(questionIds)],
+    questionIds,
     questionVersions,
   };
 }

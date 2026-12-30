@@ -27,6 +27,31 @@ function ids(value?: Value) {
   return [...result];
 }
 
+// E’lon qilishda ham, urinishni baholashda ham bir xil kalit talab qilinadi.
+export function gradingQuestion(q: Fields, key?: Value): Question | undefined {
+  const type = q.type?.stringValue;
+  const text = q.text?.stringValue;
+  if (!text || (type !== "single" && type !== "multiple")) return;
+  const options = new Map<string, string>();
+  const values = list(q.options);
+  if (!Array.isArray(values) || values.length < 2 || values.length > 6) return;
+  for (const option of values) {
+    const fields = option?.mapValue?.fields;
+    const value = fields?.id?.stringValue;
+    const label = fields?.text?.stringValue;
+    if (!value || !label || options.has(value)) return;
+    options.set(value, label);
+  }
+  const correct = ids(key);
+  if (
+    !correct?.length ||
+    (type === "single" && correct.length !== 1) ||
+    correct.some((value) => !options.has(value))
+  )
+    return;
+  return { text, type, options, correct };
+}
+
 // Savollar banki keyin o‘zgarishi mumkin. Eski urinishlar uchun ham savol
 // turi va variantlarni faqat nashr qilingan nusxadan olamiz.
 export function gradingKey(
@@ -56,34 +81,10 @@ export function gradingKey(
   for (const item of questions) {
     const q = item?.mapValue?.fields;
     const id = q?.id?.stringValue;
-    const type = q?.type?.stringValue;
-    const text = q?.text?.stringValue;
-    if (
-      !id ||
-      !remaining.delete(id) ||
-      !text ||
-      (type !== "single" && type !== "multiple")
-    )
-      return;
-    const options = new Map<string, string>();
-    const values = list(q.options);
-    if (!Array.isArray(values) || values.length < 2 || values.length > 6)
-      return;
-    for (const option of values) {
-      const fields = option?.mapValue?.fields;
-      const value = fields?.id?.stringValue;
-      const label = fields?.text?.stringValue;
-      if (!value || !label || options.has(value)) return;
-      options.set(value, label);
-    }
-    const correct = ids(keys[id]);
-    if (
-      !correct?.length ||
-      (type === "single" && correct.length !== 1) ||
-      correct.some((value) => !options.has(value))
-    )
-      return;
-    result.set(id, { text, type, options, correct });
+    if (!q || !id || !remaining.delete(id)) return;
+    const question = gradingQuestion(q, keys[id]);
+    if (!question) return;
+    result.set(id, question);
   }
   return result;
 }

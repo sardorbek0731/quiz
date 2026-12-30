@@ -6,7 +6,7 @@ import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { TestControls } from "./TestControls";
 import { TestResults } from "./TestResults";
 import { kindLabels, type TestKind } from "../../shared/testKind";
-import { ReuseDialog, type Exposure } from "./QuestionUsage";
+import { PublishDialog, type PublicationReview } from "./PublishDialog";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 
 interface Group {
@@ -85,7 +85,7 @@ export function TestManager() {
   const [shownId, setShownId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
     test: Test;
-    exposure: Exposure;
+    review: PublicationReview;
   } | null>(null);
   const [version, setVersion] = useState(0);
   const [listFailed, setListFailed] = useState(false);
@@ -111,40 +111,45 @@ export function TestManager() {
 
   async function act(
     test: Test,
-    method: "POST" | "DELETE",
-    reuseRevision?: string,
+    method: "GET" | "POST" | "DELETE",
+    confirmation?: string,
   ) {
-    if (
-      !reuseRevision &&
-      !confirm(
-        method === "POST"
-          ? `“${test.title}” testi e’lon qilinsinmi?\nTest turi — ${kindLabels[test.testKind]}.\nYakuniy baholash tartibi — ${scoreLabels[test.scorePolicy]}.\nJavoblar tahlili — ${analysisLabels[test.analysisMode]}.\nE’lon qilingach, bu sozlamalarni o‘zgartirib bo‘lmaydi.`
-          : "Test o'chirilsinmi?",
-      )
-    )
+    if (busy || (method === "DELETE" && !confirm("Test o'chirilsinmi?")))
       return;
     setBusy(true);
     setError("");
     setReview(null);
     try {
-      const response = await api(`/api/teacher/test?id=${test.id}`, {
+      const preview = method === "GET";
+      const path = `/api/teacher/test?id=${test.id}`;
+      const response = await api(preview ? path + "&publishReview=1" : path, {
         method,
+        cache: "no-store",
         headers: {
           "X-Draft-Revision": test.revision,
-          ...(reuseRevision && { "X-Reuse-Revision": reuseRevision }),
+          ...(confirmation && { "X-Publish-Revision": confirmation }),
         },
       });
-      if (!response.ok) {
+      if (preview || !response.ok) {
         const data = await response.json();
-        if (data.code === "REUSED_QUESTIONS")
-          setNotice({ test, exposure: data });
-        else setError(data.error);
+        if (
+          (data.code === "PUBLISH_REVIEW" ||
+            data.code === "REUSED_QUESTIONS") &&
+          data.revision
+        ) {
+          setNotice({ test, review: data });
+          return;
+        }
+        setError(data.error || "Testni tekshirib bo‘lmadi.");
       }
+      if (!preview || response.status === 409 || response.status === 404)
+        reload();
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
+      if (method !== "GET") reload();
+    } finally {
+      setBusy(false);
     }
-    reload();
-    setBusy(false);
   }
 
   return (
@@ -164,16 +169,17 @@ export function TestManager() {
         </p>
       )}
       {notice && (
-        <ReuseDialog
-          title={notice.test.title}
-          exposure={notice.exposure}
-          onCancel={() => {
+        <PublishDialog
+          review={notice.review}
+          resultLabel={resultLabels[notice.review.results]}
+          onClose={() => setNotice(null)}
+          onEdit={() => {
             setForm(notice.test.id);
             setNotice(null);
           }}
           onPublish={() => {
             setNotice(null);
-            void act(notice.test, "POST", notice.exposure.revision);
+            void act(notice.test, "POST", notice.review.revision);
           }}
         />
       )}
@@ -205,7 +211,7 @@ export function TestManager() {
           }}
         />
       )}
-      {error && <p>{error}</p>}
+      {error && <p role="alert">{error}</p>}
       {listFailed && (
         <p role="alert">
           Testlar ro‘yxatini yangilab bo‘lmadi.{" "}
@@ -246,7 +252,7 @@ export function TestManager() {
                 </button>
                 <button
                   disabled={busy || !!form}
-                  onClick={() => act(test, "POST")}
+                  onClick={() => act(test, "GET")}
                 >
                   E'lon qilish
                 </button>

@@ -39,6 +39,25 @@ export async function ok(response) {
   return value;
 }
 
+export async function reviewedRequest(id, revision, teacher) {
+  const review = req(id, undefined, "GET", "&publishReview=1");
+  review.headers.set("X-Draft-Revision", revision);
+  const response = await handleTest(review, env, teacher);
+  if (!response.ok) return response;
+  const details = await response.json();
+  const publish = req(id);
+  publish.headers.set("X-Draft-Revision", revision);
+  publish.headers.set("X-Publish-Revision", details.revision);
+  return publish;
+}
+
+export async function publishReviewed(id, revision, teacher) {
+  const request = await reviewedRequest(id, revision, teacher);
+  return request instanceof Response
+    ? request
+    : handleTest(request, env, teacher);
+}
+
 export async function setup(t, results, scorePolicy, analysisMode) {
   const db = mockFirestore(t),
     groupId = crypto.randomUUID(),
@@ -91,11 +110,8 @@ export async function setup(t, results, scorePolicy, analysisMode) {
       env,
       teacher,
     );
-  const publish = (id) => {
-    const request = req(id);
-    request.headers.set("X-Draft-Revision", db.get("tests/" + id).updateTime);
-    return handleTest(request, env, teacher);
-  };
+  const publish = (id) =>
+    publishReviewed(id, db.get("tests/" + id).updateTime, teacher);
   const make = async (mode, close) => {
     const { id } = await ok(await save(mode, close));
     await ok(await publish(id));

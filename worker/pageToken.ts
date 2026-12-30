@@ -27,10 +27,13 @@ export async function pageKey(
     ["sign", "verify"],
   );
 }
+export async function signText(key: CryptoKey, body: string) {
+  const sig = await crypto.subtle.sign("HMAC", key, encode(body));
+  return btoa(String.fromCharCode(...new Uint8Array(sig)));
+}
 export async function signPage(key: CryptoKey, page: { readTime: string }) {
   const body = JSON.stringify(page);
-  const sig = await crypto.subtle.sign("HMAC", key, encode(body));
-  return btoa(String.fromCharCode(...new Uint8Array(sig))) + "." + body;
+  return (await signText(key, body)) + "." + body;
 }
 export async function readPage<T extends { readTime: string }>(
   key: CryptoKey,

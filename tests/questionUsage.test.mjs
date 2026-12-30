@@ -31,10 +31,16 @@ async function fixture(t, kind = "control", mode = "full") {
   const save = async (overrides = {}) =>
     (await ok(await write("", { ...template, title: "Other", ...overrides })))
       .id;
-  const publish = (key, token, rev) => {
+  const publish = async (key, token, rev) => {
     const r = req(key);
-    if (token) r.headers.set("X-Reuse-Revision", token);
+    if (token) r.headers.set("X-Publish-Revision", token);
     r.headers.set("X-Draft-Revision", rev ?? revision(key));
+    const result = await handleTest(r, env, teacher);
+    if (token || result.status !== 409) return result;
+    const review = await result.clone().json();
+    if (review.code !== "PUBLISH_REVIEW" || review.duplicates.length)
+      return result;
+    r.headers.set("X-Publish-Revision", review.revision);
     return handleTest(r, env, teacher);
   };
   const make = async (overrides = {}) => {

@@ -6,7 +6,10 @@ export type ReadScope = { readTime: string } | { transaction: string };
 // Firestore oqimi 200 qaytib, keyingi satrda uzilish xatosi kelishi mumkin.
 export async function firestoreRows<T>(response: Response): Promise<T[]> {
   if (!response.ok) throw new Error("Firestore o‘qilmadi.");
-  const rows = await response.json();
+  return checkedFirestoreRows<T>(await response.json());
+}
+
+export function checkedFirestoreRows<T>(rows: unknown): T[] {
   if (
     !Array.isArray(rows) ||
     rows.some((row) => !row || typeof row !== "object" || "error" in row)

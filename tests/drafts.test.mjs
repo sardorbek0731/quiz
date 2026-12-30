@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env, mockFirestore } from "./firestore.mjs";
-import { newDraftRequest } from "./quiz.mjs";
+import { newDraftRequest, publishReviewed, reviewedRequest } from "./quiz.mjs";
 
 const { createTest, handleTest, listTests } = await import(
   "../worker/tests.ts"
@@ -33,11 +33,8 @@ const save = (body, id) =>
 const draft = (id) => handleTest(request("GET", id), env, teacher);
 const openForm = (id, owner = teacher) =>
   handleTest(request("GET", id + "&selected=1"), env, owner);
-const publish = async (id) => {
-  const req = request("POST", id);
-  req.headers.set("X-Draft-Revision", (await ok(await draft(id))).revision);
-  return handleTest(req, env, teacher);
-};
+const publish = async (id) =>
+  publishReviewed(id, (await ok(await draft(id))).revision, teacher);
 
 async function ok(response) {
   const value = await response.json();
@@ -533,7 +530,10 @@ for (const method of ["PUT", "DELETE", "POST"]) {
         }
         return send(url, init);
       });
-      const req = request(method, id, method === "PUT" ? before : undefined);
+      const req =
+        method === "POST"
+          ? await reviewedRequest(id, before.revision, teacher)
+          : request(method, id, method === "PUT" ? before : undefined);
       req.headers.set("X-Draft-Revision", before.revision);
       const action = method === "PUT" ? createTest : handleTest;
       const result = await action(req, env, teacher);
