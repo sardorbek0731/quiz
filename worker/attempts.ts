@@ -355,17 +355,48 @@ export async function startAttempt(
   env: Env & ServiceEnv,
   uid: string,
 ) {
-  const testId = new URL(request.url).searchParams.get("testId") ?? "";
+  const params = new URL(request.url).searchParams;
+  const requestId = request.headers.get("X-Start-Request");
+  const checking = params.has("checkStart");
+  if (requestId !== null || checking) {
+    // Tasdiqlashda versiya majburiy. Tiklashda esa uni umuman qabul qilmaymiz.
+    const hasRevision = request.headers.has("X-Start-Revision");
+    if (
+      !validChangeId(requestId) ||
+      !request.headers.get("X-Device") ||
+      (checking ? hasRevision : !hasRevision) ||
+      request.headers.has("X-Attempt-Id") ||
+      ["preview", "resume", "sync", "result"].some((key) => params.has(key))
+    )
+      return staleAttempt();
+  }
+  const response = await openAttempt(request, env, uid, requestId, checking);
+  if (requestId && response.ok) {
+    response.headers.set("X-Start-Request", requestId);
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
+}
+
+async function openAttempt(
+  request: Request,
+  env: Env & ServiceEnv,
+  uid: string,
+  requestId: string | null,
+  checking: boolean,
+): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const testId = params.get("testId") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(testId)) return fail("Test topilmadi", 404);
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-  const params = new URL(request.url).searchParams;
   const syncing = params.has("sync") && !params.has("result");
+  const together = syncing || !!requestId;
   const path = `${root}/attempts/${testId}_${uid}`;
   const testPath = `${root}/tests/${testId}`;
   const rows = await readAttemptDocs(
     env,
-    syncing ? [testPath, path] : [testPath],
+    together ? [testPath, path] : [testPath],
     syncing ? syncFields : undefined,
   );
   if (!rows) return readUnavailable();
@@ -378,7 +409,7 @@ export async function startAttempt(
     env,
     [memberPath(testDoc, uid)],
     ["status"],
-    syncing ? testRow.readTime : undefined,
+    together ? testRow.readTime : undefined,
   );
   if (!members) return readUnavailable();
   if (members[0].found?.fields.status?.stringValue !== "approved")
@@ -387,18 +418,21 @@ export async function startAttempt(
   if (params.has("result")) return finishAttempt(request, env, uid, "result");
   if (
     test.archive &&
-    (params.has("preview") || request.headers.has("X-Start-Revision"))
+    (checking ||
+      params.has("preview") ||
+      request.headers.has("X-Start-Revision"))
   )
     return fail("Test yakunlangan.", 409);
   const preview = params.has("preview");
-  const attemptRow = syncing
+  const attemptRow = together
     ? rows[1]
     : (await readAttemptDocs(env, [path]))?.[0];
   if (!attemptRow) return readUnavailable();
   const existing = attemptRow.found;
   if (existing && !isCurrentAttempt(existing, testDoc))
     return fail("Urinish topilmadi", 404);
-  const creating = preview || request.headers.has("X-Start-Revision");
+  const creating =
+    preview || checking || request.headers.has("X-Start-Revision");
   if (
     creating &&
     (params.has("sync") ||
@@ -406,7 +440,31 @@ export async function startAttempt(
       request.headers.has("X-Attempt-Id"))
   )
     return staleAttempt();
-  let attempt = creating ? undefined : existing?.fields;
+  const device = request.headers.get("X-Device") ?? "";
+  const replay =
+    requestId !== null &&
+    existing?.fields.startRequestId?.stringValue === requestId;
+  // Tekshiruv hech qachon urinish yaratmaydi yoki qurilmani almashtirmaydi.
+  if (checking && !replay) return staleAttempt();
+  if (replay) {
+    if (
+      request.headers.has("X-Start-Revision") &&
+      existing.fields.startRevision?.stringValue !==
+        request.headers.get("X-Start-Revision")
+    )
+      return staleAttempt();
+    if (existing.fields.deviceId?.stringValue !== device)
+      return fail("Test boshqa qurilmada ochilgan", 409);
+    if (
+      existing.fields.status?.stringValue !== "active" ||
+      !(attemptDeadline(test, existing.fields) > Date.now())
+    )
+      return fail(
+        "Urinish vaqti tugagan yoki test yakunlangan. Natijani tekshiring.",
+        409,
+      );
+  }
+  let attempt = creating && !replay ? undefined : existing?.fields;
   if (!creating && (!attempt || !matchesAttempt(request, attempt)))
     return staleAttempt();
 
@@ -418,7 +476,6 @@ export async function startAttempt(
   if (needContent && !content) return readUnavailable();
   const questions = list(content?.questions).map((v) => v.mapValue!.fields!);
 
-  const device = request.headers.get("X-Device") ?? "";
   if (!attempt) {
     if (analysisLocked(test)) {
       if (preview && existing)
@@ -428,9 +485,12 @@ export async function startAttempt(
         });
       return fail(lockedMessage, 409);
     }
-    const slots = await readAttemptDocs(env, [
-      `${root}/permissions/${testId}_${uid}`,
-    ]);
+    const slots = await readAttemptDocs(
+      env,
+      [`${root}/permissions/${testId}_${uid}`],
+      undefined,
+      requestId ? testRow.readTime : undefined,
+    );
     if (!slots) return readUnavailable();
     const slot = slots[0].found;
     const now = Date.now();
@@ -527,6 +587,10 @@ export async function startAttempt(
     };
     attempt = {
       attemptId: text(crypto.randomUUID()),
+      ...(requestId && {
+        startRequestId: text(requestId),
+        startRevision: text(revision),
+      }),
       deviceId: text(device),
       testId: text(testId),
       studentId: text(uid),
@@ -547,12 +611,17 @@ export async function startAttempt(
       attempt,
       !!permission,
     );
+    // Bir xil tasdiq parallel kelganda tranzaksiyadan faqat bittasi o‘tadi.
+    // Ikkinchisi yangi holatni qayta o‘qiydi, yozuvni takrorlamaydi.
+    if (requestId && error?.status === 412)
+      return openAttempt(request, env, uid, requestId, true);
     if (error) return error;
   }
 
   const attemptId = attemptIdOf(attempt);
   const remaining = attemptDeadline(test, attempt) - Date.now();
   if (attempt.status.stringValue !== "active" || remaining <= 0) {
+    if (replay) return fail("Urinish vaqti tugadi. Natijani tekshiring.", 409);
     return finishAttempt(request, env, uid, "expired", attemptId);
   }
 
@@ -612,7 +681,8 @@ export async function startAttempt(
       test,
       attempt,
       false,
-      creating ? existing?.fields : undefined,
+      creating && !replay ? existing?.fields : undefined,
+      replay ? testRow.readTime : undefined,
     )),
     title: test.title.stringValue,
     questions: list(attempt.order).map((item) => {

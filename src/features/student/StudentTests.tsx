@@ -1,4 +1,10 @@
-import { useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { AttemptHistory } from "../../shared/AttemptHistory";
 import {
   entrySchedule,
@@ -16,6 +22,7 @@ import type { Attempt } from "./TakeTest";
 import { kindLabels, type TestKind } from "../../shared/testKind";
 import { StartDialog } from "./StartDialog";
 import { matchesPreview, type StartPreview } from "./startPreview";
+import { studentEntry } from "./studentEntry";
 
 const noticeLabels = {
   result: "Yangi natija",
@@ -71,10 +78,15 @@ const permissionLabel = {
 };
 const actions = { open: "Boshlash", resume: "Davom ettirish", done: "Natija" };
 
-async function readStartPreview(path: string, test: StudentTest) {
-  const response = await api(path + "&preview=1", { method: "POST" });
+async function readStartPreview(
+  entry: ReturnType<typeof studentEntry>,
+  path: string,
+  test: StudentTest,
+) {
+  const reply = await entry.post(path + "&preview=1");
+  if (!reply) return;
   const receivedAt = performance.now();
-  const preview = await response.json();
+  const { response, data: preview } = reply;
   if (!response.ok)
     return { error: preview.error || "Test shartlarini olib bo‘lmadi." };
   if (preview.alreadyStarted)
@@ -104,7 +116,12 @@ export function StudentTests({
   onRefresh: () => void;
   onStart: (data: Attempt | Result, details: string) => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const [entry] = useState(() => studentEntry(api));
+  useEffect(() => entry.cancel, [entry]);
+  const pending = useRef(false);
+  const [progress, setProgress] = useState("");
+  const [uncertain, setUncertain] = useState<string>();
+  const busy = !!progress;
   const [review, setReview] = useState<{
     test: StudentTest;
     preview: StartPreview;
@@ -124,57 +141,63 @@ export function StudentTests({
   ]);
 
   async function start(test: StudentTest, action?: "result" | StartPreview) {
-    if (busy) return;
+    if (pending.current) return;
+    pending.current = true;
     setReview(null);
-    setBusy(true);
+    setProgress(
+      typeof action === "object"
+        ? "Test boshlanmoqda…"
+        : "Test tekshirilmoqda…",
+    );
     setError("");
     try {
       const details = identify(test.id, test);
       const path = `/api/student/attempt?testId=${test.id}`;
-      const resultOnly = action === "result";
-      const starting = test.state === "open" && !resultOnly;
-      const attemptId = starting ? undefined : test.attemptId;
-      const revision =
-        typeof action === "object" ? action.startRevision : undefined;
-      if (starting && !revision) {
-        const info = await readStartPreview(path, test);
+      if (typeof action === "object") {
+        const result = await entry.confirm(action, () =>
+          setProgress("Test boshlanganini tekshiryapmiz…"),
+        );
+        if (!result) return;
+        if ("data" in result) return onStart(result.data, details);
+        if (result.uncertain) setUncertain(test.id);
+        setError(result.error);
+        refresh();
+        return;
+      }
+      if (test.state === "open" && action !== "result") {
+        const info = await readStartPreview(entry, path, test);
+        if (!info) return;
         if ("error" in info) {
           setError(info.error);
           refresh();
           return;
         }
+        if (uncertain === test.id) setUncertain(undefined);
         setReview(info);
         return;
       }
-      if (!attemptId && !revision) {
+      if (!test.attemptId) {
         setError("Test holati o‘zgardi. Testlarni yangilang.");
         refresh();
         return;
       }
       const query =
-        resultOnly || test.state === "done"
+        action === "result" || test.state === "done"
           ? "&result=1"
-          : attemptId
-            ? "&resume=1"
-            : "";
+          : "&resume=1";
       const response = await api(path + query, {
         method: "POST",
-        headers: attemptId
-          ? { "X-Attempt-Id": attemptId }
-          : { "X-Start-Revision": revision! },
+        headers: { "X-Attempt-Id": test.attemptId },
       });
       const data = await response.json();
       if (response.ok && data.testId === test.id) return onStart(data, details);
-      setError(
-        starting && response.status === 412
-          ? "Test shartlari, ruxsat yoki urinish o‘zgardi. Shartlarni qayta tekshiring."
-          : data.error || "Test mos kelmadi. Ro‘yxatni yangilang.",
-      );
+      setError(data.error || "Test mos kelmadi. Ro‘yxatni yangilang.");
       refresh();
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
     } finally {
-      setBusy(false);
+      pending.current = false;
+      setProgress("");
     }
   }
 
@@ -190,6 +213,7 @@ export function StudentTests({
       >
         Testlarni yangilash
       </button>
+      {progress && <p role="status">{progress}</p>}
       {error && <p role="alert">{error}</p>}
       {review && (
         <StartDialog
@@ -252,11 +276,13 @@ export function StudentTests({
               test.state === "resume" ||
               test.state === "done") && (
               <button aria-disabled={busy} onClick={() => start(test)}>
-                {test.permissionType
-                  ? permissionLabel[test.permissionType]
-                  : test.finalizing
-                    ? "Natijani tekshirish"
-                    : actions[test.state]}
+                {uncertain === test.id && test.state === "open"
+                  ? "Holatni tekshirish"
+                  : test.permissionType
+                    ? permissionLabel[test.permissionType]
+                    : test.finalizing
+                      ? "Natijani tekshirish"
+                      : actions[test.state]}
               </button>
             )}
             {test.state === "open" && test.attemptId && (
