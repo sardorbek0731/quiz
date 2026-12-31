@@ -13,6 +13,34 @@ export function memberPath(test: GradeDoc, uid: string) {
   return `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
 }
 
+// Profil allaqachon kuzatiladi. Bildirish belgisi a’zolik bilan birga
+// saqlanadi, lekin testga ruxsatni faqat a’zolik hujjati beradi.
+export function membershipChange(
+  root: string,
+  uid: string,
+  groupId: string,
+  action: "join" | "approve" | "remove",
+) {
+  const change =
+    action === "join" ? "appendMissingElements" : "removeAllFromArray";
+  return {
+    update: {
+      name: `${root}/users/${uid}`,
+      fields: { membershipRevision: { stringValue: crypto.randomUUID() } },
+    },
+    updateMask: { fieldPaths: ["membershipRevision"] },
+    currentDocument: { exists: true },
+    ...(action !== "approve" && {
+      updateTransforms: [
+        {
+          fieldPath: "groupIds",
+          [change]: { values: [{ stringValue: groupId }] },
+        },
+      ],
+    }),
+  };
+}
+
 type StudentRow = {
   found?: GradeDoc;
   missing?: string;
@@ -186,32 +214,17 @@ export async function handleMembers(
   }
 
   const member = `${root}/groups/${groupId}/members/${uid}`;
-  const writes =
+  const change =
     action === "approve"
-      ? [
-          {
-            update: {
-              name: member,
-              fields: { status: { stringValue: "approved" } },
-            },
-            updateMask: { fieldPaths: ["status"] },
-            currentDocument: { exists: true },
+      ? {
+          update: {
+            name: member,
+            fields: { status: { stringValue: "approved" } },
           },
-        ]
-      : [
-          { delete: member, currentDocument: { exists: true } },
-          {
-            transform: {
-              document: `${root}/users/${uid}`,
-              fieldTransforms: [
-                {
-                  fieldPath: "groupIds",
-                  removeAllFromArray: { values: [{ stringValue: groupId }] },
-                },
-              ],
-            },
-          },
-        ];
+          updateMask: { fieldPaths: ["status"] },
+          currentDocument: { exists: true },
+        }
+      : { delete: member, currentDocument: { exists: true } };
 
   const membership = await firestore(env, "batchGet", {
     documents: [member, root + "/groups/" + groupId],
@@ -253,7 +266,7 @@ export async function handleMembers(
     );
     const saved = await firestore(env, "commit", {
       transaction,
-      writes: [...writes, ...revoke],
+      writes: [change, membershipChange(root, uid, groupId, action), ...revoke],
     });
     committed = saved.ok;
     if (!committed)

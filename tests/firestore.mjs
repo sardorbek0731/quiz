@@ -317,20 +317,6 @@ export function mockFirestore(t) {
         docs.delete(pathOf(w.delete));
         continue;
       }
-      if (w.transform) {
-        const path = pathOf(w.transform.document);
-        const old = get(path).fields;
-        const [transform] = w.transform.fieldTransforms;
-        assert.equal(transform.fieldPath, "groupIds");
-        const removed = transform.removeAllFromArray.values.map(
-          (v) => v.stringValue,
-        );
-        const values = old.groupIds.arrayValue.values.filter(
-          (v) => !removed.includes(v.stringValue),
-        );
-        put(path, { ...old, groupIds: { arrayValue: { values } } });
-        continue;
-      }
       const path = pathOf(w.update.name);
       const fields = w.update.fields;
       if (w.updateMask && fields.answers) {
@@ -384,6 +370,26 @@ export function mockFirestore(t) {
           assert.ok(w.updateMask.fieldPaths.includes(key));
         for (const transform of w.updateTransforms ?? []) {
           const { fieldPath, increment } = transform;
+          if (fieldPath === "groupIds") {
+            assert.ok(path.startsWith("users/"));
+            assert.deepEqual(w.updateMask.fieldPaths, ["membershipRevision"]);
+            const ids = new Set(
+              merged.groupIds?.arrayValue.values?.map((v) => v.stringValue),
+            );
+            const { appendMissingElements, removeAllFromArray } = transform;
+            for (const { stringValue } of (
+              appendMissingElements ?? removeAllFromArray
+            ).values) {
+              if (appendMissingElements) ids.add(stringValue);
+              else ids.delete(stringValue);
+            }
+            merged.groupIds = {
+              arrayValue: {
+                values: [...ids].map((stringValue) => ({ stringValue })),
+              },
+            };
+            continue;
+          }
           assert.equal(fieldPath, "leaves");
           merged[fieldPath] = {
             integerValue: String(

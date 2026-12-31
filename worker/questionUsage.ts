@@ -25,7 +25,7 @@ export const usageChange = (root: string, teacher: string) => ({
   },
 });
 
-async function digest(value: unknown) {
+export async function digest(value: unknown) {
   const hash = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(JSON.stringify(value)),

@@ -1,31 +1,33 @@
-import { useActionState, useCallback, useEffect, useState } from "react";
+import {
+  useActionState,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { signOut } from "firebase/auth";
 import type { Result } from "../../shared/scorePolicy";
 import { groupLabels } from "../../shared/testIdentity";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
-import { StudentTests } from "./StudentTests";
+import { StudentTests, type StudentTest } from "./StudentTests";
+import { watchStudentDashboard, type StudentGroup } from "./studentDashboard";
 import { StudentResult } from "./StudentResult";
 import { TakeTest, type Attempt } from "./TakeTest";
 import { ChangePassword } from "../auth/ChangePassword";
 
-interface Group {
-  id: string;
-  name: string;
-  status: "pending" | "approved";
+export function StudentPage() {
+  const { user } = useAuth();
+  return <StudentSession key={user?.uid} />;
 }
 
-export function StudentPage() {
-  const { profile } = useAuth();
-  const [groups, setGroups] = useState<Group[] | null>(null);
-  const [loadError, setLoadError] = useState("");
-  const [version, setVersion] = useState(0);
+function StudentSession() {
   const [selected, setSelected] = useState<{
     data: Attempt | Result;
     details: string;
   } | null>(null);
-  // Guruhlar kech yuklanganda TakeTest taymeri qayta boshlanmasin.
+  // Profil yangilanganda TakeTest taymeri qayta boshlanmasin.
   const finish = useCallback((result: Result) => {
     setSelected((current) =>
       current &&
@@ -35,47 +37,6 @@ export function StudentPage() {
         : current,
     );
   }, []);
-  const groupIds = groups?.map((g) => g.id) ?? [];
-  const groupLabel = groupLabels(groupIds);
-
-  useEffect(() => {
-    let active = true;
-    api("/api/student/groups")
-      .then(async (response) => {
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        if (!active) return;
-        setGroups(data);
-        setLoadError("");
-      })
-      .catch(() => {
-        if (active) setLoadError("Guruhlarni yuklab bo'lmadi");
-      });
-    return () => {
-      active = false;
-    };
-  }, [version]);
-
-  const [error, formAction, pending] = useActionState(
-    async (_error: string, formData: FormData) => {
-      try {
-        const response = await api("/api/student/groups", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: formData.get("code") }),
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error: string };
-          return data.error;
-        }
-        setVersion((v) => v + 1);
-        return "";
-      } catch {
-        return "Server bilan bog'lanib bo'lmadi";
-      }
-    },
-    "",
-  );
 
   if (selected) {
     const { data, details } = selected;
@@ -98,6 +59,82 @@ export function StudentPage() {
   }
 
   return (
+    <Dashboard onStart={(data, details) => setSelected({ data, details })} />
+  );
+}
+
+function Dashboard({
+  onStart,
+}: {
+  onStart: (data: Attempt | Result, details: string) => void;
+}) {
+  const { profile } = useAuth();
+  const [groups, setGroups] = useState<StudentGroup[] | null>(null);
+  const [tests, setTests] = useState<StudentTest[] | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const dashboard = useRef<ReturnType<typeof watchStudentDashboard> | null>(
+    null,
+  );
+  const groupIds = groups?.map((g) => g.id) ?? [];
+  const groupLabel = groupLabels(groupIds);
+
+  useEffect(() => {
+    const panel = watchStudentDashboard<StudentTest>(
+      api,
+      (groups, tests) => {
+        setGroups(groups);
+        if (tests === null) {
+          const approved = new Set(
+            groups.filter((g) => g.status === "approved").map((g) => g.id),
+          );
+          setTests(
+            (old) => old?.filter((test) => approved.has(test.groupId)) ?? null,
+          );
+          setLoadError("Testlarni yuklab bo'lmadi. Ro‘yxatni yangilang.");
+        } else {
+          if (tests) setTests(tests);
+          setLoadError("");
+        }
+      },
+      () =>
+        setLoadError(
+          "Guruhlar va testlarni yangilab bo‘lmadi. Qayta urinib ko‘ring.",
+        ),
+    );
+    dashboard.current = panel;
+    return () => {
+      panel.stop();
+      dashboard.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    dashboard.current?.changed(profile?.membershipRevision);
+  }, [profile?.membershipRevision]);
+
+  const [error, formAction, pending] = useActionState(
+    async (_error: string, formData: FormData) => {
+      try {
+        const response = await api("/api/student/groups", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: formData.get("code") }),
+        });
+        if (!response.ok) {
+          const data = (await response.json()) as { error: string };
+          return data.error;
+        }
+        const { membershipRevision } = await response.json();
+        dashboard.current?.changed(membershipRevision);
+        return "";
+      } catch {
+        return "Server bilan bog'lanib bo'lmadi";
+      }
+    },
+    "",
+  );
+
+  return (
     <div>
       <h1>O'quvchi paneli</h1>
       <p>{profile?.name}</p>
@@ -111,8 +148,7 @@ export function StudentPage() {
       {error && <p>{error}</p>}
 
       <h2>Guruhlarim</h2>
-      <button onClick={() => setVersion((v) => v + 1)}>Yangilash</button>
-      {loadError && <p>{loadError}</p>}
+      <button onClick={() => dashboard.current?.refresh()}>Yangilash</button>
       {!groups && !loadError && <p>Yuklanmoqda...</p>}
       {groups?.length === 0 && <p>Siz hali hech bir guruhda emassiz</p>}
       <ul>
@@ -126,7 +162,11 @@ export function StudentPage() {
 
       <StudentTests
         groupIds={groupIds}
-        onStart={(data, details) => setSelected({ data, details })}
+        tests={tests}
+        setTests={setTests}
+        loadError={loadError}
+        onRefresh={() => dashboard.current?.refresh(true)}
+        onStart={onStart}
       />
 
       <ChangePassword />

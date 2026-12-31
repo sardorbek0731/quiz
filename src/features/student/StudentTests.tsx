@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { AttemptHistory } from "../../shared/AttemptHistory";
 import {
   entrySchedule,
@@ -6,7 +6,6 @@ import {
   testLabels,
 } from "../../shared/testIdentity";
 import { api } from "../../shared/api";
-import { scheduleTestRefresh } from "../../shared/testRefresh";
 import {
   scoreLabels,
   type Result,
@@ -23,7 +22,7 @@ const noticeLabels = {
   history: "Avvalgi ball o‘zgardi — o‘zgarishlar tarixini oching",
   analysis: "Tahlil ochildi",
 };
-interface Test {
+export interface StudentTest {
   notices?: (keyof typeof noticeLabels)[];
   noticesUnavailable?: boolean;
   testKind: TestKind;
@@ -73,13 +72,13 @@ const actions = { open: "Boshlash", resume: "Davom ettirish", done: "Natija" };
 interface Preview {
   availableMs: number;
   closesAt: string;
-  timingMode: Test["timingMode"];
+  timingMode: StudentTest["timingMode"];
   scorePolicy: ScorePolicy;
-  permissionType?: Test["permissionType"];
+  permissionType?: StudentTest["permissionType"];
   expiresAt?: string;
 }
 
-function startMessage(test: Test, details: string, preview: Preview) {
+function startMessage(test: StudentTest, details: string, preview: Preview) {
   const seconds = Math.ceil(preview.availableMs / 1000);
   const time = seconds >= 60 ? [Math.floor(seconds / 60) + " daqiqa"] : [];
   if (seconds % 60) time.push((seconds % 60) + " soniya");
@@ -98,43 +97,34 @@ function startMessage(test: Test, details: string, preview: Preview) {
 
 export function StudentTests({
   groupIds,
+  tests,
+  setTests,
+  loadError,
+  onRefresh,
   onStart,
 }: {
   groupIds: string[];
+  tests: StudentTest[] | null;
+  setTests: Dispatch<SetStateAction<StudentTest[] | null>>;
+  loadError: string;
+  onRefresh: () => void;
   onStart: (data: Attempt | Result, details: string) => void;
 }) {
-  const [tests, setTests] = useState<Test[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
-  const [clockVersion, setClockVersion] = useState(0);
 
-  useEffect(() => {
-    let active = true;
-    let cancel: (() => void) | undefined;
-    api("/api/student/tests?confirmRelease=1", { method: "POST" })
-      .then(async (response) => {
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        if (!active) return;
-        setTests(data);
-        cancel = scheduleTestRefresh(data, () => setClockVersion((v) => v + 1));
-      })
-      .catch(() => {
-        if (active) setError("Testlarni yuklab bo'lmadi");
-      });
-    return () => {
-      active = false;
-      cancel?.();
-    };
-  }, [version, clockVersion]);
+  function refresh() {
+    setVersion((v) => v + 1);
+    onRefresh();
+  }
 
   const identify = testLabels(tests?.map((t) => t.id) ?? [], [
     ...groupIds,
     ...(tests?.map((t) => t.groupId) ?? []),
   ]);
 
-  async function start(test: Test, resultOnly = false) {
+  async function start(test: StudentTest, resultOnly = false) {
     setBusy(true);
     setError("");
     try {
@@ -148,21 +138,21 @@ export function StudentTests({
         const preview = await response.json();
         if (!response.ok) {
           setError(preview.error);
-          setVersion((v) => v + 1);
+          refresh();
           return;
         }
         if (preview.permissionId !== test.permissionId) {
           setError(
             "Ruxsat o‘zgardi yoki muddati tugadi. Yangilangan ro‘yxatni tekshiring.",
           );
-          setVersion((v) => v + 1);
+          refresh();
           return;
         }
         if (preview.alreadyStarted) {
           setError(
             "Test allaqachon boshlangan. Ro‘yxatdan joriy urinishni oching.",
           );
-          setVersion((v) => v + 1);
+          refresh();
           return;
         }
         if (!confirm(startMessage(test, details, preview))) return;
@@ -170,7 +160,7 @@ export function StudentTests({
       }
       if (!attemptId && !revision) {
         setError("Test holati o‘zgardi. Testlarni yangilang.");
-        setVersion((v) => v + 1);
+        refresh();
         return;
       }
       const query =
@@ -188,7 +178,7 @@ export function StudentTests({
       const data = await response.json();
       if (response.ok && data.testId === test.id) return onStart(data, details);
       setError(data.error || "Test mos kelmadi. Ro‘yxatni yangilang.");
-      setVersion((v) => v + 1);
+      refresh();
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
     } finally {
@@ -203,14 +193,15 @@ export function StudentTests({
         disabled={busy}
         onClick={() => {
           setError("");
-          setVersion((v) => v + 1);
+          refresh();
         }}
       >
         Testlarni yangilash
       </button>
       {error && <p>{error}</p>}
-      {!tests && !error && <p>Yuklanmoqda...</p>}
-      {tests?.length === 0 && <p>Hozircha test yo'q</p>}
+      {loadError && <p role="alert">{loadError}</p>}
+      {!tests && !loadError && <p>Yuklanmoqda...</p>}
+      {tests?.length === 0 && !loadError && <p>Hozircha test yo'q</p>}
       <ul>
         {tests?.map((test) => (
           <li key={test.id} style={{ overflowWrap: "anywhere" }}>

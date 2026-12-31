@@ -163,7 +163,14 @@ async function route(
     if (!student) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
-    return listStudentTests(env, student.uid, request.method === "POST");
+    return listStudentTests(
+      env,
+      student.uid,
+      request.method === "POST",
+      searchParams.get("dashboard") === "1"
+        ? { knownMemberships: request.headers.get("X-Test-Memberships") }
+        : undefined,
+    );
   }
 
   if (pathname === "/api/student/result-view" && request.method === "POST") {

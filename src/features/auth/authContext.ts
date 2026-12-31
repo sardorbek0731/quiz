@@ -6,6 +6,7 @@ export type Role = "admin" | "teacher" | "student";
 export interface Profile {
   name: string;
   role: Role;
+  membershipRevision?: string;
 }
 
 export interface AuthState {
