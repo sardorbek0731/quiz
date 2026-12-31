@@ -117,8 +117,11 @@ test("cancellation binds the preview to the owner, test and version and records 
   await ok(await confirm(f, id, details, "  Ichki sabab  "));
   assert.equal(commits.length, 1);
   assert.ok(commits[0].transaction);
-  assert.equal(commits[0].writes.length, 2);
-  const audit = commits[0].writes[1].update.fields;
+  assert.equal(commits[0].writes.length, 3);
+  assert.deepEqual(commits[0].writes[1].updateMask.fieldPaths, [
+    "scheduleRevision",
+  ]);
+  const audit = commits[0].writes[2].update.fields;
   const { fields } = doc(f, id);
   assert.equal(fields.cancelReason.stringValue, "Ichki sabab");
   assert.equal(fields.cancelledBy.stringValue, owner);
@@ -516,7 +519,11 @@ test("cancellation of a large group invalidates old pages, with no per-student w
   const details = await preview(f, id);
   assert.equal(details.active, 101);
   await ok(await confirm(f, id, details));
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
+  assert.equal(
+    writes.filter((w) => w.update.fields.scheduleRevision).length,
+    1,
+  );
   assert.equal(queries.length, 4);
   for (const query of queries) {
     assert.ok(["attempts", "permissions"].includes(query.from[0].collectionId));
@@ -532,5 +539,5 @@ test("cancellation of a large group invalidates old pages, with no per-student w
   const next = await ok(await page(data.pagination.more[0]));
   assert.equal(next.students.length, 25);
   assert.ok(next.students.every((row) => row.state === "cancelled"));
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
 });

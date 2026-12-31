@@ -503,7 +503,11 @@ test("a large review reads only timing and identity, then commits without rewrit
       ),
     );
   assert.equal(writes.length, 1);
-  assert.equal(writes[0].length, 3);
+  assert.equal(writes[0].length, 4);
+  assert.equal(
+    writes[0].filter((w) => w.update.fields.scheduleRevision).length,
+    1,
+  );
   assert.equal(
     writes[0].some((w) => w.update.name.includes("/attempts/")),
     false,

@@ -1,5 +1,5 @@
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, scheduleChange } from "./groups";
 import { orderedStudentRows } from "./members";
 import { reviewCancel } from "./cancelReview";
 import { archiveDecision } from "./testArchive";
@@ -33,6 +33,7 @@ type Decision = {
   release?: Release;
   stats?: GradeFields;
   validUntil?: number;
+  notifyGroup?: boolean;
 };
 
 export async function controlTest(
@@ -165,6 +166,13 @@ export async function controlTest(
       transaction,
       writes: [
         ...testWrites(test, fields, release),
+        ...(scheduling || closing || decision.notifyGroup
+          ? [
+              scheduleChange(
+                `${root}/groups/${test.fields.groupId.stringValue}`,
+              ),
+            ]
+          : []),
         ...(scheduling ? [usageChange(root, teacherId)] : []),
         ...(scanAt !== undefined
           ? [

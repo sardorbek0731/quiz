@@ -156,5 +156,11 @@ export async function reviewCancel(
       ]),
     ),
   };
-  return { fields, audit, stats: stats.data.count ? stats.data : undefined };
+  // Eski testning guruhi qolmagan bo‘lsa ham uni bekor qilish mumkin.
+  return {
+    fields,
+    audit,
+    stats: stats.data.count ? stats.data : undefined,
+    notifyGroup: g?.teacherId?.stringValue === teacher,
+  };
 }

@@ -30,20 +30,33 @@ export async function listStudentTests(
   const load = () => testsForGroups(env, snapshot, confirmRelease);
   if (!dashboard) return Response.json(await load(), options);
 
-  // Kalit faqat keraksiz qayta o‘qishni tejaydi. Qayta tasdiqdan keyin
-  // guruh IDsi avvalgidek bo‘lsa ham a’zolik versiyasi boshqa bo‘ladi.
+  // Kalit faqat qayta o‘qishni tejaydi. Qurilma taymeri uxlab qolsa ham
+  // serverdagi eng yaqin o‘zgarishdan so‘ng eski ro‘yxat yaroqsiz.
   const { groups, membershipRevision, versions } = snapshot;
-  const memberships = await digest([uid, versions.sort()]);
-  const panel = { groups, membershipRevision, memberships };
-  if (dashboard.knownMemberships === memberships)
-    return Response.json({ ...panel, unchanged: true }, options);
+  const version = await digest([uid, versions.sort()]);
+  const now = snapshotTime(snapshot.readTime);
+  const known = dashboard.knownMemberships;
+  const [previous, until] = known?.split(":") ?? [];
+  if (previous === version && (until === "0" || now < Number(until)))
+    return Response.json(
+      { groups, membershipRevision, memberships: known, unchanged: true },
+      options,
+    );
 
   // Testlar o‘qilmasa ham tasdiqlangan yoki bekor qilingan a’zolik ko‘rinsin.
   const tests = await load().catch((error) => {
     console.error(error);
     return null;
   });
-  return Response.json({ ...panel, tests }, options);
+  let next = Infinity;
+  for (const test of tests ?? [])
+    if (test.refreshInMs) next = Math.min(next, test.refreshInMs);
+  const expires = Number.isFinite(next) ? now + next : 0;
+  const memberships = tests ? `${version}:${expires}` : "";
+  return Response.json(
+    { groups, membershipRevision, memberships, tests },
+    options,
+  );
 }
 
 async function testsForGroups(

@@ -518,7 +518,11 @@ test("one thousand completed sheets require no per-student rewrite or read of ev
   assert.equal(ownerPages, 10);
   assert.equal(f.record().count.integerValue, "1000");
   assert.equal(f.record().releasedAt.timestampValue, iso("11:00"));
-  assert.equal(writes.length, 4);
+  assert.equal(writes.length, 5);
+  assert.equal(
+    writes.filter((w) => w.update.fields.scheduleRevision).length,
+    1,
+  );
   assert.ok(!writes.some((w) => w.update.name.includes("/attempts/")));
   assert.equal(f.fields().resultsRound.integerValue, "1");
   assert.equal((await f.view()).score, 1);

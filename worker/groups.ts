@@ -3,6 +3,19 @@ import type { Env } from "./auth";
 
 export type ReadScope = { readTime: string } | { transaction: string };
 
+// Jadval bilan bir tranzaksiyada yoziladi. Guruhdagi o‘quvchilar
+// sonidan qat’i nazar faqat bitta maydon o‘zgaradi.
+export function scheduleChange(name: string) {
+  return {
+    update: {
+      name,
+      fields: { scheduleRevision: { stringValue: crypto.randomUUID() } },
+    },
+    updateMask: { fieldPaths: ["scheduleRevision"] },
+    currentDocument: { exists: true },
+  };
+}
+
 // Firestore oqimi 200 qaytib, keyingi satrda uzilish xatosi kelishi mumkin.
 export async function firestoreRows<T>(response: Response): Promise<T[]> {
   if (!response.ok) throw new Error("Firestore o‘qilmadi.");

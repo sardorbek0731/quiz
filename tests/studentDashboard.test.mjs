@@ -8,6 +8,7 @@ import { iso, ok, req, setup } from "./quiz.mjs";
 const { handleMembers } = await import("../worker/members.ts");
 const { handleStudentGroups } = await import("../worker/studentGroups.ts");
 const { listStudentTests } = await import("../worker/studentTests.ts");
+const { handleResults } = await import("../worker/results.ts");
 const str = (stringValue) => ({ stringValue });
 const dashboard = async (knownMemberships = null) =>
   ok(await listStudentTests(env, "a", true, { knownMemberships }));
@@ -166,8 +167,135 @@ test("incomplete group reads fail and a test outage cannot look like an empty li
   assert.equal(result.tests, null);
 });
 
+test("a published, rescheduled, closed, reopened or cancelled test invalidates only its group's cached list", async (t) => {
+  const f = await setup(t, "instant");
+  const { id } = await ok(await f.save("fixed"));
+  const path = "groups/" + f.db.get("tests/" + id).fields.groupId.stringValue;
+  const original = structuredClone(f.db.get(path).fields);
+  const initial = await dashboard();
+  assert.deepEqual(initial.tests, []);
+  await ok(await f.publish(id));
+  const listed = await dashboard(initial.memberships);
+  assert.equal(listed.tests[0].state, "upcoming");
+  assert.equal((await dashboard(listed.memberships)).unchanged, true);
+  f.at("10:15");
+  await ok(await f.edit(id, "11:15"));
+  const extended = await dashboard(listed.memberships);
+  assert.equal(extended.tests[0].closesAt, iso("11:15"));
+  await ok(await f.edit(id, "10:50"));
+  const shortened = await dashboard(extended.memberships);
+  assert.equal(shortened.tests[0].closesAt, iso("10:50"));
+  await ok(await f.closeAs(id, "entry"));
+  const closed = await dashboard(shortened.memberships);
+  assert.equal(closed.tests[0].state, "missed");
+  await ok(await f.edit(id, "11:20"));
+  const reopened = await dashboard(closed.memberships);
+  assert.equal(reopened.tests[0].state, "open");
+  await ok(await f.cancel(id));
+  const cancelled = await dashboard(reopened.memberships);
+  assert.deepEqual(cancelled.tests, []);
+  const { scheduleRevision, ...rest } = f.db.get(path).fields;
+  assert.ok(scheduleRevision.stringValue);
+  assert.deepEqual(rest, original);
+  assert.doesNotMatch(
+    JSON.stringify(cancelled),
+    /scheduleRevision|cancelReason/,
+  );
+});
+
+test("reviewing a closure and a rejected transaction leave the list revision intact", async (t) => {
+  const f = await fixture(t);
+  const first = await dashboard();
+  const preview = await ok(await f.reviewClose(f.id));
+  assert.equal((await dashboard(first.memberships)).unchanged, true);
+  const send = globalThis.fetch;
+  const rejected = t.mock.method(globalThis, "fetch", (url, init) =>
+    url.endsWith(":commit")
+      ? Response.json({}, { status: 409 })
+      : send(url, init),
+  );
+  assert.equal(
+    (await f.close(f.id, { mode: "entry", confirmation: preview.entry }))
+      .status,
+    409,
+  );
+  rejected.mock.restore();
+  assert.equal((await dashboard(first.memberships)).unchanged, true);
+  assert.equal((await f.list())[0].state, "open");
+});
+
+test("personal extra time and grant/revoke refresh the affected student's panel only", async (t) => {
+  const f = await fixture(t);
+  const other = (knownMemberships = null) =>
+    listStudentTests(env, "b", true, { knownMemberships }).then(ok);
+  await ok(await f.start(f.id));
+  f.at("10:45");
+  const before = await dashboard(),
+    peer = await other();
+  assert.equal(before.tests[0].state, "done");
+  await ok(await f.extra(f.id, 5));
+  const resumed = await dashboard(before.memberships);
+  assert.equal(resumed.tests[0].state, "resume");
+  assert.equal(resumed.tests[0].refreshInMs, 5 * 60000);
+  assert.equal((await other(peer.memberships)).unchanged, true);
+  f.at("11:01");
+  const mine = await dashboard();
+  const { permission } = await ok(await f.retake(f.id, "b"));
+  const granted = await other(peer.memberships);
+  assert.equal(granted.tests[0].permissionId, permission.permissionId);
+  await ok(
+    await handleResults(
+      req(
+        f.id,
+        {
+          action: "revoke",
+          permissionId: permission.permissionId,
+          reason: "Xato",
+        },
+        "POST",
+        "&studentId=b",
+        "none",
+      ),
+      env,
+      "owner",
+    ),
+  );
+  assert.equal((await other(granted.memberships)).tests[0].state, "missed");
+  assert.equal((await dashboard(mine.memberships)).unchanged, true);
+});
+
+test("the server expires an unchanged list at opening, closing, personal deadlines and grading", async (t) => {
+  const f = await fixture(t);
+  f.at("09:50");
+  const upcoming = await dashboard();
+  f.at("10:00", -1);
+  assert.equal((await dashboard(upcoming.memberships)).unchanged, true);
+  f.at("10:00");
+  const open = await dashboard(upcoming.memberships);
+  assert.equal(open.tests[0].state, "open");
+  const other = await listStudentTests(env, "b", true, {
+    knownMemberships: null,
+  }).then(ok);
+  await ok(await f.start(f.id));
+  const running = await dashboard();
+  f.at("10:30");
+  const finalizing = await dashboard(running.memberships);
+  assert.equal(finalizing.tests[0].finalizing, true);
+  f.at("10:30", 5001);
+  const done = await dashboard(finalizing.memberships);
+  assert.equal(done.tests[0].state, "done");
+  assert.ok(!done.tests[0].finalizing);
+  f.at("11:00");
+  const closed = await listStudentTests(env, "b", true, {
+    knownMemberships: other.memberships,
+  }).then(ok);
+  assert.equal(closed.tests[0].state, "missed");
+});
+
 function browser(t) {
   let now = 0;
+  let wallOffset = 0;
+  t.mock.method(Date, "now", () => now + wallOffset);
   t.mock.method(performance, "now", () => now);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   globalThis.window = Object.assign(new EventTarget(), {
@@ -204,7 +332,15 @@ function browser(t) {
     t.mock.timers.tick(ms);
     await setImmediate();
   };
-  return { panel, calls, updates, tick };
+  return {
+    panel,
+    calls,
+    updates,
+    tick,
+    sleep: (ms) => {
+      wallOffset += ms;
+    },
+  };
 }
 
 const approved = {
@@ -306,3 +442,170 @@ test("leaving for a test or result discards late replies, timers and wake events
   assert.equal(calls.length, 2);
   assert.equal(updates.length, 1);
 });
+
+test("a delayed response does not move the earliest boundary, including a response after it", async (t) => {
+  const { panel, calls, tick } = browser(t);
+  panel.changed();
+  await tick(0);
+  await tick(700);
+  calls[0].reply({
+    ...approved,
+    tests: [{ refreshInMs: 60000 }, { refreshInMs: 1000 }],
+  });
+  await tick();
+  await tick(299);
+  assert.equal(calls.length, 1);
+  await tick(1);
+  assert.equal(calls[1].known, undefined);
+  await tick(1400);
+  calls[1].reply({ ...approved, tests: [{ refreshInMs: 1200 }] });
+  await tick();
+  await tick(250);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].known, undefined);
+});
+
+test("a scheduled load retries transient failures with bounded delays then returns to normal timing", async (t) => {
+  const { panel, calls, tick, updates } = browser(t);
+  panel.changed();
+  await tick();
+  calls[0].reply({ ...approved, tests: [{ refreshInMs: 1000 }] });
+  await tick();
+  await tick(1000);
+  for (const delay of [2000, 5000, 15000, 30000, 60000]) {
+    const n = calls.length;
+    calls.at(-1).reply({}, 503);
+    await tick();
+    await tick(delay - 1);
+    assert.equal(calls.length, n);
+    await tick(1);
+    assert.equal(calls.length, n + 1);
+    assert.equal(calls.at(-1).known, undefined);
+  }
+  calls.at(-1).reply({ ...approved, tests: [{ refreshInMs: 400 }] });
+  await tick();
+  assert.equal(updates.filter((x) => x === "failed").length, 5);
+  await tick(400);
+  calls.at(-1).reply({ ...approved, tests: null });
+  await tick();
+  const n = calls.length;
+  await tick(2000);
+  assert.equal(calls.length, n + 1);
+  assert.equal(calls.at(-1).known, undefined);
+});
+
+test("retries stop on permanent errors or repeated outages, manual retry stays available", async (t) => {
+  const { panel, calls, tick } = browser(t);
+  panel.changed();
+  await tick();
+  calls[0].reply({}, 403);
+  await tick();
+  await tick(600000);
+  assert.equal(calls.length, 1);
+  void panel.refresh(true);
+  await tick();
+  for (let n = 0; n < 6; n++) {
+    calls.at(-1).reply({}, 503);
+    await tick();
+    await tick(60000);
+  }
+  await tick(600000);
+  assert.equal(calls.length, 7);
+  void panel.refresh(true);
+  await tick();
+  assert.equal(calls.length, 8);
+});
+
+test("an unresponsive request times out, its late reply cannot overwrite the successful retry", async (t) => {
+  const { panel, calls, tick, updates } = browser(t);
+  panel.changed();
+  await tick();
+  await tick(15000);
+  assert.ok(calls[0].signal.aborted);
+  await tick(2000);
+  calls[1].reply({ ...approved, tests: [{ state: "open" }] });
+  await tick();
+  calls[0].reply({ ...approved, tests: [{ state: "upcoming" }] });
+  await tick();
+  assert.equal(updates.length, 2);
+  assert.equal(updates[1].tests[0].state, "open");
+});
+
+test("visible approved groups check even an empty list, slow down when idle and stop without approval", async (t) => {
+  const { panel, calls, tick } = browser(t);
+  panel.changed();
+  await tick();
+  calls[0].reply({ ...approved, tests: [] });
+  await tick();
+  for (let n = 1; n <= 5; n++) {
+    await tick(60000);
+    assert.equal(calls[n].known, "key");
+    calls[n].reply({ ...approved, unchanged: true });
+    await tick();
+  }
+  await tick(299999);
+  assert.equal(calls.length, 6);
+  await tick(1);
+  calls[6].reply({
+    groups: [{ id: "x", status: "pending" }],
+    memberships: "pending",
+    tests: [],
+  });
+  await tick();
+  await tick(900000);
+  assert.equal(calls.length, 7);
+});
+
+test("the opening deadline preempts a slow periodic check and survives repeated wake events", async (t) => {
+  const { panel, calls, tick } = browser(t);
+  panel.changed();
+  await tick();
+  calls[0].reply({ ...approved, tests: [{ refreshInMs: 61500 }] });
+  await tick();
+  await tick(60000);
+  assert.equal(calls[1].known, "key");
+  await tick(1500);
+  assert.ok(calls[1].signal.aborted);
+  assert.equal(calls[2].known, undefined);
+  document.dispatchEvent(new Event("visibilitychange"));
+  window.dispatchEvent(new Event("online"));
+  await tick();
+  assert.equal(calls.length, 3);
+});
+
+for (const mode of ["hidden", "offline"]) {
+  test(
+    mode +
+      " panels suspend reads and recheck a missed deadline even when the monotonic clock slept",
+    async (t) => {
+      const { panel, calls, tick, sleep } = browser(t);
+      panel.changed();
+      await tick();
+      calls[0].reply({ ...approved, tests: [{ refreshInMs: 60000 }] });
+      await tick();
+      const pause = (yes) => {
+        if (mode === "hidden") {
+          document.hidden = yes;
+          document.dispatchEvent(new Event("visibilitychange"));
+        } else {
+          navigator.onLine = !yes;
+          window.dispatchEvent(new Event(yes ? "offline" : "online"));
+        }
+      };
+      pause(true);
+      sleep(90000);
+      await tick(500);
+      assert.equal(calls.length, 1);
+      pause(false);
+      await tick();
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].known, undefined);
+      calls[1].reply({ ...approved, tests: [] });
+      await tick();
+      window.dispatchEvent(new Event("online"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      await tick();
+      assert.equal(calls.length, 2);
+    },
+  );
+}

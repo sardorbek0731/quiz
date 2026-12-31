@@ -96,9 +96,11 @@ function Dashboard({
           setLoadError("");
         }
       },
-      () =>
+      (offline) =>
         setLoadError(
-          "Guruhlar va testlarni yangilab bo‘lmadi. Qayta urinib ko‘ring.",
+          offline
+            ? "Internet uzildi. Ulanish tiklanganda testlar holati tekshiriladi."
+            : "Guruhlar va testlarni yangilab bo‘lmadi. Qayta urinib ko‘ring.",
         ),
     );
     dashboard.current = panel;

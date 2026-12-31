@@ -440,16 +440,6 @@ export async function changePermission(
         return fail("Ruxsat tugashi uchun kelajakdagi vaqtni tanlang.");
       const blocked = await exposureError(env, test, transaction, "grant");
       if (blocked) return blocked;
-      // A’zoni chiqarish ruxsatlarni o‘qib bo‘lgach yangi ruxsat paydo
-      // bo‘lsa, ikkala amal bir vaqtda tasdiqlanmasligi kerak.
-      writes.push({
-        update: {
-          name: memberName,
-          fields: { permissionRevision: text(crypto.randomUUID()) },
-        },
-        updateMask: { fieldPaths: ["permissionRevision"] },
-        currentDocument: { updateTime: get(memberName)!.updateTime },
-      });
       fields = {
         permissionId: text(crypto.randomUUID()),
         testId: text(testId),
@@ -472,6 +462,17 @@ export async function changePermission(
           currentDocument: { exists: false },
         });
     } else return fail("Ruxsat amali noto‘g‘ri.");
+    // A’zoni chiqarish bilan bir vaqtda ruxsat berilmasin. Bekor qilishni
+    // ham faqat tegishli o‘quvchining paneli sezishi kerak.
+    if (member?.fields.status?.stringValue === "approved")
+      writes.push({
+        update: {
+          name: memberName,
+          fields: { permissionRevision: text(crypto.randomUUID()) },
+        },
+        updateMask: { fieldPaths: ["permissionRevision"] },
+        currentDocument: { updateTime: member.updateTime },
+      });
     writes.push({
       update: { name, fields },
       currentDocument: slot

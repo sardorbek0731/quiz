@@ -50,7 +50,7 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
   ];
   const docs = await readMany(
     ids.flatMap((id) => [`groups/${id}`, `groups/${id}/members/${uid}`]),
-    ["name", "status"],
+    ["name", "status", "scheduleRevision"],
   );
   const versions: string[] = [];
   const groups = ids.flatMap((id) => {
@@ -60,7 +60,14 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
     const status = member?.fields?.status?.stringValue;
     if (!group || !member || (status !== "approved" && status !== "pending"))
       return [];
-    if (status === "approved") versions.push(id + ":" + member.updateTime);
+    if (status === "approved")
+      versions.push(
+        [
+          id,
+          member.updateTime,
+          group.fields?.scheduleRevision?.stringValue ?? "",
+        ].join(":"),
+      );
     return [{ id, name: group.fields?.name?.stringValue ?? "", status }];
   });
   return {

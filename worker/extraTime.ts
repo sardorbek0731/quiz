@@ -6,7 +6,8 @@ import {
   staleAttempt,
 } from "./attemptId";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, scheduleChange } from "./groups";
+import { readUsageDocs } from "./questionUsage";
 import type { Env } from "./auth";
 import { attemptDeadline, nextGradeAt, stoppedEarly } from "./timing";
 import { orderedStudentRows } from "./members";
@@ -120,6 +121,15 @@ export async function addTime(
     if (attempt.fields.status.stringValue !== "active")
       return fail("Urinish yakunlangan");
 
+    // Yopilgan urinishga qo‘shimcha vaqt berilsa, ro‘yxatda yana
+    // “Davom ettirish” chiqadi. Chiqarilgan a’zoni qayta yaratmaymiz.
+    const member = `groups/${test.groupId.stringValue}/members/${studentId}`;
+    const members = await readUsageDocs(env, [member], ["status"], {
+      transaction,
+    }).catch(() => null);
+    if (!members) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+    const approved = members.get(member)?.status?.stringValue === "approved";
+
     const current = attemptDeadline(test, attempt.fields);
     const field =
       attempt.fields.timingMode?.stringValue === "fixed"
@@ -149,6 +159,7 @@ export async function addTime(
           updateMask: { fieldPaths: [...Object.keys(changes), "nextGradeAt"] },
           currentDocument: { updateTime: attempt.updateTime },
         },
+        ...(approved ? [scheduleChange(`${root}/${member}`)] : []),
         {
           update: {
             name: auditName,

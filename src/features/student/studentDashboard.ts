@@ -1,4 +1,8 @@
-import { scheduleTestRefresh } from "../../shared/testRefresh.ts";
+import { nextTestRefresh } from "../../shared/testRefresh.ts";
+
+const retryDelays = [2000, 5000, 15000, 30000, 60000];
+const checkInterval = 60_000;
+const idleInterval = 5 * checkInterval;
 
 export interface StudentGroup {
   id: string;
@@ -17,26 +21,93 @@ type Dashboard<T> = {
 export function watchStudentDashboard<T extends { refreshInMs?: number }>(
   send: (path: string, init: RequestInit) => Promise<Response>,
   update: (groups: StudentGroup[], tests?: T[] | null) => void,
-  failed: () => void,
+  failed: (offline?: boolean) => void,
 ) {
   let revision: string | undefined;
   let memberships: string | undefined;
   let active: AbortController | undefined;
-  let cancelTimer: (() => void) | undefined;
+  let timer: number | undefined;
+  let due = Infinity;
+  let wallDue = Infinity;
+  let lastWake = -Infinity;
+  let lastChange = -Infinity;
+  let failures = 0;
   let stopped = false;
+
+  const paused = () => stopped || document.hidden || !navigator.onLine;
+  // Uyquda performance.now() to‘xtab qolishi mumkin. Qurilma soati
+  // faqat qayta so‘rashga sabab bo‘ladi, testni baribir server ochadi.
+  const remaining = () =>
+    Math.min(due - performance.now(), wallDue - Date.now());
+
+  function schedule(checkIn: number) {
+    window.clearTimeout(timer);
+    const left = remaining();
+    const delay = Math.min(checkIn, left);
+    if (paused() || !Number.isFinite(delay)) return;
+    timer = window.setTimeout(
+      () => refresh(left <= checkIn),
+      delay <= 0 ? 250 : Math.min(Math.ceil(delay), 2_147_483_647),
+    );
+  }
+
+  function retry(status?: number) {
+    memberships = revision = undefined;
+    if (status && status < 500 && status !== 408 && status !== 429) {
+      schedule(Infinity);
+      return;
+    }
+    const delay = retryDelays[failures++] ?? Infinity;
+    schedule(status === 429 ? Math.max(delay, checkInterval) : delay);
+  }
+
+  function checked(data: Dashboard<T>) {
+    failures = 0;
+    revision = data.membershipRevision;
+    memberships = data.memberships;
+    const idle = performance.now() - lastChange >= idleInterval;
+    schedule(
+      data.groups.some((g) => g.status === "approved")
+        ? idle
+          ? idleInterval
+          : checkInterval
+        : Infinity,
+    );
+  }
 
   async function refresh(full = false) {
     if (stopped) return;
-    if (full) memberships = undefined;
+    if (full || remaining() <= 0) {
+      memberships = undefined;
+      due = wallDue = Infinity;
+    }
+    if (!navigator.onLine) {
+      failed(true);
+      return;
+    }
+    if (document.hidden) return;
     const known = memberships;
     active?.abort();
+    // Yengil tekshiruv davomida ham ochilish vaqtini o‘tkazib yubormaymiz.
+    schedule(Infinity);
     const controller = new AbortController();
     active = controller;
     const { signal } = controller;
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      active = undefined;
+      failed();
+      retry();
+    }, 15000);
+    signal.addEventListener("abort", () => window.clearTimeout(timeout), {
+      once: true,
+    });
     try {
       // Bir paytda kelgan xabarlardan faqat oxirgisi so‘rov yuboradi.
       await Promise.resolve();
       if (signal.aborted) return;
+      const started = performance.now();
+      const wallStarted = Date.now();
       const response = await send(
         "/api/student/tests?confirmRelease=1&dashboard=1",
         {
@@ -45,7 +116,12 @@ export function watchStudentDashboard<T extends { refreshInMs?: number }>(
           headers: known ? { "X-Test-Memberships": known } : undefined,
         },
       );
-      if (!response.ok) throw new Error();
+      if (signal.aborted) return;
+      if (!response.ok) {
+        failed();
+        retry(response.status);
+        return;
+      }
       const data: Dashboard<T> = await response.json();
       if (signal.aborted) return;
       if (!Array.isArray(data.groups) || typeof data.memberships !== "string")
@@ -53,34 +129,53 @@ export function watchStudentDashboard<T extends { refreshInMs?: number }>(
       if ("unchanged" in data) {
         if (data.unchanged !== true || data.memberships !== known)
           throw new Error();
-        revision = data.membershipRevision;
+        checked(data);
         update(data.groups);
         return;
       }
       if (data.tests !== null && !Array.isArray(data.tests)) throw new Error();
-      if (data.tests) {
-        cancelTimer?.();
-        cancelTimer = scheduleTestRefresh(data.tests, () => refresh(true));
+      if (data.tests === null) retry();
+      else {
+        // Javob yo‘lda bo‘lgan vaqtni ikkinchi marta kutmaymiz.
+        const delay = nextTestRefresh(data.tests);
+        due = started + delay;
+        wallDue = wallStarted + delay;
+        lastChange = performance.now();
+        checked(data);
       }
-      memberships = data.tests ? data.memberships : undefined;
-      revision = data.tests ? data.membershipRevision : undefined;
       update(data.groups, data.tests);
     } catch {
       if (!signal.aborted) {
-        memberships = undefined;
-        revision = undefined;
         failed();
+        retry();
       }
     } finally {
+      window.clearTimeout(timeout);
       if (active === controller) active = undefined;
     }
   }
 
   function wake() {
-    if (!active && !document.hidden && navigator.onLine) void refresh();
+    if (paused()) {
+      window.clearTimeout(timer);
+      active?.abort();
+      active = undefined;
+      lastWake = -Infinity;
+      if (!navigator.onLine) failed(true);
+      return;
+    }
+    if (active || (performance.now() - lastWake < 2000 && remaining() > 0))
+      return;
+    lastWake = performance.now();
+    void refresh();
+  }
+  function restored(event: PageTransitionEvent) {
+    if (event.persisted) wake();
   }
   document.addEventListener("visibilitychange", wake);
   window.addEventListener("online", wake);
+  window.addEventListener("offline", wake);
+  window.addEventListener("pageshow", restored);
   return {
     refresh,
     // Ariza javobi va profil xabari istalgan tartibda kelishi mumkin.
@@ -92,9 +187,11 @@ export function watchStudentDashboard<T extends { refreshInMs?: number }>(
     stop() {
       stopped = true;
       active?.abort();
-      cancelTimer?.();
+      window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("online", wake);
+      window.removeEventListener("offline", wake);
+      window.removeEventListener("pageshow", restored);
     },
   };
 }

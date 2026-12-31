@@ -3,6 +3,7 @@ import {
   checkedFirestoreRows,
   firestore,
   firestoreRows,
+  scheduleChange,
   writeConflict,
 } from "./groups";
 import type { Env } from "./auth";
@@ -633,6 +634,7 @@ export async function handleTest(
       transaction,
       writes: [
         usageChange(root, teacherId),
+        scheduleChange(`${root}/groups/${draft.groupId}`),
         event.write,
         {
           currentDocument: { exists: false },
