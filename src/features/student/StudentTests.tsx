@@ -14,6 +14,8 @@ import {
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 import type { Attempt } from "./TakeTest";
 import { kindLabels, type TestKind } from "../../shared/testKind";
+import { StartDialog } from "./StartDialog";
+import { matchesPreview, type StartPreview } from "./startPreview";
 
 const noticeLabels = {
   result: "Yangi natija",
@@ -69,30 +71,22 @@ const permissionLabel = {
 };
 const actions = { open: "Boshlash", resume: "Davom ettirish", done: "Natija" };
 
-interface Preview {
-  availableMs: number;
-  closesAt: string;
-  timingMode: StudentTest["timingMode"];
-  scorePolicy: ScorePolicy;
-  permissionType?: StudentTest["permissionType"];
-  expiresAt?: string;
-}
-
-function startMessage(test: StudentTest, details: string, preview: Preview) {
-  const seconds = Math.ceil(preview.availableMs / 1000);
-  const time = seconds >= 60 ? [Math.floor(seconds / 60) + " daqiqa"] : [];
-  if (seconds % 60) time.push((seconds % 60) + " soniya");
-  const note =
-    preview.permissionType && preview.expiresAt
-      ? `${permissionLabel[preview.permissionType]} uchun bir martalik ruxsat ishlatiladi. ${new Date(preview.expiresAt).toLocaleString()} gacha boshlasangiz, to‘liq vaqt beriladi.`
-      : preview.timingMode === "full"
-        ? "Kirish yopilgandan keyin ham davom eta olasiz."
-        : `Test eng kechi ${new Date(preview.closesAt).toLocaleString()} da tugaydi. Kechroq boshlasangiz, vaqt qisqarishi mumkin.`;
-  const retake =
-    preview.permissionType === "retake"
-      ? "\nFaqat e’lon qilingan ballar hisobga olinadi. Hali e’lon qilinmagan urinish arxivga o‘tadi va hisobga kirmaydi."
-      : "";
-  return `"${test.title}" boshlansinmi?\n${details}\n${questionCountLabel(test.questionCount)}\nHozir boshlasangiz, taxminan ${time.join(" ")} vaqtingiz bo'ladi.\n${note}\nYakuniy baholash tartibi — ${scoreLabels[preview.scorePolicy]}.${retake}`;
+async function readStartPreview(path: string, test: StudentTest) {
+  const response = await api(path + "&preview=1", { method: "POST" });
+  const receivedAt = performance.now();
+  const preview = await response.json();
+  if (!response.ok)
+    return { error: preview.error || "Test shartlarini olib bo‘lmadi." };
+  if (preview.alreadyStarted)
+    return {
+      error: "Test allaqachon boshlangan. Ro‘yxatdan joriy urinishni oching.",
+    };
+  if (!matchesPreview(test, preview))
+    return {
+      error:
+        "Test shartlari yoki ruxsat o‘zgardi. Yangilangan ro‘yxatni tekshiring.",
+    };
+  return { test, preview, receivedAt };
 }
 
 export function StudentTests({
@@ -111,6 +105,11 @@ export function StudentTests({
   onStart: (data: Attempt | Result, details: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<{
+    test: StudentTest;
+    preview: StartPreview;
+    receivedAt: number;
+  } | null>(null);
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
 
@@ -124,39 +123,28 @@ export function StudentTests({
     ...(tests?.map((t) => t.groupId) ?? []),
   ]);
 
-  async function start(test: StudentTest, resultOnly = false) {
+  async function start(test: StudentTest, action?: "result" | StartPreview) {
+    if (busy) return;
+    setReview(null);
     setBusy(true);
     setError("");
     try {
       const details = identify(test.id, test);
       const path = `/api/student/attempt?testId=${test.id}`;
+      const resultOnly = action === "result";
       const starting = test.state === "open" && !resultOnly;
       const attemptId = starting ? undefined : test.attemptId;
-      let revision: string | undefined;
-      if (starting) {
-        const response = await api(path + "&preview=1", { method: "POST" });
-        const preview = await response.json();
-        if (!response.ok) {
-          setError(preview.error);
+      const revision =
+        typeof action === "object" ? action.startRevision : undefined;
+      if (starting && !revision) {
+        const info = await readStartPreview(path, test);
+        if ("error" in info) {
+          setError(info.error);
           refresh();
           return;
         }
-        if (preview.permissionId !== test.permissionId) {
-          setError(
-            "Ruxsat o‘zgardi yoki muddati tugadi. Yangilangan ro‘yxatni tekshiring.",
-          );
-          refresh();
-          return;
-        }
-        if (preview.alreadyStarted) {
-          setError(
-            "Test allaqachon boshlangan. Ro‘yxatdan joriy urinishni oching.",
-          );
-          refresh();
-          return;
-        }
-        if (!confirm(startMessage(test, details, preview))) return;
-        revision = preview.startRevision;
+        setReview(info);
+        return;
       }
       if (!attemptId && !revision) {
         setError("Test holati o‘zgardi. Testlarni yangilang.");
@@ -177,7 +165,11 @@ export function StudentTests({
       });
       const data = await response.json();
       if (response.ok && data.testId === test.id) return onStart(data, details);
-      setError(data.error || "Test mos kelmadi. Ro‘yxatni yangilang.");
+      setError(
+        starting && response.status === 412
+          ? "Test shartlari, ruxsat yoki urinish o‘zgardi. Shartlarni qayta tekshiring."
+          : data.error || "Test mos kelmadi. Ro‘yxatni yangilang.",
+      );
       refresh();
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
@@ -198,7 +190,25 @@ export function StudentTests({
       >
         Testlarni yangilash
       </button>
-      {error && <p>{error}</p>}
+      {error && <p role="alert">{error}</p>}
+      {review && (
+        <StartDialog
+          preview={review.preview}
+          receivedAt={review.receivedAt}
+          details={identify(review.test.id, review.test)}
+          changed={
+            !matchesPreview(
+              tests?.find((test) => test.id === review.test.id),
+              review.preview,
+            )
+          }
+          onBack={(reload) => {
+            setReview(null);
+            if (reload) refresh();
+          }}
+          onConfirm={() => start(review.test, review.preview)}
+        />
+      )}
       {loadError && <p role="alert">{loadError}</p>}
       {!tests && !loadError && <p>Yuklanmoqda...</p>}
       {tests?.length === 0 && !loadError && <p>Hozircha test yo'q</p>}
@@ -241,7 +251,7 @@ export function StudentTests({
             {(test.state === "open" ||
               test.state === "resume" ||
               test.state === "done") && (
-              <button disabled={busy} onClick={() => start(test)}>
+              <button aria-disabled={busy} onClick={() => start(test)}>
                 {test.permissionType
                   ? permissionLabel[test.permissionType]
                   : test.finalizing
@@ -250,7 +260,7 @@ export function StudentTests({
               </button>
             )}
             {test.state === "open" && test.attemptId && (
-              <button disabled={busy} onClick={() => start(test, true)}>
+              <button disabled={busy} onClick={() => start(test, "result")}>
                 Natija
               </button>
             )}

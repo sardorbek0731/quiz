@@ -7,7 +7,11 @@ import { readRegradeBlock, regradeBlock, regradePath } from "./regradeGuard";
 import { testKindOf, usageGate } from "./questionUsage";
 import { studentScores } from "./finalScore";
 import { studentResult } from "./studentResult";
-import { analysisLocked, lockedMessage } from "./analysisPolicy";
+import {
+  analysisLocked,
+  analysisModeOf,
+  lockedMessage,
+} from "./analysisPolicy";
 import {
   isReleased,
   preserveRound,
@@ -20,6 +24,7 @@ import {
   attemptNumberOf,
   historyPageOf,
   currentGrade,
+  gradeRequirements,
   scorePolicyOf,
   validGrade,
   list,
@@ -451,29 +456,51 @@ export async function startAttempt(
     if (window === "scheduled") return fail("Test hali ochilmagan");
     if (!permission && window !== "open") return fail("Test yopilgan");
     const mode = permission ? "full" : timingMode(test);
-    const deadline = initialDeadline(test, mode, now);
+    // Eski testlarda bitta sozlama ikkala tartibni ham boshqaradi.
+    const legacy = test.shuffle?.booleanValue ?? true;
+    const mixQuestions = test.shuffleQuestions?.booleanValue ?? legacy;
+    const mixOptions = test.shuffleOptions?.booleanValue ?? legacy;
     if (preview) {
       if (permission) {
         const block = await readRegradeBlock(env, regradePath(root, testId));
         if (block) return fail(block.error, block.status);
       }
-      return Response.json({
-        startRevision: revision,
-        scorePolicy: scorePolicyOf(test),
-        availableMs: deadline - now,
-        timingMode: mode,
-        closesAt: test.closesAt.timestampValue,
-        retake: permission?.type.stringValue === "retake",
-        permissionType: permission?.type.stringValue,
-        permissionId: permission?.permissionId.stringValue,
-        expiresAt: permission?.expiresAt.timestampValue,
-      });
+      const checkedAt = Date.now();
+      const closesAt = test.closesAt.timestampValue!;
+      const expiresAt = permission?.expiresAt.timestampValue;
+      const entryRemainingMs = Date.parse(expiresAt ?? closesAt) - checkedAt;
+      if (entryRemainingMs <= 0) return staleAttempt();
+      // Kirish muddati va ishlash vaqti boshqa-boshqa. Shartlar uchun
+      // savollar va javoblar kalitini o‘qimaymiz.
+      return Response.json(
+        {
+          testId,
+          groupId: test.groupId.stringValue,
+          title: test.title.stringValue,
+          testKind: testKindOf(test),
+          questionCount: gradeRequirements(test).total,
+          duration: Number(test.duration.integerValue),
+          shuffleQuestions: mixQuestions,
+          shuffleOptions: mixOptions,
+          results: test.results?.stringValue ?? "afterClose",
+          analysisMode: analysisModeOf(test),
+          scorePolicy: scorePolicyOf(test),
+          startRevision: revision,
+          entryRemainingMs,
+          availableMs: initialDeadline(test, mode, checkedAt) - checkedAt,
+          timingMode: mode,
+          closesAt,
+          retake: permission?.type.stringValue === "retake",
+          previousAttemptId: existing && attemptIdOf(existing.fields),
+          permissionType: permission?.type.stringValue,
+          permissionId: permission?.permissionId.stringValue,
+          expiresAt,
+        },
+        { headers: { "Cache-Control": "private, no-store" } },
+      );
     }
 
-    // Eski testlarda bitta sozlama ikkala tartibni ham boshqaradi.
-    const legacy = test.shuffle?.booleanValue ?? true;
-    const mixQuestions = test.shuffleQuestions?.booleanValue ?? legacy;
-    const mixOptions = test.shuffleOptions?.booleanValue ?? legacy;
+    const deadline = initialDeadline(test, mode, now);
     const ordered = mixQuestions ? shuffled(questions) : questions;
     const order = ordered.map((q) => {
       const options = list(q.options);

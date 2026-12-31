@@ -1,0 +1,73 @@
+.start-dialog {
+  margin: auto;
+  width: min(38rem, 94vw);
+  max-height: 92dvh;
+  border: 0;
+  border-radius: 0.8rem;
+  color: #172642;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.start-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.start-dialog::backdrop {
+  background: rgb(13 25 46 / 55%);
+}
+
+.start-terms {
+  padding: 1.25rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.start-terms > p {
+  color: #475773;
+  font-size: 0.9rem;
+  margin-bottom: 0.5rem;
+}
+
+.start-terms section {
+  margin-top: 1rem;
+}
+
+.start-terms ul {
+  padding-left: 1.25rem;
+}
+
+.start-terms :is(section p, li) {
+  margin-top: 0.35rem;
+}
+
+.start-dialog footer {
+  padding: 0.8rem 1rem;
+  background: #edf4ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.start-dialog [role="alert"] {
+  color: #902815;
+}
+
+.start-dialog button {
+  margin: 0.6rem 0.5rem 0 0;
+  min-height: 44px;
+  padding: 0.45rem 0.8rem;
+  font: inherit;
+  color: #163669;
+  background: white;
+  border: 1px solid #87a1c4;
+  border-radius: 0.45rem;
+}
+
+.start-dialog button:last-child:enabled {
+  background: #154f9e;
+  color: white;
+}
+
+.start-dialog button:disabled {
+  opacity: 0.6;
+}
