@@ -442,6 +442,17 @@ async function openAttempt(
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const syncing = params.has("sync") && !params.has("result");
+  const checkingFinish = params.has("checkFinish");
+  if (
+    checkingFinish &&
+    (!syncing ||
+      params.has("resume") ||
+      !validChangeId(request.headers.get("X-Previous-Window")) ||
+      !validChangeId(request.headers.get("X-Attempt-Window")) ||
+      request.headers.get("X-Previous-Window") ===
+        request.headers.get("X-Attempt-Window"))
+  )
+    return staleAttempt();
   const resuming = params.has("resume") && !syncing && !params.has("result");
   const together = syncing || resuming || !!requestId;
   const path = `${root}/attempts/${testId}_${uid}`;
@@ -540,7 +551,7 @@ async function openAttempt(
     // Takror kelgan tasdiq hatto shu qurilmadagi yangi oynani almashtirmaydi.
     if (switching) return staleAttempt();
   } else if (switching && attempt) {
-    if (!resuming || !windowId) return windowChanged();
+    if ((!resuming && !checkingFinish) || !windowId) return windowChanged();
     const previous = attempt.windowId?.stringValue;
     if (request.headers.get("X-Previous-Window") !== (previous ?? null))
       return windowChanged(previous);
@@ -701,6 +712,13 @@ async function openAttempt(
   const deadline = attemptDeadline(test, attempt);
   let remaining = deadline - Date.now();
   if (attempt.status.stringValue !== "active" || remaining <= 0) {
+    if (
+      checkingFinish &&
+      switching &&
+      attempt.status.stringValue === "active" &&
+      !gradingDue(test, attempt, Date.now())
+    )
+      return fail("Oxirgi javoblar tekshirilmoqda.", 425);
     if (replay) return fail("Urinish vaqti tugadi. Natijani tekshiring.", 409);
     return finishAttempt(request, env, uid, "expired", attemptId);
   }
@@ -738,6 +756,7 @@ async function openAttempt(
       deadline,
     );
     if (moved.status === 404) return fail("Test topilmadi", 404);
+    if (checkingFinish && !moved.ok) return readUnavailable();
     if (!moved.ok)
       return moved.status === 409 ||
         moved.status === 400 ||
@@ -750,8 +769,14 @@ async function openAttempt(
       return finishAttempt(request, env, uid, "expired", attemptId);
   }
 
-  const clock = { testId, attemptId, remaining };
-  const attemptVersion = syncing ? existing?.updateTime : undefined;
+  const clock = {
+    testId,
+    attemptId,
+    remaining,
+    ...(checkingFinish && { windowId }),
+  };
+  const attemptVersion =
+    syncing && !checkingFinish ? existing?.updateTime : undefined;
   // Versiya faqat javoblarni takror yubormaslik uchun. Vaqt, a’zolik va
   // qurilma har bir so‘rovda yuqorida qaytadan tekshiriladi.
   if (

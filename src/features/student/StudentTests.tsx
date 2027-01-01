@@ -182,11 +182,11 @@ export function StudentTests({
           refresh();
           return;
         }
-        const response = await api(path + "&result=1", {
-          method: "POST",
-          headers: { "X-Attempt-Id": test.attemptId },
+        const reply = await entry.post(path + "&result=1", {
+          "X-Attempt-Id": test.attemptId,
         });
-        const data = await response.json();
+        if (!reply) return;
+        const { response, data } = reply;
         if (
           response.ok &&
           data.finished &&

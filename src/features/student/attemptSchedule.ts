@@ -5,17 +5,22 @@ export function watchAttempt({
   display,
   replay,
   sync,
+  recovering,
 }: {
   remaining: () => number;
   display: (ms: number) => void;
   replay: (urgent: boolean) => void;
   sync: () => Promise<boolean>;
+  recovering?: () => boolean;
 }) {
   let lastSync = performance.now();
   let lastReplay = -Infinity;
   let syncing = false;
   let due = false;
   let expired = false;
+  let retryAt = 0;
+  let delay = 1000;
+  let checking = false;
 
   function update(wake = false) {
     const now = performance.now();
@@ -34,15 +39,41 @@ export function watchAttempt({
       replay(urgent);
     }
     if (syncing) return;
-    if (!wake && !due && now - lastSync < (left < 60000 ? 5000 : 30000)) return;
+    const needsCheck = !!recovering?.();
+    if (needsCheck && !checking) {
+      retryAt = 0;
+      delay = 1000;
+    }
+    checking = needsCheck;
+    if (
+      !wake &&
+      !due &&
+      (retryAt
+        ? now < retryAt
+        : !needsCheck && now - lastSync < (left < 60000 ? 5000 : 30000))
+    )
+      return;
     syncing = true;
     due = false;
-    void sync().then((completed) => {
-      // Yozuv sababli o‘tkazib yuborilgan so‘rov to‘liq davrni kutmaydi.
-      if (!completed) due = true;
-      if (completed) lastSync = performance.now();
-      syncing = false;
-    });
+    void sync().then(
+      (completed) => {
+        // Yozuv sababli o‘tkazib yuborilgan so‘rov to‘liq davrni kutmaydi.
+        if (!completed) due = true;
+        if (completed) {
+          lastSync = performance.now();
+          retryAt = 0;
+          delay = 1000;
+        }
+        syncing = false;
+      },
+      () => {
+        // Uzoq uzilishda so‘rovlar tezligini pasaytiramiz.
+        retryAt =
+          performance.now() + Math.min(delay, left < 60000 ? 5000 : 15000);
+        delay = Math.min(delay * 2, 15000);
+        syncing = false;
+      },
+    );
   }
 
   const online = () => update(true);

@@ -117,12 +117,63 @@ async function session(t) {
     doc,
     create,
     resume,
+    checkFinish(next, previous = original, device = "phone") {
+      const r = request(next, undefined, "POST", "&sync=1&checkFinish=1");
+      r.headers.set("X-Previous-Window", previous);
+      r.headers.set("X-Device", device);
+      return startAttempt(r, env, "a");
+    },
     sync,
     answer,
     finish,
     leave,
   };
 }
+
+test("checking an uncertain submission fences delayed requests once and preserves the deadline", async (t) => {
+  const f = await session(t);
+  const next = crypto.randomUUID();
+  const { revision } = await ok(await f.answer(f.original));
+  f.at("10:29");
+  const recovered = await ok(await f.checkFinish(next));
+  assert.equal(recovered.remaining, 11 * minute);
+  assert.equal(recovered.windowId, next);
+  assert.deepEqual(recovered.answers[f.attempt.questions[0].id], ["b"]);
+  assert.equal(recovered.answerRevisions[f.attempt.questions[0].id], revision);
+  const stamp = f.doc().updateTime;
+  assert.deepEqual(await ok(await f.checkFinish(next)), recovered);
+  await blocked(await f.finish(f.original, recovered.answerRevisions));
+  await blocked(await f.answer(f.original));
+  assert.equal(f.doc().updateTime, stamp);
+  assert.equal(
+    (await ok(await f.finish(next, recovered.answerRevisions))).score,
+    1,
+  );
+});
+
+test("lost finish acknowledgement returns the result without writing again", async (t) => {
+  const f = await session(t);
+  const result = await ok(await f.finish(f.original));
+  const stamp = f.doc().updateTime;
+  assert.deepEqual(await ok(await f.checkFinish(crypto.randomUUID())), result);
+  assert.equal(f.doc().updateTime, stamp);
+});
+
+test("recovery cannot replace another window, switch devices or claim expired time", async (t) => {
+  const f = await session(t);
+  const next = crypto.randomUUID(),
+    stamp = f.doc().updateTime;
+  assert.equal((await f.checkFinish(next, f.original, "tablet")).status, 409);
+  assert.equal((await f.checkFinish(next, "bad")).status, 412);
+  assert.equal((await f.checkFinish(f.original)).status, 412);
+  await blocked(await f.checkFinish(next, crypto.randomUUID()));
+  f.at("10:40", 1000);
+  assert.equal((await f.checkFinish(next)).status, 425);
+  assert.equal(f.doc().updateTime, stamp);
+  await ok(await f.answer(f.original));
+  f.at("10:41");
+  assert.equal((await ok(await f.checkFinish(next))).score, 1);
+});
 
 async function blocked(response) {
   assert.equal(response.status, 409);

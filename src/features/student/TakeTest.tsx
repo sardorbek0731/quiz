@@ -8,6 +8,16 @@ import { FinalScore } from "./StudentResult";
 
 const connectionError = "Server bilan bog'lanib bo'lmadi";
 
+function validResult(data: Result, attempt: Attempt) {
+  return (
+    data?.finished === true &&
+    data.attemptId === attempt.attemptId &&
+    data.testId === attempt.testId &&
+    data.total === attempt.questions.length &&
+    (data.score === null || Number.isFinite(data.score))
+  );
+}
+
 export interface Attempt extends StudentScores {
   testId: string;
   windowId: string;
@@ -52,7 +62,10 @@ export function TakeTest({
   }, []);
   const [view, setView] = useState(buffer.view);
   const { answers, waiting, conflicts } = view;
-  const [finishing, setFinishing] = useState(false);
+  const [submission, setSubmission] = useState<"idle" | "sending" | "checking">(
+    "idle",
+  );
+  const finishing = submission !== "idle";
   const [remoteChange, setRemoteChange] = useState(false);
   const [saving, setSaving] = useState(0);
   const [finishError, setFinishError] = useState("");
@@ -76,10 +89,11 @@ export function TakeTest({
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [buffer, stopped, unsaved, otherWindow, moved]);
-  const [headers] = useState(() => ({
+  const headers = useRef({
     "X-Attempt-Id": attempt.attemptId,
     "X-Attempt-Window": attempt.windowId,
-  }));
+  });
+  const recovery = useRef<string | undefined>(undefined);
   const [requests] = useState(() => attemptRequests(api));
   const active = useRef(true);
   useEffect(() => {
@@ -97,13 +111,19 @@ export function TakeTest({
   // Versiya faqat barcha savollar bo‘yicha olingan nusxaga tegishli.
   const sync = useCallback(
     async (read: ReadAttempt, questionId?: string) => {
-      const known = !questionId && version.current;
+      const next = recovery.current;
+      const known = !questionId && !next && version.current;
       const { response, data } = await read(
-        `/api/student/attempt?testId=${attempt.testId}&sync=1`,
+        `/api/student/attempt?testId=${attempt.testId}&sync=1` +
+          (next ? "&checkFinish=1" : ""),
         {
           method: "POST",
           headers: {
-            ...headers,
+            ...headers.current,
+            ...(next && {
+              "X-Previous-Window": headers.current["X-Attempt-Window"],
+              "X-Attempt-Window": next,
+            }),
             ...(known && { "X-Attempt-Version": known }),
           },
         },
@@ -112,12 +132,37 @@ export function TakeTest({
       if (data.code === "WINDOW_CHANGED") return setOtherWindow(true);
       if (data.code === "DEVICE_CHANGED") return setMoved(true);
       if (response.status === 404) return setCancelled(true);
-      if (data.code === "GRADE_REVIEW") return setFinishError(data.error);
+      if (data.code === "GRADE_REVIEW") {
+        if (next) {
+          recovery.current = undefined;
+          setSubmission("idle");
+        }
+        return setFinishError(data.error);
+      }
       if (!response.ok) throw new Error();
       if (!active.current) return;
-      if (data.attemptId !== attempt.attemptId) return setStale(true);
+      if (data.attemptId !== attempt.attemptId) throw new Error();
       if ("finished" in data) {
+        if (!validResult(data, attempt)) throw new Error();
         return onFinish({ ...data, ...buffer.complete() });
+      }
+      if (!Number.isFinite(data.remaining) || data.remaining < 0)
+        throw new Error();
+      if (next) {
+        if (
+          data.testId !== attempt.testId ||
+          data.windowId !== next ||
+          !data.answers ||
+          !data.answerRevisions ||
+          !data.remaining
+        )
+          throw new Error();
+        headers.current["X-Attempt-Window"] = next;
+        recovery.current = undefined;
+        setSubmission("idle");
+        setFinishError(
+          "Test hali faol. Javoblarni tekshirib, qayta yakunlashingiz mumkin.",
+        );
       }
       if (!questionId) {
         end.current = performance.now() + data.remaining;
@@ -145,7 +190,7 @@ export function TakeTest({
   );
 
   async function finish() {
-    setFinishing(true);
+    setSubmission("sending");
     setFinishError("");
     try {
       await requests.run("finish", async (read) => {
@@ -155,7 +200,7 @@ export function TakeTest({
             method: "PATCH",
             headers: {
               "Content-Type": "application/json",
-              ...headers,
+              ...headers.current,
             },
             body: JSON.stringify({ answerRevisions: view.answerRevisions }),
           },
@@ -173,16 +218,29 @@ export function TakeTest({
           );
           return;
         }
-        if (!response.ok) throw new Error();
-        if (active.current && data.attemptId === attempt.attemptId) {
+        if (
+          !response.ok &&
+          response.status < 500 &&
+          ![408, 425, 429].includes(response.status)
+        )
+          return setFinishError(data.error || "Server yakunlashni rad etdi.");
+        if (!response.ok || !validResult(data, attempt)) throw new Error();
+        if (active.current) {
           buffer.clear();
           onFinish(data);
         }
       });
     } catch {
-      setFinishError("Yakunlab bo'lmadi, qayta urinib ko'ring");
+      // PATCH takrorlanmaydi. Faol urinishda eski so‘rov kechikib kelsa,
+      // yangi oyna raqami uni javoblarni tahrirlashdan oldin to‘xtatadi.
+      recovery.current = crypto.randomUUID();
+      setSubmission("checking");
+      version.current = undefined;
+      setFinishError(
+        "Yakunlash tasdig‘i kelmadi. Test holati avtomatik tekshirilmoqda.",
+      );
     } finally {
-      setFinishing(false);
+      if (!recovery.current) setSubmission("idle");
     }
   }
 
@@ -192,7 +250,7 @@ export function TakeTest({
       if (!document.hidden) return;
       api(`/api/student/leave?testId=${attempt.testId}`, {
         method: "POST",
-        headers,
+        headers: headers.current,
         keepalive: true,
       }).catch(() => {});
     }
@@ -225,7 +283,7 @@ export function TakeTest({
                   method: "PUT",
                   headers: {
                     "Content-Type": "application/json",
-                    ...headers,
+                    ...headers.current,
                   },
                   body: JSON.stringify(change),
                 },
@@ -283,10 +341,11 @@ export function TakeTest({
         if (ids.length && !closed.current)
           void requests.replay(ids, save, urgent);
       },
+      recovering: () => !!recovery.current,
       sync: () =>
-        requests.run("sync", sync).catch(() => {
-          setFinishError(connectionError);
-          return true;
+        requests.run("sync", sync).catch((error) => {
+          if (!recovery.current) setFinishError(connectionError);
+          throw error;
         }),
     });
   }, [attempt.remaining, buffer, requests, save, sync, stopped, onStopped]);
@@ -482,8 +541,9 @@ export function TakeTest({
       >
         Testni yakunlash
       </button>
-      {finishError && <p>{finishError}</p>}
-      <button disabled={unsaved || finishing} onClick={onExit}>
+      {finishing && !finishError && <p role="status">Test yakunlanmoqda…</p>}
+      {finishError && <p role="alert">{finishError}</p>}
+      <button disabled={unsaved || submission === "sending"} onClick={onExit}>
         Orqaga
       </button>
     </div>

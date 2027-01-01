@@ -501,6 +501,26 @@ function browserClock(t) {
   };
 }
 
+test("a failed server check backs off and returns to the normal interval after recovery", async (t) => {
+  const tick = browserClock(t);
+  const calls = [];
+  const stop = watchAttempt({
+    remaining: () => 120000,
+    display() {},
+    replay() {},
+    recovering: () => calls.length === 0,
+    async sync() {
+      calls.push(performance.now());
+      if (calls.length <= 3) throw new Error("503");
+      return true;
+    },
+  });
+  for (const ms of [0, 500, 500, 1500, 500, 3500, 500, 29500, 500])
+    await tick(ms);
+  assert.deepEqual(calls, [0, 1000, 3000, 7000, 37000]);
+  stop();
+});
+
 test("the clock runs offline and wakes up on every reconnect and visible tab", async (t) => {
   const tick = browserClock(t);
   const calls = [];
