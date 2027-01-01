@@ -45,6 +45,12 @@ export async function writeConflict(response: Response) {
   );
 }
 
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+function managementRevision(fields: GradeDoc["fields"]) {
+  return fields.managementRevision === undefined
+    ? 0
+    : Number(fields.managementRevision.integerValue);
+}
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const newCode = () =>
@@ -90,7 +96,7 @@ export async function createGroup(
   }
 
   const requestId = body?.requestId;
-  const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+
   if (typeof requestId !== "string" || !uuid.test(requestId))
     return Response.json(
       { error: "Yaratish so‘rovi aniqlanmadi. Sahifani yangilang." },
@@ -150,7 +156,10 @@ export async function createGroup(
       ],
     }).catch(() => null);
     if (saved?.ok)
-      return Response.json({ id, name, code, joinOpen: true }, { status: 201 });
+      return Response.json(
+        { id, name, code, joinOpen: true, revision: 0 },
+        { status: 201 },
+      );
 
     const outcome = await read(receipt);
     if (outcome?.missing && saved && (await writeConflict(saved))) continue;
@@ -184,6 +193,7 @@ export async function createGroup(
         name: current.name.stringValue,
         code: current.code.stringValue,
         joinOpen: current.joinOpen.booleanValue,
+        revision: managementRevision(current),
         resumed: true,
       },
       { status: 201 },
@@ -210,14 +220,7 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
   }
 
   const rows = await firestoreRows<{
-    document?: {
-      name: string;
-      fields: {
-        name: { stringValue: string };
-        code: { stringValue: string };
-        joinOpen: { booleanValue: boolean };
-      };
-    };
+    document?: GradeDoc;
   }>(response);
 
   return Response.json(
@@ -229,6 +232,7 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
               name: document.fields.name.stringValue,
               code: document.fields.code.stringValue,
               joinOpen: document.fields.joinOpen.booleanValue,
+              revision: managementRevision(document.fields),
             },
           ]
         : [],
@@ -246,87 +250,137 @@ export async function updateGroup(
   const id = new URL(request.url).searchParams.get("id") ?? "";
   if (!/^[0-9a-f-]{36}$/.test(id)) return notFound();
 
-  const root = rootOf(env);
-  const found = await firestore(env, "batchGet", {
-    documents: [`${root}/groups/${id}`],
-  });
-  if (!found.ok) throw new Error("Firestore o'qilmadi");
-  const [row] = (await found.json()) as {
-    found?: {
-      name: string;
-      updateTime: string;
-      fields: Record<string, { stringValue: string; booleanValue: boolean }>;
-    };
-  }[];
-  const group = row.found;
-  if (group?.fields.teacherId.stringValue !== teacherId) return notFound();
-
-  const body = (await request.json().catch(() => null)) as {
-    expectedCode?: unknown;
-    expectedOpen?: unknown;
-    joinOpen?: unknown;
-    newCode?: unknown;
-  } | null;
-
-  const oldCode = group.fields.code.stringValue;
+  const body = (await request.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
   const conflict = () =>
     Response.json(
       { error: "Guruh o‘zgargan. Ro‘yxatni yangilab, qayta tekshiring." },
       { status: 409 },
     );
+  const unavailable = () =>
+    Response.json(
+      { error: "O‘zgarish tasdiqlanmadi. Guruh holatini qayta tekshiring." },
+      { status: 503 },
+    );
+  const revision = body?.revision;
   if (
-    body?.expectedCode !== oldCode ||
-    body?.expectedOpen !== group.fields.joinOpen.booleanValue
+    typeof revision !== "number" ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0 ||
+    revision >= Number.MAX_SAFE_INTEGER
   )
     return conflict();
-  if ((body?.newCode === true) === (typeof body?.joinOpen === "boolean"))
+  const oldCode = body?.expectedCode,
+    open = body?.expectedOpen;
+  const rotate = body?.newCode === true;
+  if (
+    typeof oldCode !== "string" ||
+    !/^[A-Z2-9]{6}$/.test(oldCode) ||
+    typeof open !== "boolean" ||
+    typeof body?.requestId !== "string" ||
+    !uuid.test(body.requestId) ||
+    (rotate
+      ? body.joinOpen !== undefined
+      : body.newCode !== undefined || body.joinOpen !== !open)
+  )
     return Response.json({ error: "Amal noto‘g‘ri." }, { status: 400 });
-  let code = oldCode;
-  if (body.newCode === true) {
-    do code = newCode();
-    while (code === oldCode);
-  }
-  const joinOpen =
-    typeof body?.joinOpen === "boolean"
-      ? body.joinOpen
-      : group.fields.joinOpen.booleanValue;
-
-  const writes: unknown[] = [
-    {
-      update: {
-        name: group.name,
-        fields: {
-          code: { stringValue: code },
-          joinOpen: { booleanValue: joinOpen },
+  const root = rootOf(env);
+  const paths = [root + "/groups/" + id, root + "/codes/" + oldCode];
+  const operation = [body.requestId, oldCode, open, rotate].join(":");
+  // The last operation confirms a lost reply. Older requests can never run on a later revision.
+  let remaining = 3;
+  while (true) {
+    const rows = await firestore(env, "batchGet", {
+      documents: paths,
+      newTransaction: { readWrite: {} },
+    })
+      .then(firestoreRows<DocumentRow>)
+      .catch(() => []);
+    const transaction = rows[0]?.transaction;
+    if (!transaction) return unavailable();
+    let committed = false;
+    try {
+      const checked = orderedDocuments(paths, rows);
+      if (!checked) return unavailable();
+      const group = checked[0].found,
+        mapping = checked[1].found;
+      if (!group || group.fields.teacherId?.stringValue !== teacherId)
+        return notFound();
+      const fields = group.fields;
+      const current = managementRevision(fields);
+      const code = fields.code?.stringValue,
+        joinOpen = fields.joinOpen?.booleanValue;
+      if (
+        current === revision + 1 &&
+        fields.lastManagement?.stringValue === operation &&
+        code &&
+        typeof joinOpen === "boolean"
+      )
+        return Response.json({ code, joinOpen, revision: current });
+      if (current !== revision || code !== oldCode || joinOpen !== open)
+        return conflict();
+      if (
+        !mapping?.updateTime ||
+        mapping.fields.groupId?.stringValue !== id ||
+        !group.updateTime
+      )
+        return Response.json(
+          { error: "Guruh kodi mos emas. O‘zgarish saqlanmadi." },
+          { status: 409 },
+        );
+      if (!remaining) return unavailable();
+      remaining--;
+      const next: { code: string; joinOpen: boolean; revision: number } = {
+        code: rotate ? newCode() : code,
+        joinOpen: rotate ? open : !open,
+        revision: revision + 1,
+      };
+      if (rotate && next.code === oldCode) continue;
+      const updates = {
+        code: { stringValue: next.code },
+        joinOpen: { booleanValue: next.joinOpen },
+        managementRevision: { integerValue: String(next.revision) },
+        lastManagement: { stringValue: operation },
+      };
+      const writes: unknown[] = [
+        {
+          update: { name: group.name, fields: updates },
+          updateMask: { fieldPaths: Object.keys(updates) },
+          currentDocument: { updateTime: group.updateTime },
         },
-      },
-      updateMask: { fieldPaths: ["code", "joinOpen"] },
-      currentDocument: { updateTime: group.updateTime },
-    },
-  ];
-  // Eski kod o'chadi, yangisi yoziladi
-  if (code !== oldCode) {
-    writes.push(
-      { delete: `${root}/codes/${oldCode}` },
-      {
-        update: {
-          name: `${root}/codes/${code}`,
-          fields: { groupId: { stringValue: id } },
-        },
-        currentDocument: { exists: false },
-      },
-    );
+      ];
+      if (rotate)
+        writes.push(
+          // Keep the code reserved without a groupId so old invitations cannot be reused.
+          {
+            update: {
+              name: mapping.name,
+              fields: { retired: { booleanValue: true } },
+            },
+            currentDocument: { updateTime: mapping.updateTime },
+          },
+          {
+            update: {
+              name: root + "/codes/" + next.code,
+              fields: { groupId: { stringValue: id } },
+            },
+            currentDocument: { exists: false },
+          },
+        );
+      const saved = await firestore(env, "commit", {
+        transaction,
+        writes,
+      }).catch(() => null);
+      committed = !!saved?.ok;
+      if (committed) return Response.json(next);
+      if (!saved || !(await writeConflict(saved))) remaining = 0;
+    } finally {
+      if (!committed)
+        await firestore(env, "rollback", { transaction }).catch(() => null);
+    }
   }
-
-  const saved = await firestore(env, "commit", { writes });
-  if (!saved.ok) {
-    if (await writeConflict(saved)) return conflict();
-    return Response.json(
-      { error: "Saqlanmadi, qayta urinib ko'ring" },
-      { status: 500 },
-    );
-  }
-  return Response.json({ code, joinOpen });
 }
 
 export type DocumentRow = {

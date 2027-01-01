@@ -15,6 +15,7 @@ interface Group {
   name: string;
   code: string;
   joinOpen: boolean;
+  revision: number;
 }
 
 export function TeacherPage() {
@@ -101,7 +102,7 @@ export function TeacherPage() {
 
   const [updating, setUpdating] = useState(false);
   async function update(
-    { id, name, code, joinOpen }: Group,
+    { id, name, code, joinOpen, revision }: Group,
     change: { joinOpen?: boolean; newCode?: boolean },
   ) {
     if (
@@ -114,16 +115,36 @@ export function TeacherPage() {
     setUpdating(true);
     setUpdateError("");
     try {
-      const response = await api(`/api/teacher/group?id=${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...change,
-          expectedCode: code,
-          expectedOpen: joinOpen,
-        }),
+      const actor = auth.currentUser;
+      if (!actor || actor !== user) throw Error();
+      const body = JSON.stringify({
+        ...change,
+        requestId: crypto.randomUUID(),
+        revision,
+        expectedCode: code,
+        expectedOpen: joinOpen,
       });
-      const data = await response.json();
+      const send = async () => {
+        const response = await api(`/api/teacher/group?id=${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body,
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = await response.json();
+        if (
+          response.ok &&
+          (data?.revision !== revision + 1 ||
+            !data.code ||
+            typeof data.joinOpen !== "boolean")
+        )
+          throw Error();
+        return { response, data };
+      };
+      const { response, data } = await send().catch((error) => {
+        if (!navigator.onLine || auth.currentUser !== actor) throw error;
+        return send();
+      });
       if (!response.ok) {
         setVersion((v) => v + 1);
         return setUpdateError(data.error);

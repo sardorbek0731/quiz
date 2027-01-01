@@ -15,24 +15,39 @@ test("a stale teacher page cannot rotate a new code or reopen enrollment", async
       "owner",
     )
   ).json();
+  let revision = 0;
   const change = (expectedCode, expectedOpen, patch) =>
     updateGroup(
-      req(id, { expectedCode, expectedOpen, ...patch }, "PATCH"),
+      req(
+        id,
+        {
+          expectedCode,
+          expectedOpen,
+          revision,
+          requestId: crypto.randomUUID(),
+          ...patch,
+        },
+        "PATCH",
+      ),
       env,
       "owner",
     );
   assert.equal((await change(code, true, { joinOpen: false })).status, 200);
   assert.equal((await change(code, true, { newCode: true })).status, 409);
+  revision = 1;
   const rotated = await change(code, false, { newCode: true });
   assert.equal(rotated.status, 200);
   const next = (await rotated.json()).code;
   assert.notEqual(next, code);
-  assert.equal(db.get("codes/" + code), undefined);
+  assert.equal(db.get("codes/" + code).fields.retired.booleanValue, true);
   assert.equal(db.get("codes/" + next).fields.groupId.stringValue, id);
   assert.equal((await change(code, false, { joinOpen: true })).status, 409);
+  revision = 2;
   assert.equal((await change(next, false, { joinOpen: true })).status, 200);
   const rows = await (await listGroups(env, "owner")).json();
-  assert.deepEqual(rows, [{ id, code: next, name: "Sinf", joinOpen: true }]);
+  assert.deepEqual(rows, [
+    { id, code: next, name: "Sinf", joinOpen: true, revision: 3 },
+  ]);
 });
 const { createTeacher } = await import("../worker/users.ts");
 const { registerStudent } = await import("../worker/students.ts");
@@ -511,7 +526,17 @@ test("replaying a creation after code rotation and closure returns live settings
   const f = creation(t);
   const { id, code } = await (await f.create()).json();
   const rotate = await updateGroup(
-    req(id, { expectedCode: code, expectedOpen: true, newCode: true }, "PATCH"),
+    req(
+      id,
+      {
+        expectedCode: code,
+        expectedOpen: true,
+        newCode: true,
+        revision: 0,
+        requestId: crypto.randomUUID(),
+      },
+      "PATCH",
+    ),
     env,
     "owner",
   );
@@ -521,7 +546,13 @@ test("replaying a creation after code rotation and closure returns live settings
       await updateGroup(
         req(
           id,
-          { expectedCode: next, expectedOpen: true, joinOpen: false },
+          {
+            expectedCode: next,
+            expectedOpen: true,
+            joinOpen: false,
+            revision: 1,
+            requestId: crypto.randomUUID(),
+          },
           "PATCH",
         ),
         env,
@@ -533,10 +564,11 @@ test("replaying a creation after code rotation and closure returns live settings
     id,
     name: "Sinf",
     code: next,
+    revision: 2,
     joinOpen: false,
     resumed: true,
   });
-  assert.equal(f.db.get("codes/" + code), undefined);
+  assert.equal(f.db.get("codes/" + code).fields.retired.booleanValue, true);
 });
 for (const lost of ["before", "after", "both"])
   test("interrupted group creation: " + lost, async (t) => {
@@ -569,4 +601,111 @@ test("invalid keys cannot create groups and a code conflict cannot overwrite ano
   assert.equal(group.code, "BBBBBB");
   assert.equal(f.db.get("codes/AAAAAA").fields.groupId.stringValue, "other");
   assert.equal((await f.list()).length, 1);
+});
+
+async function management(t) {
+  const f = creation(t),
+    group = await (await f.create()).json();
+  const command = (patch = { newCode: true }) => ({
+    expectedCode: group.code,
+    expectedOpen: true,
+    revision: 0,
+    requestId: crypto.randomUUID(),
+    ...patch,
+  });
+  const send = (body, owner = "owner") =>
+    updateGroup(req(group.id, body, "PATCH"), env, owner);
+  return { ...f, group, command, send };
+}
+test("close and reopen rejects stale requests without invalidating unrelated schedules", async (t) => {
+  const f = await management(t);
+  const path = "groups/" + f.group.id;
+  f.db.put(path, {
+    ...f.db.get(path).fields,
+    scheduleRevision: { stringValue: "keep" },
+  });
+  const close = f.command({ joinOpen: false });
+  assert.equal((await f.send(close)).status, 200);
+  assert.equal((await f.send(close)).status, 200);
+  assert.equal(
+    (
+      await f.send(
+        f.command({ expectedOpen: false, revision: 1, joinOpen: true }),
+      )
+    ).status,
+    200,
+  );
+  assert.equal((await f.send(close)).status, 409);
+  assert.equal((await f.send(f.command())).status, 409);
+  assert.equal(f.db.get(path).fields.scheduleRevision.stringValue, "keep");
+  assert.equal((await f.list())[0].revision, 2);
+});
+test("parallel rotations from the same revision have one winner and safe retries", async (t) => {
+  const f = await management(t),
+    requests = [f.command(), f.command()];
+  const replies = await Promise.all(requests.map((body) => f.send(body)));
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409]);
+  const i = replies.findIndex((r) => r.ok),
+    result = await replies[i].json();
+  assert.deepEqual(await (await f.send(requests[i])).json(), result);
+  assert.equal((await f.send(requests[i], "other")).status, 404);
+  assert.equal((await f.list())[0].code, result.code);
+  const { inviteGroup } = await import("../worker/studentGroups.ts");
+  const root = "projects/demo-quiz/databases/(default)/documents";
+  assert.equal(await inviteGroup(env, root, f.group.code), undefined);
+  assert.equal(await inviteGroup(env, root, result.code), f.group.id);
+});
+test("a rotation recovers a lost commit acknowledgement without another write", async (t) => {
+  const f = await management(t),
+    send = globalThis.fetch;
+  let writes = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const r = await send(url, init);
+    if (url.endsWith(":commit")) {
+      writes++;
+      throw Error("offline");
+    }
+    return r;
+  });
+  const body = f.command(),
+    reply = await f.send(body);
+  assert.equal(reply.status, 200);
+  assert.deepEqual(await reply.json(), await (await f.send(body)).json());
+  assert.equal(writes, 1);
+});
+test("wrong code mapping and incomplete reads leave both records untouched", async (t) => {
+  const f = await management(t),
+    path = "codes/" + f.group.code;
+  f.db.put(path, { groupId: { stringValue: "other" } });
+  assert.equal((await f.send(f.command())).status, 409);
+  assert.equal(f.db.get(path).fields.groupId.stringValue, "other");
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) =>
+    url.endsWith(":batchGet")
+      ? Response.json([{ transaction: "x" }])
+      : send(url, init),
+  );
+  assert.equal((await f.send(f.command())).status, 503);
+  assert.equal((await f.list())[0].code, f.group.code);
+});
+test("collision retries are bounded and retired codes remain reserved", async (t) => {
+  let i = 0;
+  t.mock.method(crypto, "getRandomValues", (bytes) =>
+    bytes.fill(Math.min(i++, 1)),
+  );
+  const f = await management(t);
+  assert.equal((await f.send(f.command())).status, 200);
+  t.mock.method(crypto, "getRandomValues", (bytes) => bytes.fill(0));
+  const rotate = f.command({
+    newCode: true,
+    expectedCode: "BBBBBB",
+    revision: 1,
+  });
+  assert.equal((await f.send(rotate)).status, 503);
+  assert.equal(f.db.get("codes/AAAAAA").fields.retired.booleanValue, true);
+  assert.equal((await f.list())[0].code, "BBBBBB");
+  assert.equal(
+    (await f.create("Other", "owner", crypto.randomUUID())).status,
+    503,
+  );
 });
