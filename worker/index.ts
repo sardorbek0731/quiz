@@ -1,5 +1,6 @@
 import {
   session,
+  syncSession,
   SessionRejected,
   AuthUnavailable,
   getAdmin,
@@ -58,6 +59,9 @@ async function route(
   env: Env & ServiceEnv & Limits,
 ): Promise<Response> {
   const { pathname, searchParams } = new URL(request.url);
+
+  if (pathname === "/api/session" && request.method === "POST")
+    return syncSession(request, env);
 
   if (pathname === "/api/session" && request.method === "GET") {
     const current = await session(request, env);

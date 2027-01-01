@@ -1,3 +1,10 @@
+import {
+  firestore,
+  firestoreRows,
+  orderedDocuments,
+  writeConflict,
+  type DocumentRow,
+} from "./groups";
 import { getAccessToken, type ServiceEnv } from "./google";
 
 type AttemptSession = { path: string; time: number };
@@ -128,7 +135,52 @@ export async function session(request: Request, env: Service) {
   )
     throw new AuthUnavailable();
   if (time < Number(user.validSince)) throw new SessionRejected("expired");
-  return { uid, token, time };
+  return { uid, token, time, validSince: Number(user.validSince) };
+}
+
+// Only mirror the verified Firebase cutoff. A browser cannot select a UID
+// or advance the cutoff itself. Existing listeners recheck Auth on change.
+export async function syncSession(request: Request, env: Service) {
+  const user = await session(request, env);
+  if (!user) return new Response(null, { status: 401 });
+  const now = Math.floor(Date.now() / 1000);
+  if (Math.abs(now - user.time) > 300 || !/^[A-Za-z0-9]{1,128}$/.test(user.uid))
+    return new Response(null, { status: 403 });
+  if (Math.abs(now - user.validSince) > 300) throw new AuthUnavailable();
+  const path =
+    "projects/" +
+    env.VITE_FIREBASE_PROJECT_ID +
+    "/databases/(default)/documents/users/" +
+    user.uid;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const rows = await firestore(env, "batchGet", {
+      documents: [path],
+      mask: { fieldPaths: ["role", "sessionFloor"] },
+    })
+      .then(firestoreRows<DocumentRow>)
+      .catch(() => []);
+    const doc = orderedDocuments([path], rows)?.[0].found;
+    if (!doc?.updateTime || !doc.fields?.role?.stringValue)
+      throw new AuthUnavailable();
+    checkAccess({ path, time: user.time }, doc);
+    const floor = Number(doc.fields.sessionFloor?.integerValue ?? 0);
+    if (floor >= user.validSince) return new Response(null, { status: 204 });
+    const saved = await firestore(env, "commit", {
+      writes: [
+        {
+          update: {
+            name: path,
+            fields: { sessionFloor: { integerValue: String(user.validSince) } },
+          },
+          currentDocument: { updateTime: doc.updateTime },
+          updateMask: { fieldPaths: ["sessionFloor"] },
+        },
+      ],
+    }).catch(() => null);
+    if (saved?.ok) return new Response(null, { status: 204 });
+    if (saved && !(await writeConflict(saved))) break;
+  }
+  throw new AuthUnavailable();
 }
 
 export async function getUser(
