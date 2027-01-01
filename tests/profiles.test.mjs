@@ -31,6 +31,67 @@ async function fixture(t) {
     (await f.review(id)).students.find((s) => s.uid === "a");
   return { ...f, id, group, path, member, roster, change, patch, row };
 }
+function memberPage(group, token, teacher = "owner") {
+  const request = req("", undefined, "GET", "&page=1&groupId=" + group);
+  if (token) request.headers.set("X-Members-Page", encodeURIComponent(token));
+  return handleMembers(request, env, teacher);
+}
+
+test("member pages prioritize pending applications and resolve only visible profiles at one snapshot", async (t) => {
+  const f = await fixture(t);
+  for (let i = 0; i < 97; i++) {
+    const uid = "p" + i;
+    f.db.put(f.path + "/members/" + uid, {
+      status: str(i === 0 ? "pending" : "approved"),
+    });
+    f.db.put("users/" + uid, {
+      role: str("student"),
+      name: str(uid),
+      login: str("login" + uid),
+    });
+  }
+  f.db.snapshot(new Date(Date.now()).toISOString());
+  const send = globalThis.fetch;
+  let profiles = 0,
+    members = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const response = await send(url, init);
+    if (url.endsWith(":batchGet"))
+      profiles += JSON.parse(init.body).documents.filter((p) =>
+        p.includes("/users/"),
+      ).length;
+    if (url.includes("/members?"))
+      members += (await response.clone().json()).documents.length;
+    return response;
+  });
+  const first = await ok(await memberPage(f.group));
+  assert.equal(members, 25);
+  assert.equal(profiles, 25);
+  assert.equal(first.members.length, 25);
+  assert.equal(first.members[0].uid, "p0");
+  assert.ok(first.next);
+  f.db.put(f.path + "/members/p0", { status: str("approved") });
+  f.patch("users/a", { name: str("New") });
+  const all = [...first.members];
+  let cursor = first.next;
+  for (let i = 0; i < 3; i++) {
+    const page = await ok(await memberPage(f.group, cursor));
+    all.push(...page.members);
+    cursor = page.next;
+  }
+  assert.ok(!cursor);
+  assert.equal(members, 100);
+  assert.equal(profiles, 100);
+  assert.equal(new Set(all.map((m) => m.uid)).size, 100);
+  assert.equal(all.find((m) => m.uid === "a").name, "a");
+  assert.equal((await memberPage(f.group, first.next, "other")).status, 404);
+  const other = crypto.randomUUID();
+  f.db.put("groups/" + other, { teacherId: str("owner") });
+  assert.equal((await memberPage(other, first.next)).status, 409);
+  f.at("11:45");
+  assert.equal((await memberPage(f.group, first.next)).status, 409);
+});
+
 test("roster, report and closing preview follow the current profile by UID", async (t) => {
   const f = await fixture(t);
   await ok(await f.start(f.id));

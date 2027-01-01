@@ -66,10 +66,12 @@ export async function firestore(
   env: Env & ServiceEnv,
   action: string,
   body: unknown,
+  signal?: AbortSignal,
 ) {
   const token = await getAccessToken(env);
   return fetch(`https://firestore.googleapis.com/v1/${rootOf(env)}:${action}`, {
     method: "POST",
+    signal,
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
@@ -142,6 +144,7 @@ export async function createGroup(
               teacherId: { stringValue: teacherId },
               code: { stringValue: code },
               joinOpen: { booleanValue: true },
+              scopedActivity: { booleanValue: true },
             },
           },
           currentDocument: { exists: false },
@@ -384,7 +387,7 @@ export async function updateGroup(
 }
 
 export type DocumentRow = {
-  found?: GradeDoc;
+  found?: GradeDoc & { createTime?: string };
   missing?: string;
   transaction?: string;
   readTime?: string;

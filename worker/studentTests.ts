@@ -28,8 +28,11 @@ export async function listStudentTests(
 ) {
   const snapshot = await studentSnapshot(env, uid);
   const options = { headers: { "Cache-Control": "private, no-store" } };
-  const load = () => testsForGroups(env, snapshot, confirmRelease);
-  if (!dashboard) return Response.json(await load(), options);
+  if (!dashboard)
+    return Response.json(
+      await testsForGroups(env, snapshot, confirmRelease),
+      options,
+    );
 
   // Kalit faqat qayta o‘qishni tejaydi. Qurilma taymeri uxlab qolsa ham
   // serverdagi eng yaqin o‘zgarishdan so‘ng eski ro‘yxat yaroqsiz.
@@ -44,81 +47,147 @@ export async function listStudentTests(
       options,
     );
 
-  // Testlar o‘qilmasa ham tasdiqlangan yoki bekor qilingan a’zolik ko‘rinsin.
-  const tests = await load().catch((error) => {
-    console.error(error);
-    return null;
-  });
+  const failedGroups: string[] = [];
+  const loaded = await testsForGroups(
+    env,
+    snapshot,
+    confirmRelease,
+    failedGroups,
+  );
+  const partial = failedGroups.length > 0;
+  const tests = partial && !loaded.length ? null : loaded;
   let next = Infinity;
   for (const test of tests ?? [])
     if (test.refreshInMs) next = Math.min(next, test.refreshInMs);
   const expires = Number.isFinite(next) ? now + next : 0;
-  const memberships = tests ? `${version}:${expires}` : "";
+  const memberships = partial ? "" : `${version}:${expires}`;
   return Response.json(
-    { groups, membershipRevision, memberships, tests },
+    {
+      groups,
+      membershipRevision,
+      memberships,
+      tests,
+      ...(partial && { failedGroups }),
+    },
     options,
   );
 }
 
 async function testsForGroups(
   env: Env & ServiceEnv,
+  snapshot: Awaited<ReturnType<typeof studentSnapshot>>,
+  confirmRelease: boolean,
+  failedGroups?: string[],
+) {
+  const { groups, readTime } = snapshot;
+  const approved = groups.filter((g) => g.status === "approved");
+  const lists = await Promise.allSettled(
+    approved.map((group) => groupTests(env, readTime, group)),
+  );
+
+  function collect<T>(results: PromiseSettledResult<T[]>[]) {
+    return results.flatMap((result, index) => {
+      if (result.status === "fulfilled") return result.value;
+      if (!failedGroups) throw result.reason;
+      console.error(result.reason);
+      failedGroups.push(approved[index].id);
+      return [];
+    });
+  }
+
+  const tests = collect(lists);
+  // Keep the common case at one batch. A failure of the shared read
+  // gets one isolated retry per non-empty group at the same snapshot.
+  const load = (items: typeof tests) =>
+    studentRows(env, snapshot, items, confirmRelease);
+  if (!failedGroups) return load(tests);
+  try {
+    return await load(tests);
+  } catch (error) {
+    const populated = lists.filter(
+      (r) => r.status === "fulfilled" && r.value.length,
+    );
+    if (populated.length <= 1) {
+      if (tests.length) failedGroups.push(tests[0].groupId);
+      console.error(error);
+      return [];
+    }
+    return collect(
+      await Promise.allSettled(
+        lists.map((r) => load(r.status === "fulfilled" ? r.value : [])),
+      ),
+    );
+  }
+}
+
+async function groupTests(
+  env: Env & ServiceEnv,
+  readTime: string | undefined,
+  { id: groupId, name: groupName }: { id: string; name: string },
+) {
+  // Leave time for the healthy groups and their metadata before the
+  // student dashboard's 15-second request timeout.
+  const response = await firestore(
+    env,
+    "runQuery",
+    {
+      readTime,
+      structuredQuery: {
+        from: [{ collectionId: "tests" }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: "groupId" },
+            op: "EQUAL",
+            value: { stringValue: groupId },
+          },
+        },
+      },
+    },
+    AbortSignal.timeout(4000),
+  );
+  const rows = await firestoreRows<{ document?: Doc }>(response);
+
+  return rows.flatMap(({ document }) => {
+    if (document && document.fields.groupId?.stringValue !== groupId)
+      throw new Error("Test guruhi mos emas.");
+    const status = document?.fields.status?.stringValue;
+    if (!document || (status !== "published" && status !== "archived"))
+      return [];
+    const f = effectiveTest(document).fields;
+    if (f.status.stringValue !== "published") return [];
+    return [
+      {
+        id: document.name.split("/").pop()!,
+        title: f.title.stringValue!,
+        groupId,
+        groupName,
+        questionCount: gradeRequirements(f).total,
+        duration: Number(f.duration.integerValue),
+        opensAt: f.opensAt?.timestampValue ?? "",
+        closesAt: f.closesAt?.timestampValue ?? "",
+        timingMode: timingMode(f),
+        scorePolicy: scorePolicyOf(f),
+        analysisMode: analysisModeOf(f),
+        testKind: testKindOf(f),
+        fields: f,
+        updateTime: document.updateTime,
+      },
+    ];
+  });
+}
+
+async function studentRows(
+  env: Env & ServiceEnv,
   {
     root,
     uid,
-    readTime,
     readMany,
-    groups,
+    readTime,
     membershipIds,
   }: Awaited<ReturnType<typeof studentSnapshot>>,
+  tests: Awaited<ReturnType<typeof groupTests>>,
   confirmRelease: boolean,
 ) {
-  const approved = groups.filter((g) => g.status === "approved");
-  const lists = await Promise.all(
-    approved.map(async ({ id: groupId, name: groupName }) => {
-      const response = await firestore(env, "runQuery", {
-        readTime,
-        structuredQuery: {
-          from: [{ collectionId: "tests" }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: "groupId" },
-              op: "EQUAL",
-              value: { stringValue: groupId },
-            },
-          },
-        },
-      });
-      const rows = await firestoreRows<{ document?: Doc }>(response);
-
-      return rows.flatMap(({ document }) => {
-        const status = document?.fields.status?.stringValue;
-        if (!document || (status !== "published" && status !== "archived"))
-          return [];
-        const f = effectiveTest(document).fields;
-        if (f.status.stringValue !== "published") return [];
-        return [
-          {
-            id: document.name.split("/").pop()!,
-            title: f.title.stringValue!,
-            groupId,
-            groupName,
-            questionCount: gradeRequirements(f).total,
-            duration: Number(f.duration.integerValue),
-            opensAt: f.opensAt?.timestampValue ?? "",
-            closesAt: f.closesAt?.timestampValue ?? "",
-            timingMode: timingMode(f),
-            scorePolicy: scorePolicyOf(f),
-            analysisMode: analysisModeOf(f),
-            testKind: testKindOf(f),
-            fields: f,
-            updateTime: document.updateTime,
-          },
-        ];
-      });
-    }),
-  );
-
-  const tests = lists.flat();
   if (!tests.length) return [];
 
   // Ro‘yxatda tanlangan javoblar, savol tartibi va ruxsat sababi kerak emas.
@@ -140,6 +209,7 @@ async function testsForGroups(
         "expiresAt",
       ]),
     ],
+    AbortSignal.timeout(3000),
   );
   const now = snapshotTime(readTime);
   const viewPaths = tests
@@ -153,7 +223,9 @@ async function testsForGroups(
     })
     .map((t) => `resultViews/${t.id}_${uid}`);
   const views = viewPaths.length
-    ? await readMany(viewPaths).catch(() => null)
+    ? await readMany(viewPaths, undefined, AbortSignal.timeout(2000)).catch(
+        () => null,
+      )
     : new Map();
 
   return Promise.all(

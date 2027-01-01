@@ -1,8 +1,9 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { orderedDocuments, firestore, firestoreRows } from "./groups";
+import { orderedDocuments, firestore } from "./groups";
 import { attemptIdOf, isCurrentAttempt, staleAttempt } from "./attemptId";
-import { isId, validTime } from "./draft";
+import type { GroupActivity } from "./groupActivity";
+import { validTime } from "./draft";
 import {
   analysisLocked,
   analysisModeOf,
@@ -255,33 +256,13 @@ export async function revokeGroupPermissions(
   teacherId: string,
   uid: string,
   transaction: string,
+  activity: GroupActivity,
   action: "remove" | "approve",
 ) {
-  const response = await firestore(env, "runQuery", {
-    transaction,
-    structuredQuery: {
-      from: [{ collectionId: "permissions" }],
-      where: {
-        fieldFilter: {
-          field: { fieldPath: "studentId" },
-          op: "EQUAL",
-          value: text(uid),
-        },
-      },
-    },
-  });
-  if (!response.ok) throw new Error("Ruxsatlar tekshirilmadi.");
+  const rows = await activity("permissions");
   const now = Date.now();
-  const rows = await firestoreRows<{ document?: Doc }>(response);
-  const slots = rows.flatMap(({ document }) => {
-    const id = document?.fields.testId?.stringValue;
-    if (
-      !document ||
-      !id ||
-      !isId(id) ||
-      document.name !== root + "/permissions/" + id + "_" + uid
-    )
-      return [];
+  const slots = rows.flatMap((document) => {
+    const id = document.fields.testId.stringValue!;
     const slot = permissionState(document.fields, id, uid, undefined, now);
     return slot.status.stringValue === "available"
       ? [{ id, document, slot }]
@@ -295,12 +276,14 @@ export async function revokeGroupPermissions(
   );
   const matching = slots.filter(({ id }) => {
     const test = tests.get("tests/" + id);
-    return (
-      test?.groupId?.stringValue === groupId &&
-      !test.archive &&
-      test.status?.stringValue !== "cancelled" &&
-      test.teacherId?.stringValue === teacherId
-    );
+    if (
+      test?.groupId?.stringValue !== groupId ||
+      test.teacherId?.stringValue !== teacherId
+    )
+      throw Error();
+    if (test.archive || test.status?.stringValue === "cancelled") return false;
+    if (test.status?.stringValue !== "published") throw Error();
+    return true;
   });
   // Eski ruxsatda foydalanilganini faqat urinish mavjudligidan bilamiz.
   const legacy = matching.filter(
@@ -455,6 +438,7 @@ export async function changePermission(
         permissionId: text(crypto.randomUUID()),
         ...(membershipId && { membershipId: text(membershipId) }),
         testId: text(testId),
+        groupId: test.fields.groupId,
         studentId: text(uid),
         type: text(type),
         ...(attempt && { forAttemptId: text(target) }),

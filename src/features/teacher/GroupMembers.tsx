@@ -1,5 +1,5 @@
 import { History } from "../../shared/History";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../../shared/api";
 
 const labels = {
@@ -24,6 +24,11 @@ interface Member {
   status: "pending" | "approved";
 }
 
+interface Page {
+  members: Member[];
+  next?: string;
+}
+
 export function GroupMembers({
   groupId,
   groupLabel,
@@ -31,34 +36,60 @@ export function GroupMembers({
   groupId: string;
   groupLabel: string;
 }) {
-  const [members, setMembers] = useState<Member[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const [pages, setPages] = useState<Page[]>([]);
+  const [index, setIndex] = useState(0);
+  const page = pages[index];
+  const members = page?.members;
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const url = `/api/teacher/members?groupId=${groupId}`;
 
-  useEffect(() => {
-    let active = true;
-    api(url)
-      .then(async (response) => {
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        if (active) {
-          setMembers(data);
-          setError("");
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setMembers(null);
-          setError("Ro‘yxatni yuklab bo‘lmadi");
-        }
+  async function load(next?: string) {
+    setBusy(true);
+    setError("");
+    if (!next) {
+      setPages([]);
+      setIndex(0);
+      setVersion((v) => v + 1);
+    }
+    try {
+      const response = await api(url + "&page=1", {
+        headers: next
+          ? { "X-Members-Page": encodeURIComponent(next) }
+          : undefined,
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
       });
-    return () => {
-      active = false;
-    };
-  }, [url, version]);
+      if (response.status === 409) {
+        setPages([]);
+        setIndex(0);
+        setError("Ro‘yxat eskirdi. Yangilab, qayta urinib ko‘ring.");
+        return;
+      }
+      if (!response.ok) throw Error();
+      const data: Page = await response.json();
+      if (
+        !Array.isArray(data?.members) ||
+        (data.next !== undefined && typeof data.next !== "string")
+      )
+        throw Error();
+      setPages(next ? [...pages, data] : [data]);
+      setIndex(next ? pages.length : 0);
+    } catch {
+      setError("Ro‘yxatni yuklab bo‘lmadi. Qayta urinib ko‘ring.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function refresh() {
+    setOpen(true);
+    setMessage("");
+    void load();
+  }
 
   async function change(
     member: Member,
@@ -93,6 +124,7 @@ export function GroupMembers({
     try {
       const response = await api(url, {
         method: "POST",
+        signal: AbortSignal.timeout(15000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           uid: member.uid,
@@ -119,14 +151,31 @@ export function GroupMembers({
     } catch {
       setMessage("Amal tasdiqlanmadi. Ro‘yxatni tekshiring.");
     }
-    setMembers(null);
-    setVersion((v) => v + 1);
-    setBusy(false);
+    // The decision may change ordering, even if only its reply was lost.
+    await load();
   }
+
+  if (!open)
+    return (
+      <button onClick={refresh} aria-expanded={false}>
+        A’zolar va arizalar
+      </button>
+    );
 
   return (
     <div>
-      <button disabled={busy} onClick={() => setVersion((v) => v + 1)}>
+      <button
+        aria-expanded={true}
+        disabled={busy}
+        onClick={() => {
+          setOpen(false);
+          setPages([]);
+          setIndex(0);
+        }}
+      >
+        Ro‘yxatni yopish
+      </button>
+      <button disabled={busy} onClick={refresh}>
         Yangilash
       </button>
       <History<Decision>
@@ -140,10 +189,32 @@ export function GroupMembers({
           </>
         )}
       />
-      {error && <p>{error}</p>}
+      {error && <p role="alert">{error}</p>}
       {message && <p role="alert">{message}</p>}
-      {!members && !error && <p>Yuklanmoqda...</p>}
-      {members?.length === 0 && <p>Hozircha o'quvchi yo'q</p>}
+      {busy && <p role="status">Kutilmoqda...</p>}
+      {members?.length === 0 && !page?.next && index === 0 && (
+        <p>Hozircha o‘quvchi yo‘q</p>
+      )}
+      {page && (index > 0 || page.next) && (
+        <div>
+          <button
+            disabled={busy || index === 0}
+            onClick={() => setIndex(index - 1)}
+          >
+            Oldingi
+          </button>{" "}
+          {index + 1}-sahifa{" "}
+          <button
+            disabled={busy || !page.next}
+            onClick={() => {
+              if (pages[index + 1]) setIndex(index + 1);
+              else if (page.next) void load(page.next);
+            }}
+          >
+            Keyingi
+          </button>
+        </div>
+      )}
       <ul>
         {members?.map((member) => (
           <li key={member.uid}>
@@ -154,6 +225,7 @@ export function GroupMembers({
             ){" "}
             {member.status === "pending" ? (
               <>
+                Kutilmoqda{" "}
                 <button
                   disabled={busy || !!member.profileUnavailable}
                   onClick={() => change(member, "approve")}

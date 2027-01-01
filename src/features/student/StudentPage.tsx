@@ -131,19 +131,23 @@ function Dashboard({
   useEffect(() => {
     const panel = watchStudentDashboard<StudentTest>(
       api,
-      (groups, tests) => {
+      (groups, tests, failedGroups) => {
         setGroups(groups);
-        if (tests === null) {
-          const approved = new Set(
-            groups.filter((g) => g.status === "approved").map((g) => g.id),
+        if (tests !== undefined) setTests(tests);
+        if (failedGroups?.length) {
+          const label = groupLabels(groups.map((g) => g.id));
+          const missing = groups
+            .filter((g) => failedGroups.includes(g.id))
+            .map((g) => label(g.id, g.name));
+          setLoadError(
+            `${missing.join(", ")} uchun testlarni yuklab bo‘lmadi. «Testlarni yangilash» orqali qayta urining.`,
           );
-          setTests(
-            (old) => old?.filter((test) => approved.has(test.groupId)) ?? null,
-          );
-          setLoadError("Testlarni yuklab bo'lmadi. Ro‘yxatni yangilang.");
         } else {
-          if (tests) setTests(tests);
-          setLoadError("");
+          setLoadError(
+            tests === null
+              ? "Testlarni yuklab bo‘lmadi. Ro‘yxatni yangilang."
+              : "",
+          );
         }
       },
       (offline) =>

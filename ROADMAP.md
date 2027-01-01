@@ -1,8 +1,8 @@
 # Quiz · Ishga tushirish yo‘l xaritasi
 
-> **Hozirgi holat — ichki sinovga tayyor.** Testni ishlash va baholash mahalliy sinovdan o‘tdi. Haqiqiy sinfni ulashdan oldin guruhlar va savol saqlashdagi xatolarni tuzatish, so‘ng Firebase va Cloudflare xizmatlari bilan tekshirish kerak.
+> **Hozirgi holat — ichki sinovga tayyor.** [5.7](#guruhlar) mahalliy tekshiruvdan o‘tdi. Haqiqiy sinfni ulashdan oldin ochiq xatolarni tuzatish va [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
 >
-> **Birinchi ish — 5.7.** Ikki oynadan yuborilgan arizani o‘qituvchi rad etgach, ikkinchi oynadagi eski so‘rov uni qayta yarata oladi. Avval shu holatni doimiy sinovda takrorlaymiz.
+> **Navbatdagi ish — [6.1 · Savolni bir marta yaratish](#bank).** Server savolni saqlab, tasdiq yo‘lda yo‘qolsa, qayta yuborish bankda nusxa yaratadi. Avval bu holatni doimiy sinovga kiritamiz. Keyin 5.8 ga qaytamiz.
 
 [Holat va dalillar](#holat) · [Saqlanadigan qoidalar](#asos) · [Guruhlar](#guruhlar) · [Savollar banki](#bank) · [Ishga tayyorlash](#tayyorlash) · [Chiqarish qarori](#chiqarish) · [Keyingi imkoniyatlar](#keyin) · [Yangilash tartibi](#yangilash)
 
@@ -10,19 +10,18 @@
 
 | Navbat | Ish | Qachon keyingisiga o‘tamiz |
 |---|---|---|
-| 1 | **5.7** · Guruhlar mustaqilligi | Eski ariza qaytmaydi, bir guruhdagi uzilish boshqasini to‘xtatmaydi, yopiq ro‘yxatlar yuklanmaydi. |
-| 2 | **6.1** · Savolni bir marta yaratish | Tasdiq yo‘qolganda qayta yuborish ikkinchi savolni yaratmaydi. Bu xatoni yangi guruh funksiyalaridan oldin tuzatish tavsiya etiladi. |
-| 3 | **5.8–5.11**, **6.2–6.9** · Guruh va bank qoidalari | Nomlar, mavjud ma’lumotlar va eski oynalar tekshirilgan. Arxivlash va o‘chirish bo‘yicha chegaralar kelishilgan. |
-| 4 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
-| 5 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
-| 6 | **12–13** · Qo‘shimcha imkoniyatlar va dizayn | Ustuvorlikni sinfdagi ehtiyoj belgilaydi. Testni bajarishga xalaqit beradigan qulaylik muammolari 11 da hal qilinadi. |
+| 1 | **6.1** · Savolni bir marta yaratish | Tasdiq yo‘qolganda qayta yuborish ikkinchi savolni yaratmaydi. |
+| 2 | **5.8–5.11**, **6.2–6.9** · Guruh va bank qoidalari | Nomlar, mavjud ma’lumotlar va eski oynalar tekshirilgan. Arxivlash va o‘chirish bo‘yicha chegaralar kelishilgan. |
+| 3 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
+| 4 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
+| 5 | **12–13** · Qo‘shimcha imkoniyatlar va dizayn | Ustuvorlikni sinfdagi ehtiyoj belgilaydi. Testni bajarishga xalaqit beradigan qulaylik muammolari 11 da hal qilinadi. |
 
 Bosqich raqami vazifani bildiradi. Bajarish navbati muammoning ta’siriga qarab o‘zgarishi mumkin. **Kodda bor** — mavjud qoidani saqlaymiz. **Xato** — mahalliy sinovda takrorlandi. **Tekshirish** — dalil yetishmaydi. **Qaror** — mahsulot qoidasini avval kelishamiz.
 
 <a id="holat"></a>
 ## Tekshiruv natijalari va chegaralari
 
-**Tekshirilgan kod — `97e7714`**, 5.6 yakuni. Quyidagi o‘lchovlar shu versiyaga tegishli. Kod o‘zgarsa, ta’sirlangan qismlarni qayta tekshiramiz.
+**So‘nggi keng tekshiruv — `97e7714`**, 5.6 yakuni. Quyidagi jadval o‘sha versiyaga tegishli. [5.7 dagi o‘zgarishlar va sinovlar](#guruhlar) alohida qayd etildi.
 
 | Tekshiruv | Natija | Chegarasi |
 |---|---|---|
@@ -38,12 +37,12 @@ Quyida mahalliy model qaytargan hujjatlar sanalgan. Bo‘sh so‘rovlar, indeksl
 
 | Amal | Kuzatuv | Qaysi qarorga ta’sir qiladi |
 |---|---|---|
-| 10 guruh, har birida 100 a’zo | 10 ta a’zolar ro‘yxati jami **2 010** hujjat oldi. 10 guruh, 1 000 a’zolik, 1 000 profil. Panel hozir har bir ro‘yxatni ochadi. | 5.7 da yopiq guruhlarga a’zo so‘rovi yubormaslik. |
-| O‘quvchida 10 tasdiqlangan guruh, test yo‘q | Dastlab 21 hujjat va 10 ta test qidiruvi. O‘zgarishsiz qayta tekshiruvda 21 hujjat, 0 ta test qidiruvi. | 5.7 da o‘zgarishsiz javobni saqlash, 9.6 da takroriy o‘qishlarni o‘lchash. |
+| O‘qituvchi paneli, 10 guruh, har birida 100 a’zo | 5.6 da a’zolar ro‘yxatlari uchun **2 010** hujjat. 5.7 da panel ochilganda **0**, bitta guruhning birinchi sahifasiga **51** hujjat. | 9.4 da katta guruhlar va eski formatdagi yozuvlar bilan xizmatdagi sarfni o‘lchash. |
+| O‘quvchida 10 tasdiqlangan guruh, test yo‘q | Dastlab 21 hujjat va 10 ta test qidiruvi. O‘zgarishsiz qayta tekshiruvda 21 hujjat, 0 ta test qidiruvi. | 5.7 da ham shu natija olindi. 9.6 da takroriy o‘qishlarni o‘lchash. |
 | 1 000 savolli bankni bir marta ochish | `summary=1` ham 1 000 savol va 1 000 javob kalitini oldi. | 6.8 da bankning o‘zini sahifalash. Foydalanish tarixi allaqachon 10 tadan olinadi. |
 | 100 o‘quvchi, har birida 5 urinish, eng yuqori ball | Birinchi 25 o‘quvchi uchun **352** hujjat, qolgan uch sahifaga **531**. Jami 100 ta turli o‘quvchi. | 9.7 da birinchi sahifaga butun guruhdan olinadigan a’zolik va urinishlar sarfini ajratish. |
 
-Brauzer, qo‘shimcha yuklama va nosozlik ssenariylari bir martalik mahalliy tekshiruvlar. Ular 1 002 ta doimiy test hisobiga kirmaydi. Haqiqiy Firebase va Cloudflare sozlamalari, zaxira, tarif va qurilmalar bo‘yicha tasdiq hali yo‘q.
+Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi. Haqiqiy Firebase va Cloudflare sozlamalari, zaxira, tarif va qurilmalar bo‘yicha tasdiq hali yo‘q.
 
 <a id="asos"></a>
 ## 1–5.6 · Kodda bor va saqlanishi kerak
@@ -55,43 +54,41 @@ Brauzer, qo‘shimcha yuklama va nosozlik ssenariylari bir martalik mahalliy tek
 | 1.5.5–1.5.7 | Kechikkan birinchi urinish va qayta urinish farqlanadi. Yakuniy baho e’lon qilingan eng yuqori yoki oxirgi ballga tayanadi. Yashirin natija eski ochiq ballni berkitmaydi. Tahlil va ball alohida ochiladi. Natija o‘zgarishi va uni o‘quvchi ko‘rgani qayd etiladi. Tahlil ochilgach yangi ruxsat va qayta ochish cheklanadi. | [Yakuniy ball](tests/finalScore.test.mjs), [tarix](tests/resultHistory.test.mjs), [tahlil](tests/analysis.test.mjs) |
 | 2.1–2.4 | Qoralama versiyasi, guruh, savol va kalit e’lon oldidan tekshiriladi. E’lon qilingan test mustaqil nusxaga ega. | [E’lon qilish](tests/publication.test.mjs) |
 | 2.5–2.10 | Yangi kirishni yopish va faol urinishni tugatish alohida. Bekor qilish, qayta ochish, jadval tarixi, bir xil nomlar va test arxivi hisobga olingan. E’lon qilingan test o‘chirib yuborilmaydi. | [Yopish](tests/closure.test.mjs), [jadval](tests/schedule.test.mjs), [arxiv](tests/testArchive.test.mjs) |
-| 3.1–3.6 | Tasdiq va vaqt bo‘yicha ro‘yxat yangilanadi. Shartlar oldindan ko‘rinadi. Takroriy boshlash, boshqa oyna va qurilma almashishi tekshiriladi. | [Boshlash](tests/studentEntry.test.mjs), [qurilma](tests/deviceTransfer.test.mjs) |
+| 3.1–3.6 | Tasdiq va vaqt bo‘yicha ro‘yxat yangilanadi. 5.7 dan boshlab bitta guruh testlari yuklanmasa, boshqalari yangilanishda davom etadi. Shartlar oldindan ko‘rinadi. Takroriy boshlash, boshqa oyna va qurilma almashishi tekshiriladi. | [Boshlash](tests/studentEntry.test.mjs), [qurilma](tests/deviceTransfer.test.mjs) |
 | 3.7–3.13 | Brauzerda qolgan tasdiqlanmagan javoblarni tiklash mexanizmi bor. Server saqlagan javoblar baholanadi. Muddat, oxirgi javob, topshirishdagi to‘qnashuv va eski oyna nazorat qilinadi. Oynadan chiqishlar hisoblanadi, ball avtomatik kamaymaydi. | [Javoblar](tests/pendingAnswers.test.mjs), [saqlash](tests/answerSync.test.mjs), [oynalar](tests/testWindow.test.mjs) |
 | 4.1–4.4 | Akkaunt yaratish, ro‘yxatdan o‘tishni davom ettirish, kirish, uzilgan sessiya va bloklangan akkauntning faol testga kirishi boshqariladi. | [Akkaunt](tests/accountFlow.test.mjs), [bloklash](tests/blocking.test.mjs) |
 | 4.5–4.9 | O‘qituvchi tiklashni so‘raydi, administrator bir martalik kod beradi. Shaxsiy parol, profil, sessiya va amallar tarixi birga tekshiriladi. | [Tiklash](tests/passwordReset.test.mjs), [profil](tests/profiles.test.mjs), [sessiya](tests/session.test.mjs) |
 | 5.1–5.2 | Bitta yaratish so‘rovi bitta guruhga bog‘lanadi. Eskirgan boshqaruv versiyasi va almashtirilgan kod yangi yozilishga yo‘l bermaydi. | [Guruhlar](worker/groups.ts) · `e4617b4`, `48faf0b` |
-| 5.3–5.4 | Ariza va profil indeksi birga yoziladi. Tasdiq, rad etish va chiqarish tarixga tushadi. Eski qaror yangi arizaga qo‘llanmaydi. Ikkinchi so‘rov raqami bilan bog‘liq istisno 5.7 da. | [Arizalar sinovi](tests/enrollment.test.mjs) · `f589a21`, `75cd77c` |
-| 5.5–5.6 | Faol ish va oxirgi javoblar saqlanishi tugamaguncha chiqarish kutiladi. Qayta tasdiqlash yangi a’zolik davrini boshlaydi. Avvalgi baholar va urinishlar soni saqlanadi. Eski ruxsat va boshlash tasdig‘i ko‘chmaydi. | [A’zolik](worker/members.ts), [ruxsatlar](tests/permissions.test.mjs) · `31e1ff3`, `97e7714` |
+| 5.3–5.4 | Ariza va profil indeksi birga yoziladi. Tasdiq, rad etish va chiqarish tarixga tushadi. Eski qaror yangi arizaga qo‘llanmaydi. 5.7 dan boshlab bitta ariza uchun tasdiqlangan barcha so‘rov raqamlari shu arizaga bog‘lanadi. | [Arizalar sinovi](tests/enrollment.test.mjs) · `f589a21`, `75cd77c` |
+| 5.5–5.6 | Shu guruhdagi faol ish va oxirgi javoblar saqlanishi tugamaguncha chiqarish kutiladi. Qayta tasdiqlash yangi a’zolik davrini boshlaydi. Avvalgi baholar va urinishlar soni saqlanadi. Eski ruxsat va boshlash tasdig‘i ko‘chmaydi. | [A’zolik](worker/members.ts), [ruxsatlar](tests/permissions.test.mjs) · `31e1ff3`, `97e7714` |
 
 <a id="guruhlar"></a>
 ## 5.7 · Bir nechta guruh bilan ishlash
 
-**Maqsad** — o‘quvchi bir nechta o‘qituvchining guruhida mustaqil ishlaydi. Umumiy profil va kirish tekshiruvlari saqlanadi. Quyidagi ishlar bir bosqichga tegishli.
+**Mahalliy sinovdan o‘tdi.** 15 ta sinov qo‘shildi. Jami **1 017 ta test o‘tdi**, xato va o‘tkazib yuborilgan sinov yo‘q. ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. Vite asosiy JS hajmi haqida ogohlantirdi (962,83 kB, gzip bilan 292,59 kB). Hajmni kamaytirish 9.12 da.
 
-| Holat | Qanday takrorlandi | Tuzatilganini qanday bilamiz |
-|---|---|---|
-| **Xato · eski ariza** | Ikki oyna uchun turli so‘rov raqamlari bilan server A ga `201`, B ga `200` qaytardi. Ariza rad etilgach A takrori `409` oldi, B takrori `201` bilan yangi `pending` ariza ochdi. Tasdiqlab, keyin guruhdan chiqarganda ham shu natija. A’zolik avtomatik berilmadi. | Rad etish va chiqarishdan so‘ng ikkala eski raqam ham yangi ariza yaratmaydi. Faqat yangi murojaat yangi ariza beradi. Kod yangilanganda, yozilish yopilganda yoki tasdiq yo‘qolganda ham shu qoida ishlaydi. |
-| **Xato · umumiy ro‘yxat** | Ikki tasdiqlangan guruhdan B uchun test so‘roviga `503` berildi. A da bitta test bor edi. Server umumiy `tests: null` qaytardi. Dastlabki yuklashda A ni ham ko‘rsatib bo‘lmaydi. Yangilashda eski ro‘yxat qolishi mumkin. | A ning joriy testlari va muddatlari ko‘rinadi. B da xato va qayta urinish chiqadi. Qisman javob to‘liq deb saqlanmaydi. Kechikkan javob chiqarilgan guruhni qaytarmaydi. Profil yoki a’zolik tasdiqlanmasa, eski ro‘yxat kirish huquqini bermaydi. |
-| **To‘qnashuv · boshqa guruh** | A dan chiqarishda B ga tegishli 4 ruxsat va 4 test ham o‘qildi. Oddiy holatda B o‘zgarmadi. A qarori yozilayotgan paytda B o‘qituvchisi ruxsatni bekor qilsa, B `200`, A `409` oldi. A dagi a’zolik saqlandi. | Tegishli guruhga doir o‘qishlarni ajratish. B dagi ruxsat o‘zgarishi A qaroriga xalal bermaydi. A dagi faol ish va eski formatdagi ruxsatlar hamon tekshiriladi. Eski yozuvni guruhga ishonchli bog‘lab bo‘lmasa, taxmin qilinmaydi. |
-| **To‘qnashuv · profil** | Bir o‘quvchi 8 guruhga parallel yozilganda 3 ta `201`, 5 ta `503` qaytdi. Bir xil raqamlar bilan ketma-ket takrorlangach profilda 8 xil guruh va 8 a’zolik bor edi. | Qayta urinishlar soni cheklanadi. Tasdiqlangan yozuv yo‘qolmaydi, guruh takrorlanmaydi. Tasdiqsiz so‘rovni qayta yuborish tushunarli. Shaxs yoki boshqaruv versiyasi o‘zgarsa, yangi holat tekshiriladi. |
-| **Sarf · a’zolar** | Panel har guruh uchun ro‘yxat oladi. Server ichki sahifalarni yig‘ib, butun ro‘yxatga profil qo‘shadi. | Yopiq guruhlarga 0 ta a’zolar so‘rovi. Ochiq guruhning faqat tanlangan sahifasiga profillar olinadi. Kutilayotgan arizalar topiladi. Qaror yoki sahifa almashganda takror, yo‘qolgan satr va eski javob bo‘lmaydi. |
+| Qaysi muammo tuzatildi | Saqlanadigan qoida va tekshiruv |
+|---|---|
+| Ikki oynadagi eski ariza | [Server](worker/studentGroups.ts) bir ariza uchun tasdiqlangan ikkala so‘rov raqamini ham saqlaydi. [Rad etish va chiqarishdan so‘ng](tests/enrollment.test.mjs) ikkala takror ham `409` oldi. Yangi murojaat bilan ariza berish mumkin. |
+| Bir profilga parallel yozilish | Versiya to‘qnashsa, server cheklangan marta qayta urinadi. [8 guruhga bir vaqtda yozilganda](tests/enrollment.test.mjs) profilda 8 xil guruh va har birida bittadan a’zolik saqlandi. |
+| Bitta guruhdagi uzilish | [Test yoki urinish o‘qilmasa](worker/studentTests.ts), ishlayotgan guruhlarning testlari va muddatlari ko‘rinadi. [Panel](src/features/student/StudentPage.tsx) qaysi guruhda xato bo‘lganini ko‘rsatadi. [Uzoq uzilishda ham](tests/studentDashboard.test.mjs) qolgan guruhlar yangilanadi. |
+| Boshqa guruhdagi ruxsat | [Urinish va ruxsatlar](worker/groupActivity.ts) guruh bo‘yicha tekshiriladi. [Sinovda](tests/permissions.test.mjs) B dagi ruxsatni bekor qilish A dan chiqarishga to‘sqinlik qilmadi. A dagi faol urinish himoyasi saqlandi. |
+| Barcha a’zolarni oldindan yuklash | [Ro‘yxat](src/features/teacher/GroupMembers.tsx) ochilganda 25 tadan yuklanadi. Kutilayotgan arizalar oldinda. [100 a’zo](tests/profiles.test.mjs) 4 sahifada takrorsiz ko‘rindi. Qarordan keyin ro‘yxat birinchi sahifadan yangilanadi. |
 
-Eski ariza qaytishining sababi ikki tomonda ko‘rinadi. Javob yetib kelmasa, [brauzer](src/shared/creationRequest.ts) o‘sha so‘rov raqamini saqlab qoladi. Server mavjud arizani topganda ikkinchi raqamni o‘sha arizaga bog‘lamay javob beradi. Tuzatishda birinchi va takroriy tasdiqni bir arizaga bog‘lash, boshqa o‘quvchi yoki boshqa guruhning raqamini aralashtirmaslik kerak.
+**Brauzer va sarf.** 10 guruhli panel ochilganda a’zolar ro‘yxati uchun so‘rov ketmadi. 1 va 10 guruhli sinovda birinchi sahifa va uni yangilash har safar 51 ta hujjat oldi (1 guruh, 25 a’zolik, 25 profil). Faol urinishi va ruxsati bo‘lmagan o‘quvchini yangi guruhdan chiqarishda 4 ta hujjat o‘qildi, 2 ta so‘rov bo‘sh qaytdi va 3 ta yozuv o‘zgardi. O‘quvchi panelida bir xil nomli ikki guruhdan biri tiklangach, ikkala test avtomatik ko‘rindi.
 
-**Tegishli kod** — [arizani yozish](worker/studentGroups.ts) va [o‘quvchi paneli](src/features/student/StudentPage.tsx). Keyin [testlar](worker/studentTests.ts), [yangilash](src/features/student/studentDashboard.ts), [ruxsatlar](worker/permissions.ts), [a’zolar](worker/members.ts), [o‘qituvchi paneli](src/features/teacher/TeacherPage.tsx) va [ro‘yxat](src/features/teacher/GroupMembers.tsx).
-
-**5.7 ni yopish** — yuqoridagi holatlarni doimiy sinovga kiritish. Yangi so‘rov uchun indeks yoki eski yozuvlarni ko‘chirish zarur bo‘lsa, oldingi format bilan birga sinash. 1 va 10 guruhda panel, bitta sahifa, yangilash va chiqarish sarfini alohida solishtirish.
+**Chegara.** Eski guruhda [a’zolik qarori](worker/members.ts) uchun shu guruhning e’lon qilingan testlari ham o‘qiladi. Eski ma’lumotlar ko‘chirilmadi. Avvalgi versiya umuman saqlamagan ikkinchi so‘rov raqamini ortga qarab aniqlab bo‘lmaydi. 7.4 da haqiqiy indekslarni, 8.6–8.7 da eski yozuvlar bilan versiya almashishini, 9.4 da sarfni tekshiramiz.
 
 ### 5.8–5.11 · Guruhning keyingi holatlari
 
 | Band | Hozir | Qabul mezoni yoki kerakli qaror |
 |---|---|---|
-| **5.8 · Guruh ma’lumotlari** | Nom almashtirish amali yo‘q. Modelda faqat nomni o‘zgartirganda guruhning yangi nomi keldi, testlarga `unchanged` qaytdi. | Egasi joriy versiya bilan nomni o‘zgartiradi. Ro‘yxat, test, qoralama va hisobot bir xil guruhni ko‘rsatadi. ID saqlanadi. Tarixda qaysi nom ko‘rinishini kelishish. |
+| **5.8 · Guruh ma’lumotlari** | Ko‘rinmas guruh nomi va qoralama sarlavhasi saqlanadi. Guruh nomini almashtirish amali yo‘q. Modelda faqat nomni o‘zgartirganda guruhning yangi nomi keldi, testlarga `unchanged` qaytdi. | Egasi joriy versiya bilan nomni o‘zgartiradi. Ro‘yxat, test, qoralama va hisobot bir xil guruhni ko‘rsatadi. ID saqlanadi. Tarixda qaysi nom ko‘rinishini kelishish. |
 | **5.9 · Arxiv** | Test arxivi bor. Guruh arxivi alohida qaror talab qiladi. | Tavsiya — yangi yozilish va test e’lonini yopish. Faol urinish, kelajak testi, ariza yoki amaldagi ruxsat bo‘lsa, oqibatini ko‘rsatib avval hal qilish. Baholar va tarix saqlanadi. Tiklash eski kodni o‘z-o‘zidan ochmaydi. |
 | **5.10 · O‘chirish** | Guruhni butunlay o‘chirish amali yo‘q. | Avval saqlash qoidasini kelishish. Tavsiya — bog‘liq yozuv yoki tarix mavjud bo‘lsa faqat arxivlash. Bo‘sh guruhda ham parallel ariza, kod va eski yaratish tasdig‘ini tekshirish. O‘chirish funksiyasini kiritmaslik ham mumkin. |
-| **5.11 · Yakuniy sinov** | 5.7 va guruh bo‘yicha qarorlarga bog‘liq. | Ikki o‘qituvchi, bir xil nomli ikki guruh, bitta o‘quvchi. Yozilish → tasdiq → test → qo‘shimcha vaqt → chiqarish → qayta kirish → eski baho. Eski oyna, uzilish va boshqa guruhdagi faol ruxsat bilan takrorlash. |
+| **5.11 · Yakuniy sinov** | 5.7 sinovlari bor. Arxiv va o‘chirish bo‘yicha qarorlar kutilmoqda. | Ikki o‘qituvchi, bir xil nomli ikki guruh, bitta o‘quvchi. Yozilish → tasdiq → test → qo‘shimcha vaqt → chiqarish → qayta kirish → eski baho. Eski oyna, uzilish va boshqa guruhdagi faol ruxsat bilan takrorlash. |
 
-**Nomlar bo‘yicha topilma.** Faqat ko‘rinmas `U+200B` belgisidan iborat guruh nomi, qoralama sarlavhasi va savol mavzusi `201` bilan saqlandi. Server shu belgini savol matni yoki variant sifatida `400` bilan rad etdi. 5.8 da ko‘rinadigan matn qoidasini birxillashtirish, 6.2 da mavzu uchun qo‘llash. Profilni o‘qishda ham shu holatni tekshirish. Eski yozuvlar va haqiqiy ko‘p tilli nomlar saqlansin.
+**Ochiq xato · 5.8 va 6.2.** Faqat ko‘rinmas `U+200B` belgisidan iborat guruh nomi, qoralama sarlavhasi va savol mavzusi `201` bilan saqlandi. Server shu belgini savol matni yoki variant sifatida `400` bilan rad etdi. 5.8 da guruh nomi va test qoralamasi sarlavhasini yaratish hamda tahrirlashda tekshirish. 6.2 da shu qoidani mavzuga qo‘llash. Profilni o‘qishda ham shunday holat bor-yo‘qligini tekshirish. Eski yozuvlar va haqiqiy ko‘p tilli nomlar saqlansin.
 
 <a id="bank"></a>
 ## 6 · Savollar banki
@@ -99,7 +96,7 @@ Eski ariza qaytishining sababi ikki tomonda ko‘rinadi. Javob yetib kelmasa, [b
 | Band | Hozirgi holat va ishning tugash mezoni |
 |---|---|
 | **6.1 · Xato** | [Savol yaratish](worker/questions.ts) har bir `POST` uchun yangi ID beradi. Yozuv saqlangach tasdiqni uzib, [formadagi](src/features/teacher/QuestionBank.tsx) bir xil so‘rov takrorlanganda **2 ta savol** paydo bo‘ldi. Bir saqlash amali uchun bitta savol va bitta kalit qolsin. Parallel yuborish va sahifani yangilashni sinash. O‘qituvchi ataylab yangi nusxa yarata olsin. |
-| **6.2–6.3 · Matn va kalit** | 2–6 turli variant, yaroqli indekslar va bitta javobli turda aynan bir kalit tekshiriladi. Ko‘p javobli turda barcha to‘g‘ri variantlar aniq tanlansa 1 ball. Bitta yoki hamma variant to‘g‘ri bo‘lishiga ruxsat berishni kelishish. Mavzu, matn va variant chegaralarini tahrirda ham sinash. |
+| **6.2–6.3 · Matn va kalit** | 2–6 turli variant, yaroqli indekslar va bitta javobli turda aynan bir kalit tekshiriladi. Ko‘p javobli turda barcha to‘g‘ri variantlar aniq tanlansa 1 ball. Bitta yoki hamma variant to‘g‘ri bo‘lishiga ruxsat berishni kelishish. 6.2 da faqat ko‘rinmas belgidan iborat mavzuni rad etish. Mavzu, matn va variant chegaralarini tahrirda ham sinash. |
 | **6.4–6.5 · Tahrir va o‘chirish** | Savol va kalit versiyasi birga tekshiriladi. O‘chirilgan savolda egasining belgisi qoladi. Ikki oyna, eskirgan qoralama va nashr qilingan nusxani birga sinash. O‘zgargan tanlov tasdiqsiz e’lon qilinmasin, avvalgi test bahosi o‘zgarmasin. |
 | **6.6–6.7 · Nusxa va tarix** | [E’lon oldi tekshiruvi](worker/publication.ts) va [foydalanish tarixi](worker/questionUsage.ts) bor. Variant tartibi almashgan nusxa, zid kalit, ochilgan tahlil, nazorat va mashq testlari bilan sinash. Chala tarixni «ishlatilmagan» deb ko‘rsatmaslik. |
 | **6.8 · Mavzu va qidiruv** | [Bank](src/features/teacher/useQuestionBank.ts) talab bo‘yicha ochiladi, ochilgach to‘liq olinadi. Qidiruv, mavzu va sahifalashni serverda bog‘lash. Sahifalar orasida qoralama tanlovi, versiya va tartib saqlansin. 1 000 savolda qayta o‘lchash. |
@@ -113,7 +110,7 @@ Eski ariza qaytishining sababi ikki tomonda ko‘rinadi. Javob yetib kelmasa, [b
 | Band | Mavjud tekshiruv | Yopish uchun dalil |
 |---|---|---|
 | **7.1–7.3 · Uch rol** | [Sessiya va rol](worker/auth.ts), [panel tanlash](src/app/ProtectedRoute.tsx) bor. | Administrator, ikki o‘qituvchi va ikki o‘quvchi bilan har muhim amalning ruxsatli va rad etiladigan holatini solishtirish. Bloklangan, guruhdan chiqarilgan va qayta kirgan hisoblarni ham tekshirish. |
-| **7.4 · Firestore qoidalari** | [Profil kuzatuvi](src/features/auth/AuthProvider.tsx) foydalanuvchi hujjatini bevosita o‘qiydi. Gitda xizmatda qo‘llangan qoidalar va indekslarning nusxasi yo‘q. | Sinov muhitida brauzer faqat o‘z profilini o‘qishi, bevosita yozish yopiq bo‘lishi haqidagi talabni tekshirish. Qoidalar va zarur indekslarning versiyasini tiklash mumkin bo‘lsin. |
+| **7.4 · Firestore qoidalari** | [Profil kuzatuvi](src/features/auth/AuthProvider.tsx) foydalanuvchi hujjatini bevosita o‘qiydi. Gitda xizmatda qo‘llangan qoidalar va indekslarning nusxasi yo‘q. | Sinov muhitida brauzer faqat o‘z profilini o‘qishi, bevosita yozish yopiq bo‘lishi haqidagi talabni tekshirish. 5.7 dagi a’zolar tartibi, sahifa almashishi va ikkala formatdagi guruh so‘rovlarini haqiqiy Firestore bilan sinash. Qoidalar va zarur indekslarning versiyasini tiklash mumkin bo‘lsin. |
 | **7.5–7.6 · API va kalitlar** | [26 ta API yo‘li](worker/index.ts) va alohida amal tekshiruvlari bor. | Har yo‘l uchun usul, sessiya, rol, egalik va javob maydonlarini tekshirish. O‘quvchiga yopiq kalit, begona javob yoki yashirin baho qaytmasin. Tahlilning yopiq, faqat xatolar va to‘liq rejimlari mos chiqsin. |
 | **7.7–7.8 · Cheklov va maxfiylik** | [Worker sozlamalari](wrangler.jsonc) ro‘yxatdan o‘tish va guruhga yozilishni cheklaydi. [Kirish](src/features/auth/LoginPage.tsx) Firebase Auth orqali ishlaydi. | Bir tarmoqdagi sinf, cheklovdan so‘ng kutish va tiklanishni sinash. Log, mijoz yig‘masi va umumiy qurilmadagi saqlangan javoblarni tekshirish. Boshqa akkauntga javob ko‘chmasin. |
 | **7.9 · Yakun** | Mahalliy testlarning bir qismi xizmatlarni almashtiradi. | Sinov muhitida uchala rol bo‘yicha kutilgan va olingan natijalar mos. Ochiq qolgan vakolat xatosi bo‘lsa, sinf ulanmaydi. |
@@ -134,7 +131,7 @@ Eski ariza qaytishining sababi ikki tomonda ko‘rinadi. Javob yetib kelmasa, [b
 |---|---|---|
 | **9.1–9.2 · O‘qish va yozish** | Kirish, panel, test boshlash, bitta javob, yakunlash, baholash va hisobot uchun alohida o‘qish, yozish va takrorlar. | Bir dars hamda bir kun sarfini hisoblash mumkin. Tasdiq va tarix uchun zarur yozuvlar saqlanadi. |
 | **9.3 · Admin** | [Barcha profillar](worker/adminUsers.ts) olinadi, Auth holati 100 tadan so‘raladi. | Katta ro‘yxatda qidirish va sahifalashni sinash. Tiklash so‘rovi ko‘zdan qochmaydi, amal to‘g‘ri UID ga tegishli. |
-| **9.4–9.6 · A’zolar, bank, o‘quvchi** | 5.7 va 6.8 dan keyin yuqoridagi o‘lchovlarni takrorlash. Faol, rejalangan va eski testlarni alohida sanash. | Dastlabki sahifa sarfi, keyingi sahifa va o‘zgarishsiz yangilash sarfi ma’lum. Ro‘yxat to‘liqligi va muddatdagi yangilanish saqlanadi. |
+| **9.4–9.6 · A’zolar, bank, o‘quvchi** | 5.7 o‘lchovlarini eski va yangi guruhlarda xizmat ko‘rsatkichlari bilan solishtirish. 6.8 dan so‘ng bank sarfini qayta o‘lchash. Faol, rejalangan va eski testlarni alohida sanash. | Dastlabki sahifa sarfi, keyingi sahifa va o‘zgarishsiz yangilash sarfi ma’lum. Ro‘yxat to‘liqligi va muddatdagi yangilanish saqlanadi. |
 | **9.7 · Hisobot** | [25 talik sahifalar](worker/resultPages.ts), ruxsat tarixi, joriy ruxsatni yangilash va arxiv. | 100 × 5 holatida birinchi sahifa va jami sarfni alohida solishtirish. Qisman yangilashda umumiy e’lon va tahlil holati eskirmaydi. |
 | **9.8–9.9 · Boshlash va topshirish** | Alohida muhitda avval 30, keyin 100 ishtirokchi. Bir paytda boshlash, oxirgi javob, qo‘lda va avtomatik yakunlash. | Tasdiqlangan javob yo‘qolishi, ortiqcha urinish va bahodagi tafovut 0. So‘rovlarning 95 foizi qancha vaqtda tugashi, xatolar soni va navbatdagi eng eski ish qancha kutgani qayd etiladi. |
 | **9.10–9.11 · Worker va Auth** | Bajarilish vaqti, tashqi chaqiriqlar, sessiya tekshiruvlari, cheklovlar va qayta ulanish. | Eng band daqiqaning sarfi ma’lum. Tejash bloklash va sessiyani bekor qilishni kechiktirmaydi. |

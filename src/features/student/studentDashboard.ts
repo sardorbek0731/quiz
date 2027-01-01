@@ -14,13 +14,17 @@ type Dashboard<T> = {
   groups: StudentGroup[];
   membershipRevision?: string;
   memberships: string;
-} & ({ unchanged: true } | { tests: T[] | null });
+} & ({ unchanged: true } | { tests: T[] | null; failedGroups?: string[] });
 
 // Guruhlar va testlar bir paytdagi holatni ko‘rsatishi kerak. A’zolik
 // tekshiruvi jadval bo‘yicha boshlangan to‘liq yangilashni qisqartirmaydi.
 export function watchStudentDashboard<T extends { refreshInMs?: number }>(
   send: (path: string, init: RequestInit) => Promise<Response>,
-  update: (groups: StudentGroup[], tests?: T[] | null) => void,
+  update: (
+    groups: StudentGroup[],
+    tests?: T[] | null,
+    failedGroups?: string[],
+  ) => void,
   failed: (offline?: boolean) => void,
 ) {
   let revision: string | undefined;
@@ -51,13 +55,13 @@ export function watchStudentDashboard<T extends { refreshInMs?: number }>(
     );
   }
 
-  function retry(status?: number) {
+  function retry(status?: number, fallback = Infinity) {
     memberships = revision = undefined;
     if (status && status < 500 && status !== 408 && status !== 429) {
       schedule(Infinity);
       return;
     }
-    const delay = retryDelays[failures++] ?? Infinity;
+    const delay = retryDelays[failures++] ?? fallback;
     schedule(status === 429 ? Math.max(delay, checkInterval) : delay);
   }
 
@@ -134,16 +138,24 @@ export function watchStudentDashboard<T extends { refreshInMs?: number }>(
         return;
       }
       if (data.tests !== null && !Array.isArray(data.tests)) throw new Error();
-      if (data.tests === null) retry();
-      else {
+      if (data.tests) {
         // Javob yo‘lda bo‘lgan vaqtni ikkinchi marta kutmaymiz.
         const delay = nextTestRefresh(data.tests);
         due = started + delay;
         wallDue = wallStarted + delay;
         lastChange = performance.now();
-        checked(data);
       }
-      update(data.groups, data.tests);
+      if (data.tests === null || data.failedGroups?.length) {
+        // One persistent outage must not stop polling healthy groups.
+        const partial =
+          data.failedGroups?.length &&
+          data.groups.some(
+            (g) =>
+              g.status === "approved" && !data.failedGroups?.includes(g.id),
+          );
+        retry(undefined, partial ? idleInterval : Infinity);
+      } else checked(data);
+      update(data.groups, data.tests, data.failedGroups);
     } catch {
       if (!signal.aborted) {
         failed();

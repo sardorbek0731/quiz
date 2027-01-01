@@ -177,6 +177,65 @@ test("incomplete group reads fail and a test outage cannot look like an empty li
   assert.equal(result.tests, null);
 });
 
+for (const outage of ["tests", "attempts", "timeout"]) {
+  test(
+    "an outage in another group's " + outage + " preserves healthy deadlines",
+    async (t) => {
+      const f = await fixture(t);
+      const other = crypto.randomUUID();
+      const second = await f.make("fixed");
+      f.db.get("tests/" + second).fields.groupId = str(other);
+      f.db.put("groups/" + other, { name: str("G"), teacherId: str("other") });
+      f.db.put("groups/" + other + "/members/a", { status: str("approved") });
+      f.profile().groupIds.arrayValue.values.push(str(other));
+      const before = await dashboard();
+      const send = globalThis.fetch;
+      t.mock.method(console, "error", () => {});
+      const controllers = new Map();
+      t.mock.method(AbortSignal, "timeout", () => {
+        const controller = new AbortController();
+        controllers.set(controller.signal, controller);
+        return controller.signal;
+      });
+      const interrupted = t.mock.method(globalThis, "fetch", (url, init) => {
+        const body = JSON.parse(init.body);
+        if (
+          outage === "timeout" &&
+          body.structuredQuery?.where?.fieldFilter?.value.stringValue === other
+        ) {
+          if (!init.signal) return send(url, init);
+          controllers.get(init.signal).abort();
+          return Promise.reject(init.signal.reason);
+        }
+        const fail =
+          outage === "tests"
+            ? body.structuredQuery?.where?.fieldFilter?.value.stringValue ===
+              other
+            : outage === "attempts" &&
+              body.documents?.some((path) =>
+                path.endsWith("/attempts/" + second + "_a"),
+              );
+        return fail ? Response.json({}, { status: 503 }) : send(url, init);
+      });
+      const partial = await dashboard();
+      assert.equal(
+        [...controllers.keys()].filter((signal) => signal.aborted).length,
+        outage === "timeout" ? 1 : 0,
+      );
+      assert.deepEqual(
+        partial.tests,
+        before.tests.filter((row) => row.id === f.id),
+      );
+      assert.deepEqual(partial.failedGroups, [other]);
+      assert.equal(partial.memberships, "");
+      interrupted.mock.restore();
+      const recovered = await dashboard(partial.memberships);
+      assert.deepEqual(recovered.tests, before.tests);
+      assert.equal((await dashboard(recovered.memberships)).unchanged, true);
+    },
+  );
+}
+
 test("a published, rescheduled, closed, reopened or cancelled test invalidates only its group's cached list", async (t) => {
   const f = await setup(t, "instant");
   const { id } = await ok(await f.save("fixed"));
@@ -328,7 +387,8 @@ function browser(t) {
             resolve(Response.json(data, { status })),
         });
       }),
-    (groups, tests) => updates.push({ groups, tests }),
+    (groups, tests, failures) =>
+      updates.push({ groups, tests, ...(failures && { failures }) }),
     () => updates.push("failed"),
   );
   t.after(() => {
@@ -410,6 +470,56 @@ test("visibility checks preserve the schedule and cannot downgrade a scheduled f
   await tick();
   assert.ok(calls[2].signal.aborted);
   assert.equal(calls[3].known, undefined);
+});
+
+test("a partial dashboard never caches the failure or misses the next healthy deadline", async (t) => {
+  const { panel, calls, updates, tick } = browser(t);
+  panel.changed();
+  await tick();
+  calls[0].reply({
+    ...approved,
+    groups: [...approved.groups, { id: "b", name: "B", status: "approved" }],
+    memberships: "",
+    failedGroups: ["b"],
+    tests: [{ refreshInMs: 500 }],
+  });
+  await tick();
+  assert.deepEqual(updates[0].failures, ["b"]);
+  await tick(500);
+  assert.equal(calls[1].known, undefined);
+  calls[1].reply({
+    ...approved,
+    tests: [],
+    failedGroups: ["g"],
+    memberships: "",
+  });
+  await tick();
+  await tick(5000);
+  assert.equal(calls[2].known, undefined);
+  calls[2].reply({ ...approved, tests: [] });
+  await tick();
+  void panel.refresh();
+  await tick();
+  assert.equal(calls[3].known, "key");
+});
+
+test("a persistent outage in one group does not stop checks of healthy groups", async (t) => {
+  const { panel, calls, tick } = browser(t);
+  panel.changed();
+  await tick();
+  for (const delay of [2000, 5000, 15000, 30000, 60000, 300000]) {
+    const previous = calls.length;
+    calls.at(-1).reply({
+      groups: [...approved.groups, { id: "b", name: "B", status: "approved" }],
+      memberships: "",
+      failedGroups: ["b"],
+      tests: null,
+    });
+    await tick();
+    await tick(delay);
+    assert.equal(calls.length, previous + 1);
+    assert.equal(calls.at(-1).known, undefined);
+  }
 });
 
 test("a partial or failed load forces the next group check to reload tests", async (t) => {

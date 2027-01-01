@@ -732,6 +732,7 @@ async function openAttempt(
       deviceId: text(device),
       ...(windowId && { windowId: text(windowId) }),
       testId: text(testId),
+      groupId: test.groupId,
       studentId: text(uid),
       teacherId: test.teacherId,
       ...timing,

@@ -1,4 +1,5 @@
-import { isId } from "./draft";
+import { groupActivity, type GroupActivity } from "./groupActivity";
+import { pageKey, readPage, signPage } from "./pageToken";
 import { attemptTimingFields, gradingTime } from "./timing";
 import { isCurrentAttempt } from "./attemptId";
 import { digest, readUsageDocs } from "./questionUsage";
@@ -132,14 +133,12 @@ export async function studentCommit(
   }
 }
 
-// Include legacy attempts without a group field. Read only timing and ownership
-// data, in the same transaction that removes membership and unused grants.
 async function hasUnfinishedAttempt(
   env: Env & ServiceEnv,
   root: string,
   groupId: string,
   teacherId: string,
-  uid: string,
+  activity: GroupActivity,
   transaction: string,
 ) {
   const fields = [
@@ -150,41 +149,10 @@ async function hasUnfinishedAttempt(
     "attemptId",
     ...attemptTimingFields,
   ];
-  const response = await firestore(env, "runQuery", {
-    transaction,
-    structuredQuery: {
-      from: [{ collectionId: "attempts" }],
-      select: { fields: fields.map((fieldPath) => ({ fieldPath })) },
-      where: {
-        compositeFilter: {
-          op: "AND",
-          filters: [
-            ["studentId", uid],
-            ["status", "active"],
-          ].map(([fieldPath, stringValue]) => ({
-            fieldFilter: {
-              field: { fieldPath },
-              op: "EQUAL",
-              value: { stringValue },
-            },
-          })),
-        },
-      },
-    },
-  });
-  const rows = await firestoreRows<{ document?: GradeDoc }>(response);
-  const attempts = rows.flatMap(({ document }) => {
-    if (!document) return [];
-    const id = document.fields.testId?.stringValue;
-    if (
-      !id ||
-      !isId(id) ||
-      document.name !== root + "/attempts/" + id + "_" + uid ||
-      document.fields.studentId?.stringValue !== uid ||
-      document.fields.status?.stringValue !== "active"
-    )
-      throw Error();
-    return [{ document, path: "tests/" + id }];
+  const rows = await activity("attempts", fields);
+  const attempts = rows.map((document) => {
+    if (document.fields.status?.stringValue !== "active") throw Error();
+    return { document, path: "tests/" + document.fields.testId.stringValue };
   });
   const tests = await readUsageDocs(
     env,
@@ -205,9 +173,8 @@ async function hasUnfinishedAttempt(
   const now = Date.now();
   return attempts.some(({ document, path }) => {
     const test = tests.get(path);
-    if (!test?.groupId?.stringValue) throw Error();
+    if (test?.groupId?.stringValue !== groupId) throw Error();
     if (
-      test.groupId.stringValue !== groupId ||
       test.status?.stringValue === "cancelled" ||
       test.status?.stringValue === "archived"
     )
@@ -275,13 +242,34 @@ export async function handleMembers(
       fields: Record<string, { stringValue: string }>;
     };
     const documents: MemberDoc[] = [];
+    // Reports still need the complete roster at their own snapshot.
+    const paged = !readTime && params.get("page") === "1";
     const url = new URL(
-      `https://firestore.googleapis.com/v1/${root}/groups/${groupId}/members?pageSize=300`,
+      `https://firestore.googleapis.com/v1/${groupPath}/members`,
     );
-    const snapshot = readTime ?? groupRows[0]?.readTime;
+    url.searchParams.set("pageSize", paged ? "25" : "300");
+    let snapshot = readTime ?? groupRows[0]?.readTime;
     if (!snapshot) return fail("Guruhni tekshirib bo‘lmadi.", 503);
+    const key = () => pageKey(env, "members", [teacherId, groupId]);
+    if (paged) {
+      // Pending applications precede approved members even on a large roster.
+      url.searchParams.set("orderBy", "status desc, __name__ desc");
+      const cursor = request.headers.get("X-Members-Page");
+      if (cursor !== null) {
+        const page = await readPage<{ readTime: string; token: string }>(
+          await key(),
+          Date.now(),
+          cursor,
+        );
+        if (!page?.token)
+          return fail("Ro‘yxat eskirdi. Yangilab, qayta urinib ko‘ring.", 409);
+        snapshot = page.readTime;
+        url.searchParams.set("pageToken", page.token);
+      }
+    }
     url.searchParams.set("readTime", snapshot);
     const headers = { Authorization: `Bearer ${await getAccessToken(env)}` };
+    let next: string | undefined;
     while (true) {
       const response = await fetch(url.href, { headers });
       if (!response.ok) return fail("Ro'yxat olinmadi", 500);
@@ -289,8 +277,19 @@ export async function handleMembers(
         documents?: MemberDoc[];
         nextPageToken?: string;
       };
+      if (
+        (page.documents !== undefined && !Array.isArray(page.documents)) ||
+        (page.nextPageToken !== undefined &&
+          typeof page.nextPageToken !== "string")
+      )
+        return fail("Ro‘yxat to‘liq olinmadi.", 503);
       documents.push(...(page.documents ?? []));
       if (!page.nextPageToken) break;
+      if (paged) {
+        const cursor = { readTime: snapshot, token: page.nextPageToken };
+        next = await signPage(await key(), cursor);
+        break;
+      }
       url.searchParams.set("pageToken", page.nextPageToken);
     }
     if (
@@ -325,13 +324,13 @@ export async function handleMembers(
       snapshot,
     ).catch(() => null);
     if (!identity) return fail("O‘quvchi profillari to‘liq olinmadi.", 503);
-    return Response.json(
-      roster.map((m) => ({
-        ...m,
-        ...(identity(m.uid) ?? { profileUnavailable: true, login: "" }),
-      })),
-      { headers: { "Cache-Control": "private, no-store" } },
-    );
+    const members = roster.map((m) => ({
+      ...m,
+      ...(identity(m.uid) ?? { profileUnavailable: true, login: "" }),
+    }));
+    return Response.json(paged ? { members, next } : members, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
   }
 
   if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
@@ -469,6 +468,14 @@ export async function handleMembers(
       if (status === "approved") return Response.json({ ok: true });
       if (status !== "pending") return fail("Ariza topilmadi.", 404);
     }
+    const activity = await groupActivity(
+      env,
+      root,
+      groupId,
+      uid,
+      transaction,
+      get(groupPath)?.fields.scopedActivity?.booleanValue === true,
+    );
     if (
       (action === "remove" || action === "approve") &&
       (await hasUnfinishedAttempt(
@@ -476,7 +483,7 @@ export async function handleMembers(
         root,
         groupId,
         teacherId,
-        uid,
+        activity,
         transaction,
       ))
     )
@@ -516,6 +523,7 @@ export async function handleMembers(
       teacherId,
       uid,
       transaction,
+      activity,
       effect,
     );
     const saved = await firestore(env, "commit", {

@@ -73,16 +73,23 @@ export function mockFirestore(t) {
       const members = [...(snapshots.get(params.get("readTime")) ?? docs)]
         .filter(([path]) => path.startsWith(prefix))
         .map(([, doc]) => doc);
+      if (params.get("orderBy") === "status desc, __name__ desc") {
+        const status = (doc) => doc.fields.status.stringValue;
+        members.sort((a, b) => {
+          const left = status(a) + "/" + a.name,
+            right = status(b) + "/" + b.name;
+          return left > right ? -1 : left < right ? 1 : 0;
+        });
+      } else if (params.has("orderBy")) {
+        members.sort(
+          (a, b) =>
+            b.fields.at.timestampValue.localeCompare(
+              a.fields.at.timestampValue,
+            ) || b.name.localeCompare(a.name),
+        );
+      }
       return Response.json({
-        documents: (params.has("orderBy")
-          ? members.sort(
-              (a, b) =>
-                b.fields.at.timestampValue.localeCompare(
-                  a.fields.at.timestampValue,
-                ) || b.name.localeCompare(a.name),
-            )
-          : members
-        ).slice(start, end),
+        documents: members.slice(start, end),
         nextPageToken: end < members.length ? String(end) : undefined,
       });
     }

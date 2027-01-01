@@ -20,14 +20,23 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
   let readTime: string | undefined;
-  async function readMany(paths: string[], fieldPaths?: string[]) {
+  async function readMany(
+    paths: string[],
+    fieldPaths?: string[],
+    signal?: AbortSignal,
+  ) {
     if (!paths.length) return new Map<string, Doc>();
     const documents = paths.map((path) => `${root}/${path}`);
-    const response = await firestore(env, "batchGet", {
-      documents,
-      readTime,
-      mask: fieldPaths ? { fieldPaths } : undefined,
-    });
+    const response = await firestore(
+      env,
+      "batchGet",
+      {
+        documents,
+        readTime,
+        mask: fieldPaths ? { fieldPaths } : undefined,
+      },
+      signal,
+    );
     const rows = await firestoreRows<{
       found?: Doc;
       missing?: string;
@@ -165,6 +174,7 @@ export async function saveApplication(
               name: text(name),
               login: text(login),
               status: text("pending"),
+              applicationId: text(crypto.randomUUID()),
             },
           },
           currentDocument: { exists: false },
@@ -223,7 +233,14 @@ export async function handleStudentGroups(
   let original: string | undefined;
   let verifyOnly = false;
   let repairing: string | undefined;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  // Reserve the final read for confirmation. Stagger competing writes to
+  // the same profile, always releasing the transaction before waiting.
+  const maxWrites = 8;
+  for (let attempt = 0; attempt <= maxWrites; attempt++) {
+    if (!verifyOnly && attempt > 0 && attempt < maxWrites) {
+      const delay = Math.random() * Math.min(100, 5 * 2 ** attempt);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
     const rows = await firestore(env, "batchGet", {
       documents: paths,
       newTransaction: { readWrite: {} },
@@ -267,7 +284,21 @@ export async function handleStudentGroups(
       const status = member?.fields.status?.stringValue;
       if (member && status !== "pending" && status !== "approved")
         return conflict();
-      if (receipt && member?.fields.applicationId?.stringValue !== key)
+      // Several windows can acknowledge the same application. Legacy
+      // receipts were keyed by the original application ID. For members
+      // predating that ID, createTime survives approval but not rejoining.
+      const applicationId = member
+        ? (member.fields.applicationId?.stringValue ??
+          member.createTime ??
+          member.updateTime)
+        : key;
+      if (
+        !applicationId ||
+        (receipt &&
+          (!member ||
+            (receipt.fields.applicationId?.stringValue ?? key) !==
+              applicationId))
+      )
         return conflict();
       if (
         !receipt &&
@@ -302,37 +333,46 @@ export async function handleStudentGroups(
             headers: { "Cache-Control": "private, no-store" },
           },
         );
-      if (member && indexed)
+      if (receipt && indexed)
         return result(user.fields.membershipRevision?.stringValue);
-      if (verifyOnly || attempt === 3) return unavailable();
+      if (verifyOnly || attempt === maxWrites) return unavailable();
       repairing = member?.updateTime;
-      const change = membershipChange(root, uid, groupId, "join");
-      const writes: unknown[] = [
-        { ...change, currentDocument: { updateTime: user.updateTime } },
-      ];
+      const change =
+        !member || !indexed
+          ? membershipChange(root, uid, groupId, "join")
+          : undefined;
+      const writes: unknown[] = [];
+      if (change)
+        writes.push({
+          ...change,
+          currentDocument: { updateTime: user.updateTime },
+        });
       if (!member) {
-        writes.push(
-          {
-            update: {
-              name: docs[1],
-              fields: {
-                name: text(identity.name),
-                login: text(identity.login),
-                status: text("pending"),
-                applicationId: text(key),
-              },
+        writes.push({
+          update: {
+            name: docs[1],
+            fields: {
+              name: text(identity.name),
+              login: text(identity.login),
+              status: text("pending"),
+              applicationId: text(applicationId),
             },
-            currentDocument: { exists: false },
           },
-          {
-            update: {
-              name: paths[2],
-              fields: { code: text(code), groupId: text(groupId) },
-            },
-            currentDocument: { exists: false },
-          },
-        );
+          currentDocument: { exists: false },
+        });
       }
+      if (!receipt)
+        writes.push({
+          update: {
+            name: paths[2],
+            fields: {
+              code: text(code),
+              groupId: text(groupId),
+              applicationId: text(applicationId),
+            },
+          },
+          currentDocument: { exists: false },
+        });
       const saved = await firestore(env, "commit", {
         transaction,
         writes,
@@ -340,7 +380,8 @@ export async function handleStudentGroups(
       committed = !!saved?.ok;
       if (committed)
         return result(
-          change.update.fields.membershipRevision.stringValue,
+          change?.update.fields.membershipRevision.stringValue ??
+            user.fields.membershipRevision?.stringValue,
           !member,
         );
       verifyOnly = !saved || !(await writeConflict(saved));

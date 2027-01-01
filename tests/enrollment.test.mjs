@@ -511,6 +511,10 @@ test("parallel group creation and repeated confirmation resolve one receipt scop
   const replies = await Promise.all([f.create(), f.create(" Sinf ")]);
   const [a, b] = await Promise.all(replies.map((r) => r.json()));
   assert.ok(a.id);
+  assert.equal(
+    f.db.get("groups/" + a.id).fields.scopedActivity.booleanValue,
+    true,
+  );
   assert.equal(a.id, b.id);
   assert.equal(a.code, b.code);
   assert.equal((await f.create("Other")).status, 409);
@@ -724,6 +728,85 @@ test("parallel applications to one group share a single pending membership", asy
     { stringValue: f.id },
   ]);
 });
+for (const decision of ["reject", "remove"]) {
+  test(
+    "a second window cannot replay its application after " + decision,
+    async (t) => {
+      const f = enrollment(t, false, "lost");
+      const second = { requestId: crypto.randomUUID() };
+      const member = f.path + "/members/a";
+      const { handleMembers } = await import("../worker/members.ts");
+      const decide = (action) =>
+        handleMembers(
+          req(
+            "",
+            { uid: "a", action, revision: f.db.get(member).updateTime },
+            "POST",
+            "&groupId=" + f.id,
+          ),
+          env,
+          "owner",
+        );
+      f.db.put(f.path, {
+        ...f.db.get(f.path).fields,
+        teacherId: { stringValue: "owner" },
+      });
+      assert.equal((await f.apply()).status, 200);
+      const revision = f.db.get(member).updateTime;
+      assert.equal((await f.apply(second)).status, 200);
+      assert.equal(f.db.get(member).updateTime, revision);
+      // The reply to each commit was lost, including the teacher's decision.
+      if (decision === "remove") {
+        await decide("approve");
+        assert.equal((await (await f.apply(second)).json()).status, "approved");
+      }
+      await decide(decision);
+      assert.equal(f.db.get(member), undefined);
+      assert.equal((await f.apply(second)).status, 409);
+      assert.equal((await f.apply()).status, 409);
+      assert.equal(f.db.get(member), undefined);
+      assert.ok((await f.apply({ requestId: crypto.randomUUID() })).ok);
+      assert.equal((await f.apply(second)).status, 409);
+      assert.equal((await f.apply({ ...second, code: "XYZ234" })).status, 409);
+    },
+  );
+}
+test("eight independent applications preserve one profile and all group IDs", async (t) => {
+  const f = enrollment(t, false);
+  const ids = [],
+    requests = [];
+  for (let i = 0; i < 8; i++) {
+    const code = "OTHER" + String.fromCharCode(65 + i);
+    const id = crypto.randomUUID();
+    ids.push(id);
+    f.db.put("groups/" + id, {
+      teacherId: { stringValue: "owner" + i },
+      code: { stringValue: code },
+      joinOpen: { booleanValue: true },
+    });
+    f.db.put("codes/" + code, { groupId: { stringValue: id } });
+    requests.push({ requestId: crypto.randomUUID(), code });
+  }
+  const results = await Promise.all(requests.map(f.apply));
+  assert.deepEqual(
+    results.map((r) => r.status),
+    Array(8).fill(201),
+  );
+  assert.ok(
+    (await Promise.all(requests.map(f.apply))).every((r) => r.status === 200),
+  );
+  const profile = f.db.get("users/a").fields;
+  assert.equal(profile.name.stringValue, "Ali");
+  assert.deepEqual(
+    profile.groupIds.arrayValue.values.map((v) => v.stringValue).sort(),
+    ids.sort(),
+  );
+  for (const id of ids)
+    assert.equal(
+      f.db.get("groups/" + id + "/members/a").fields.status.stringValue,
+      "pending",
+    );
+});
 test("simultaneous applications to different teachers keep both memberships", async (t) => {
   const f = enrollment(t, false);
   const second = await (
@@ -792,6 +875,24 @@ test("retrying after approval returns the decision and after removal needs a new
   assert.equal((await f.apply()).status, 409);
   assert.equal((await f.apply({ requestId: crypto.randomUUID() })).status, 201);
   assert.equal((await f.apply()).status, 409);
+});
+test("an old receipt and a new alias survive rotation without rewriting the profile", async (t) => {
+  const f = enrollment(t, false);
+  await f.apply();
+  const original = f.db.get("groupApplications/a_" + f.requestId).fields;
+  delete original.applicationId;
+  const user = structuredClone(f.db.get("users/a"));
+  const alias = { requestId: crypto.randomUUID() };
+  assert.equal((await f.apply(alias)).status, 200);
+  f.db.put(f.path, {
+    ...f.db.get(f.path).fields,
+    code: { stringValue: "XYZ234" },
+    joinOpen: { booleanValue: false },
+  });
+  assert.equal((await f.apply(alias)).status, 200);
+  assert.equal((await f.apply()).status, 200);
+  assert.equal((await f.apply({ requestId: crypto.randomUUID() })).status, 400);
+  assert.deepEqual(f.db.get("users/a"), user);
 });
 test("an orphaned group index grants no access and permits a fresh application", async (t) => {
   const f = enrollment(t, false);

@@ -730,6 +730,116 @@ test("removal leaves other groups, used grants and other students untouched", as
   assert.equal(slot(other, "a"), "available");
 });
 
+for (const scoped of [true, false]) {
+  test(
+    "a concurrent revocation in another group does not block removal, scoped=" +
+      scoped,
+    async (t) => {
+      const f = await fixture(t);
+      const group = crypto.randomUUID();
+      const path = "groups/" + group;
+      f.db.put(path, {
+        teacherId: { stringValue: "owner" },
+        ...(scoped && { scopedActivity: { booleanValue: true } }),
+      });
+      f.db.put(path + "/members/a", { status: { stringValue: "approved" } });
+      f.db
+        .get("users/a")
+        .fields.groupIds.arrayValue.values.push({ stringValue: group });
+      const active = await f.make("full");
+      const local = await f.make("fixed");
+      f.db.get("tests/" + local).fields.groupId.stringValue = group;
+      f.at("10:55");
+      await ok(await f.start(active));
+      f.at("11:01");
+      await ok(await f.grant());
+      await ok(await f.retake(local, "a"));
+      const localSlot = () => f.db.get("permissions/" + local + "_a").fields;
+      if (!scoped) delete localSlot().groupId;
+      const send = globalThis.fetch;
+      let raced = false;
+      const seen = [];
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const body = JSON.parse(init.body);
+        if (!raced && body.writes?.some((w) => w.delete)) {
+          raced = true;
+          await ok(await f.revoke());
+        }
+        const response = await send(url, init);
+        if (
+          !raced &&
+          (url.endsWith(":runQuery") || url.endsWith(":batchGet"))
+        ) {
+          for (const row of await response.clone().json()) {
+            const doc = row.document ?? row.found;
+            if (doc) seen.push(doc.name);
+          }
+        }
+        return response;
+      });
+      assert.equal((await remove(f, group, "a")).status, 200);
+      assert.equal(raced, true);
+      assert.equal(f.db.get(path + "/members/a"), undefined);
+      assert.equal(f.slot().status.stringValue, "revoked");
+      assert.equal(localSlot().status.stringValue, "revoked");
+      assert.ok(
+        !seen.some((name) => name.includes(f.id) || name.includes(active)),
+      );
+      await ok(await f.answer(active));
+    },
+  );
+}
+
+for (const scoped of [false, true]) {
+  test(
+    "removal protects active work and revokes the last grant, scoped=" + scoped,
+    async (t) => {
+      const f = await fixture(t);
+      const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
+      if (scoped)
+        f.db.get("groups/" + group).fields.scopedActivity = {
+          booleanValue: true,
+        };
+      // Both an active attempt and a grant in the second legacy query window.
+      for (let i = 0; i < 30; i++)
+        f.db.put(
+          "tests/" + crypto.randomUUID(),
+          f.db.get("tests/" + f.id).fields,
+        );
+      const last = await f.make("fixed");
+      f.at("10:05");
+      await ok(await f.start(last));
+      const attempt = f.db.get("attempts/" + last + "_a").fields;
+      assert.equal(attempt.groupId.stringValue, group);
+      if (!scoped) delete attempt.groupId;
+      assert.equal(
+        (await (await remove(f, group, "a")).json()).code,
+        "ACTIVE_ATTEMPT",
+      );
+      await ok(await f.finish(last));
+      await ok(await f.retake(last, "a"));
+      const slot = () => f.db.get("permissions/" + last + "_a").fields;
+      assert.equal(slot().groupId.stringValue, group);
+      if (!scoped) delete slot().groupId;
+      await ok(await remove(f, group, "a"));
+      assert.equal(slot().status.stringValue, "revoked");
+    },
+  );
+}
+
+test("inconsistent activity in a scoped group stops a membership decision", async (t) => {
+  const f = await fixture(t);
+  const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
+  f.db.get("groups/" + group).fields.scopedActivity = { booleanValue: true };
+  f.at("10:05");
+  await ok(await f.start(f.id));
+  f.db.get("tests/" + f.id).fields.groupId = {
+    stringValue: crypto.randomUUID(),
+  };
+  assert.equal((await remove(f, group, "a")).status, 503);
+  assert.ok(f.db.get("groups/" + group + "/members/a"));
+});
+
 test("a racing grant cannot survive a successful removal", async (t) => {
   const f = await fixture(t);
   f.at("11:00");
