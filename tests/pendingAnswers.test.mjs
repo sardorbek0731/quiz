@@ -34,6 +34,40 @@ function tab(t) {
   return items;
 }
 
+test("returning from a different device requires a choice before replay, including unanswered questions", (t) => {
+  tab(t);
+  const original = pendingAnswers(attempt);
+  original.choose("s", ["b"]);
+  original.choose("m", []);
+  const sent = original.prepare("m");
+  const moved = {
+    ...attempt,
+    deviceSession: crypto.randomUUID(),
+    answerRevisions: { m: sent.changeId },
+  };
+  const review = pendingAnswers(moved);
+  const conflicts = { s: [], m: ["a"] };
+  assert.deepEqual(review.view().conflicts, conflicts);
+  assert.deepEqual(review.view().waiting, []);
+  assert.equal(review.prepare("s"), undefined);
+  review.sync(moved);
+  const fresh = pendingAnswers(moved);
+  assert.deepEqual(fresh.view().conflicts, conflicts);
+  fresh.keepLocal("s");
+  fresh.useServer("m");
+  const after = pendingAnswers(moved);
+  assert.deepEqual(after.prepare("s").optionIds, ["b"]);
+  assert.equal(after.prepare("m"), undefined);
+  assert.deepEqual(after.view().answers.m, ["a"]);
+  const back = pendingAnswers({
+    ...moved,
+    deviceSession: crypto.randomUUID(),
+    answers: { ...moved.answers, s: ["b"] },
+  });
+  assert.deepEqual(back.view().conflicts, {});
+  assert.deepEqual(back.view().waiting, []);
+});
+
 test("reload restores unsent choices and deselections for this test and attempt only", (t) => {
   const items = tab(t);
   const draft = pendingAnswers(attempt);

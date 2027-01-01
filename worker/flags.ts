@@ -1,9 +1,9 @@
 import {
   attemptIdOf,
+  checkOwner,
+  isCurrentAttempt,
   matchesAttempt,
-  matchesWindow,
   staleAttempt,
-  windowChanged,
 } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
@@ -26,55 +26,63 @@ export async function recordLeave(
   const attemptPath = `${root}/attempts/${testId}_${uid}`;
   const testPath = `${root}/tests/${testId}`;
   const found = await firestore(env, "batchGet", {
-    documents: [attemptPath, testPath],
-    mask: {
-      fieldPaths: [
-        "attemptId",
-        "windowId",
-        "testId",
-        "studentId",
-        "startedAt",
-        "status",
-        "groupId",
-      ],
-    },
+    documents: [testPath],
+    mask: { fieldPaths: ["status", "groupId", "teacherId"] },
   });
   if (!found.ok) throw new Error("Firestore o'qilmadi");
   const rows = (await found.json()) as { found?: GradeDoc }[];
   const test = rows.find((row) => row.found?.name === testPath)?.found;
   if (test?.fields.status?.stringValue !== "published")
     return fail("Test topilmadi", 404);
-  const attempt = rows.find((row) => row.found?.name === attemptPath)?.found
-    ?.fields;
-  if (!attempt || !matchesAttempt(request, attempt)) return staleAttempt();
-  if (!matchesWindow(request, attempt)) return windowChanged();
-  if (attempt.status.stringValue !== "active") return fail("Faol urinish yo'q");
+  const saved = await studentCommit(env, test, uid, {
+    attemptPath,
+    fieldPaths: [
+      "attemptId",
+      "deviceId",
+      "windowId",
+      "testId",
+      "teacherId",
+      "studentId",
+      "startedAt",
+    ],
+    prepare(doc) {
+      if (
+        !doc ||
+        !isCurrentAttempt(doc, test) ||
+        !matchesAttempt(request, doc.fields)
+      )
+        return staleAttempt();
+      const attempt = doc.fields;
+      const denied = checkOwner(request, attempt);
+      if (denied) return denied;
+      if (attempt.status.stringValue !== "active")
+        return fail("Faol urinish yo'q");
 
-  const startedAt = attempt.startedAt.timestampValue!;
-  const attemptId = attemptIdOf(attempt);
-  const flagId = attemptId.startsWith("legacy-")
-    ? Date.parse(startedAt)
-    : attemptId;
-  const saved = await studentCommit(env, test, uid, [
-    {
-      update: {
-        name: `${root}/attemptFlags/${testId}_${uid}_${flagId}`,
-        fields: {
-          attemptId: { stringValue: attemptId },
-          testId: { stringValue: testId },
-          studentId: { stringValue: uid },
-          startedAt: { stringValue: startedAt },
+      const startedAt = attempt.startedAt.timestampValue!;
+      const attemptId = attemptIdOf(attempt);
+      const flagId = attemptId.startsWith("legacy-")
+        ? Date.parse(startedAt)
+        : attemptId;
+      return [
+        {
+          update: {
+            name: `${root}/attemptFlags/${testId}_${uid}_${flagId}`,
+            fields: {
+              attemptId: { stringValue: attemptId },
+              testId: { stringValue: testId },
+              studentId: { stringValue: uid },
+              startedAt: { stringValue: startedAt },
+            },
+          },
+          updateMask: {
+            fieldPaths: ["testId", "studentId", "startedAt", "attemptId"],
+          },
+          updateTransforms: [
+            { fieldPath: "leaves", increment: { integerValue: "1" } },
+          ],
         },
-      },
-      updateMask: {
-        fieldPaths: ["testId", "studentId", "startedAt", "attemptId"],
-      },
-      updateTransforms: [
-        { fieldPath: "leaves", increment: { integerValue: "1" } },
-      ],
+      ];
     },
-  ]);
-  if (saved.status === 404) return fail("Test topilmadi", 404);
-  if (!saved.ok) return fail("Saqlanmadi", 500);
-  return Response.json({ ok: true });
+  });
+  return saved.ok ? Response.json({ ok: true }) : saved;
 }

@@ -11,6 +11,7 @@ const connectionError = "Server bilan bog'lanib bo'lmadi";
 export interface Attempt extends StudentScores {
   testId: string;
   windowId: string;
+  deviceSession?: string;
   title: string;
   remaining: number;
   answers: Record<string, string[]>;
@@ -52,7 +53,7 @@ export function TakeTest({
   const hasConflict = Object.keys(conflicts).length > 0;
   const unsaved = saving > 0 || waiting.length > 0 || hasConflict;
   useEffect(() => {
-    if (otherWindow) return;
+    if (otherWindow || moved) return;
     if (stopped || !unsaved) {
       buffer.clear();
       return;
@@ -63,7 +64,7 @@ export function TakeTest({
     }
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [buffer, stopped, unsaved, otherWindow]);
+  }, [buffer, stopped, unsaved, otherWindow, moved]);
   const [headers] = useState(() => ({
     "X-Attempt-Id": attempt.attemptId,
     "X-Attempt-Window": attempt.windowId,
@@ -98,7 +99,7 @@ export function TakeTest({
       );
       if (response.status === 412) return setStale(true);
       if (data.code === "WINDOW_CHANGED") return setOtherWindow(true);
-      if (response.status === 409) return setMoved(true);
+      if (data.code === "DEVICE_CHANGED") return setMoved(true);
       if (response.status === 404) return setCancelled(true);
       if (data.code === "GRADE_REVIEW") return setFinishError(data.error);
       if (!response.ok) throw new Error();
@@ -157,10 +158,10 @@ export function TakeTest({
         );
         if (response.status === 412) return setStale(true);
         if (data.code === "WINDOW_CHANGED") return setOtherWindow(true);
+        if (data.code === "DEVICE_CHANGED") return setMoved(true);
         if (response.status === 404) return setCancelled(true);
         if (data.code === "GRADE_REVIEW") return setFinishError(data.error);
-        if (response.status === 409) {
-          if (data.code !== "ANSWER_CHANGED") return setMoved(true);
+        if (response.status === 409 && data.code === "ANSWER_CHANGED") {
           version.current = undefined;
           await sync(read);
           setFinishError(
@@ -231,9 +232,9 @@ export function TakeTest({
               );
               if (response.status === 412) return setStale(true);
               if (data.code === "WINDOW_CHANGED") return setOtherWindow(true);
+              if (data.code === "DEVICE_CHANGED") return setMoved(true);
               if (response.status === 404) return setCancelled(true);
-              if (response.status === 409) {
-                if (data.code !== "ANSWER_CHANGED") return setMoved(true);
+              if (response.status === 409 && data.code === "ANSWER_CHANGED") {
                 // O'zimizning yo'qolgan tasdiq bo'lsa, so'nggi tanlovni darhol yuboramiz.
                 await sync(read, questionId);
                 continue;
@@ -316,8 +317,15 @@ export function TakeTest({
         <p role="alert">
           {otherWindow
             ? "Bu test boshqa oynada ochilgan. O‘sha oynada davom eting."
-            : "Bu test boshqa qurilmada ochilgan."}
+            : "Bu test boshqa qurilmada ochilgan. Bu yerdan javob yuborish to‘xtatildi."}
         </p>
+        {(waiting.length > 0 || hasConflict) && (
+          <p>
+            Bu oynada tasdiqlanmagan tanlovlar bor. Ularni tekshirish uchun
+            oynani yopmay, testni shu yerdan qayta oching. Faqat serverda
+            saqlangan javoblar hisoblanadi.
+          </p>
+        )}
         <button onClick={onExit}>Orqaga</button>
       </div>
     );
@@ -384,8 +392,8 @@ export function TakeTest({
           {conflicts[question.id] && (
             <div role="alert">
               <p>
-                Bu savolga boshqa oynada ham javob berilgan. Yuqorida shu
-                oynadagi tanlovingiz ko‘rsatilgan.
+                Shu oynadagi tanlovingiz serverdagi javobdan farq qiladi. Qaysi
+                birini saqlashni tanlang.
               </p>
               <p>
                 Saqlangan javob —{" "}

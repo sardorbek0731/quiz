@@ -40,6 +40,20 @@ export async function ok(response) {
   return value;
 }
 
+export async function transferAttempt(id, attemptId, device, uid = "a") {
+  const request = req(id, undefined, "POST", "&resume=1", attemptId);
+  request.headers.set("X-Device", device);
+  request.headers.set("X-Attempt-Window", crypto.randomUUID());
+  const review = await startAttempt(request, env, uid);
+  assert.equal(review.status, 409);
+  const info = await review.json();
+  assert.equal(info.code, "CONFIRM_TRANSFER");
+  assert.equal(info.attemptId, attemptId);
+  request.headers.set("X-Transfer-Revision", info.revision);
+  request.headers.set("X-Attempt-Window", crypto.randomUUID());
+  return startAttempt(request, env, uid);
+}
+
 export async function reviewedRequest(id, revision, teacher) {
   const review = req(id, undefined, "GET", "&publishReview=1");
   review.headers.set("X-Draft-Revision", revision);

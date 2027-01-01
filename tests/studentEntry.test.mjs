@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { env } from "./firestore.mjs";
-import { minute, ok, req, setup } from "./quiz.mjs";
+import { minute, ok, req, setup, transferAttempt } from "./quiz.mjs";
 import { studentEntry } from "../src/features/student/studentEntry.ts";
 
 const { startAttempt } = await import("../worker/attempts.ts");
@@ -124,7 +124,8 @@ test("recovery cannot take over another device, a different start, or a removed 
   assert.equal(f.attempt().fields.deviceId.stringValue, "phone");
   const move = req(f.id, undefined, "POST", "&resume=1", f.activeId(f.id));
   move.headers.set("X-Device", "laptop");
-  await ok(await startAttempt(move, env, "a"));
+  assert.equal((await startAttempt(move, env, "a")).status, 409);
+  await ok(await transferAttempt(f.id, f.activeId(f.id), "laptop"));
   assert.equal((await f.send({ check: true })).status, 409);
   assert.equal((await f.send()).status, 409);
   assert.equal(f.attempt().fields.deviceId.stringValue, "laptop");

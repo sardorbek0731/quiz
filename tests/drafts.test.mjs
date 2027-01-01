@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env, mockFirestore } from "./firestore.mjs";
-import { newDraftRequest, publishReviewed, reviewedRequest } from "./quiz.mjs";
+import {
+  newDraftRequest,
+  publishReviewed,
+  reviewedRequest,
+  transferAttempt,
+} from "./quiz.mjs";
 
 const { createTest, handleTest, listTests } = await import(
   "../worker/tests.ts"
@@ -939,7 +944,7 @@ for (const shuffleQuestions of [true, false]) {
       await ok(await publish(id));
       // With two items a zero draw swaps them. No probability-based assertions.
       const random = t.mock.method(Math, "random", () => 0);
-      const { questions } = await begin(id, "phone");
+      const { questions, attemptId } = await begin(id, "phone");
       assert.deepEqual(
         questions.map((q) => q.id),
         shuffleQuestions ? body.questionIds : order,
@@ -955,7 +960,10 @@ for (const shuffleQuestions of [true, false]) {
         throw new Error("Unexpected reshuffle");
       });
       assert.deepEqual((await begin(id, "phone")).questions, questions);
-      assert.deepEqual((await begin(id, "desktop")).questions, questions);
+      const desktop = await ok(
+        await transferAttempt(id, attemptId, "desktop", student),
+      );
+      assert.deepEqual(desktop.questions, questions);
     });
   }
 }
@@ -972,10 +980,14 @@ test("grading follows option IDs after both shuffles and a device change", async
   );
   await ok(await publish(id));
   t.mock.method(Math, "random", () => 0);
-  const req = (device, answer) =>
+  const req = (device, answer, windowId) =>
     new Request("https://quiz.invalid/?testId=" + id, {
       method: "POST",
-      headers: { "X-Device": device, "X-Attempt-Id": attemptId },
+      headers: {
+        "X-Device": device,
+        "X-Attempt-Id": attemptId,
+        ...(windowId && { "X-Attempt-Window": windowId }),
+      },
       body: JSON.stringify(answer),
     });
   const { questions, attemptId } = await begin(id, "phone");
@@ -991,19 +1003,31 @@ test("grading follows option IDs after both shuffles and a device change", async
       student,
     ),
   );
-  const resumed = await begin(id, "desktop");
+  const resumed = await ok(
+    await transferAttempt(id, attemptId, "desktop", student),
+  );
   assert.deepEqual(resumed.answers[first.id], ["b"]);
   await ok(
     await saveAnswer(
-      req("desktop", {
-        questionId: second.id,
-        optionIds: [second.options[0].id],
-      }),
+      req(
+        "desktop",
+        {
+          questionId: second.id,
+          optionIds: [second.options[0].id],
+        },
+        resumed.windowId,
+      ),
       env,
       student,
     ),
   );
-  const result = await ok(await finishAttempt(req("desktop"), env, student));
+  const result = await ok(
+    await finishAttempt(
+      req("desktop", undefined, resumed.windowId),
+      env,
+      student,
+    ),
+  );
   assert.equal(result.total, 2);
   assert.equal(result.score, 2);
 });

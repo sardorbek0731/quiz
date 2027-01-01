@@ -4,6 +4,7 @@ type Answers = Attempt["answers"];
 type Snapshot = Pick<Attempt, "answers" | "answerRevisions">;
 type Change = {
   choice: string[];
+  deviceSession?: string;
   baseRevision: string | null;
   changeId: string;
   sent: string[];
@@ -35,15 +36,29 @@ export function pendingAnswers(attempt: Attempt) {
         !choice.every((value) => options.some((o) => o.id === value))
       )
         continue;
-      if (Array.isArray(entry.base)) {
-        // Oldingi versiya faqat avvalgi tanlovni eslab qolgan.
-        const unchanged =
-          !attempt.answerRevisions?.[id] ||
-          attempt.answerRevisions[id] === "legacy";
+      const legacy = Array.isArray(entry.base);
+      if (
+        !legacy &&
+        ((entry.baseRevision !== null &&
+          typeof entry.baseRevision !== "string") ||
+          !validChangeId(entry.changeId) ||
+          !Array.isArray(entry.sent) ||
+          !entry.sent.every(validChangeId))
+      )
+        continue;
+      if (entry.deviceSession !== attempt.deviceSession || legacy) {
+        // Boshqa qurilmadan qaytganda hatto bo‘sh savolga ham eski
+        // tanlovni o‘quvchi tasdig‘isiz yubormaymiz.
         const base = attempt.answers[id];
         if (same(choice, base ?? [])) continue;
+        const unchanged =
+          legacy &&
+          !attempt.deviceSession &&
+          (!attempt.answerRevisions?.[id] ||
+            attempt.answerRevisions[id] === "legacy");
         pending[id] = {
           choice,
+          deviceSession: attempt.deviceSession,
           changeId: crypto.randomUUID(),
           sent: [],
           baseRevision:
@@ -53,14 +68,7 @@ export function pendingAnswers(attempt: Attempt) {
                 : null
               : "unknown",
         };
-      } else if (
-        (entry.baseRevision === null ||
-          typeof entry.baseRevision === "string") &&
-        validChangeId(entry.changeId) &&
-        Array.isArray(entry.sent) &&
-        entry.sent.every(validChangeId)
-      )
-        pending[id] = entry;
+      } else pending[id] = entry;
     }
   } catch {
     // Xotira yopiq bo'lsa ham ochiq oynadagi javoblar yuboriladi.
@@ -113,6 +121,7 @@ export function pendingAnswers(attempt: Attempt) {
   function choose(id: string, choice: string[]) {
     pending[id] = {
       choice,
+      deviceSession: attempt.deviceSession,
       baseRevision: revisions[id] ?? null,
       changeId: crypto.randomUUID(),
       sent: pending[id]?.sent ?? [],

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
-import { ok, setup, req } from "./quiz.mjs";
+import { ok, setup, req, transferAttempt } from "./quiz.mjs";
 const { startAttempt, saveAnswer, finishAttempt } = await import(
   "../worker/attempts.ts"
 );
@@ -208,16 +208,23 @@ test("a server UUID survives list, resume, answer, extension, device transfer, g
     ).attemptId.stringValue,
     id,
   );
-  const desktop = await ok(await a.resume("desktop"));
+  assert.equal((await a.resume("desktop")).status, 409);
+  const desktop = await ok(await transferAttempt(f.id, id, "desktop"));
   assert.equal(desktop.attemptId, id);
   assert.deepEqual(desktop.answers[f.first.questions[0].id], ["b"]);
   assert.equal((await a.sync()).status, 409);
   assert.equal((await a.put()).status, 409);
-  assert.equal((await ok(await a.resume())).attemptId, id);
-  const result = await ok(await a.finish());
+  const phone = await ok(await transferAttempt(f.id, id, "phone"));
+  assert.equal(phone.attemptId, id);
+  const finish = () => {
+    const request = f.send(id, "PATCH");
+    request.headers.set("X-Attempt-Window", phone.windowId);
+    return finishAttempt(request, env, "a");
+  };
+  const result = await ok(await finish());
   assert.equal(result.attemptId, id);
   assert.equal(result.score, 1);
-  assert.deepEqual(await ok(await a.finish()), result);
+  assert.deepEqual(await ok(await finish()), result);
   assert.equal((await ok(await a.result())).attemptId, id);
   assert.equal((await f.list())[0].attemptId, id);
   assert.equal((await f.results(f.id))[0].attemptId, id);
@@ -607,7 +614,7 @@ for (const command of ["put", "finish", "resume", "extra"]) {
       });
       const response =
         command === "resume"
-          ? await f.firstActions.resume("desktop")
+          ? await transferAttempt(f.id, f.first.attemptId, "desktop")
           : await f.firstActions[command]();
       assert.equal(response.ok, false);
       assert.ok(next);

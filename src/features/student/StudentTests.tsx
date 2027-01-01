@@ -20,9 +20,9 @@ import {
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 import type { Attempt } from "./TakeTest";
 import { kindLabels, type TestKind } from "../../shared/testKind";
-import { StartDialog } from "./StartDialog";
+import { StartDialog, TransferDialog } from "./StartDialog";
 import { matchesPreview, type StartPreview } from "./startPreview";
-import { studentEntry } from "./studentEntry";
+import { studentEntry, type TransferPreview } from "./studentEntry";
 import type { testWindow } from "./testWindow";
 
 const noticeLabels = {
@@ -128,7 +128,7 @@ export function StudentTests({
   const busy = !!progress;
   const [review, setReview] = useState<{
     test: StudentTest;
-    preview: StartPreview;
+    preview: StartPreview | TransferPreview;
     receivedAt: number;
   } | null>(null);
   const [error, setError] = useState("");
@@ -144,13 +144,18 @@ export function StudentTests({
     ...(tests?.map((t) => t.groupId) ?? []),
   ]);
 
-  async function start(test: StudentTest, action?: "result" | StartPreview) {
+  async function start(
+    test: StudentTest,
+    action?: "result" | StartPreview | TransferPreview,
+  ) {
     if (pending.current) return;
     pending.current = true;
     setReview(null);
     setProgress(
       typeof action === "object"
-        ? "Test boshlanmoqda…"
+        ? "startRevision" in action
+          ? "Test boshlanmoqda…"
+          : "Test shu qurilmaga o‘tkazilmoqda…"
         : "Test tekshirilmoqda…",
     );
     setError("");
@@ -202,14 +207,22 @@ export function StudentTests({
       }
       windowId = acquired.id;
       const result =
-        typeof action === "object"
+        typeof action === "object" && "startRevision" in action
           ? await entry.confirm(
               action,
               () => setProgress("Test boshlanganini tekshiryapmiz…"),
               windowId,
             )
-          : await entry.resume(test, windowId);
+          : await entry.resume(test, windowId, action);
       if (!result || !access.owns(windowId)) return;
+      if ("transfer" in result) {
+        setReview({
+          test,
+          preview: result.transfer,
+          receivedAt: result.receivedAt,
+        });
+        return;
+      }
       if ("data" in result) {
         keep = !("finished" in result.data);
         return onStart(result.data, details);
@@ -227,6 +240,14 @@ export function StudentTests({
     }
   }
 
+  const current = review
+    ? tests?.find((test) => test.id === review.test.id)
+    : undefined;
+  function back(reload: boolean) {
+    setReview(null);
+    if (reload) refresh();
+  }
+
   return (
     <div>
       <h2>Testlar</h2>
@@ -241,24 +262,31 @@ export function StudentTests({
       </button>
       {progress && <p role="status">{progress}</p>}
       {error && <p role="alert">{error}</p>}
-      {review && (
-        <StartDialog
-          preview={review.preview}
-          receivedAt={review.receivedAt}
-          details={identify(review.test.id, review.test)}
-          changed={
-            !matchesPreview(
-              tests?.find((test) => test.id === review.test.id),
-              review.preview,
-            )
-          }
-          onBack={(reload) => {
-            setReview(null);
-            if (reload) refresh();
-          }}
-          onConfirm={() => start(review.test, review.preview)}
-        />
-      )}
+      {review &&
+        ("startRevision" in review.preview ? (
+          <StartDialog
+            receivedAt={review.receivedAt}
+            details={identify(review.test.id, review.test)}
+            onBack={back}
+            onConfirm={() => start(review.test, review.preview)}
+            preview={review.preview}
+            changed={!matchesPreview(current, review.preview)}
+          />
+        ) : (
+          <TransferDialog
+            receivedAt={review.receivedAt}
+            details={identify(review.test.id, review.test)}
+            onBack={back}
+            onConfirm={() => start(review.test, review.preview)}
+            title={review.test.title}
+            preview={review.preview}
+            changed={
+              current?.state !== "resume" ||
+              current.attemptId !== review.preview.attemptId ||
+              current.windowId !== review.test.windowId
+            }
+          />
+        ))}
       {loadError && <p role="alert">{loadError}</p>}
       {!tests && !loadError && <p>Yuklanmoqda...</p>}
       {tests?.length === 0 && !loadError && <p>Hozircha test yo'q</p>}

@@ -71,13 +71,27 @@ export async function studentCommit(
   env: Env & ServiceEnv,
   test: GradeDoc,
   uid: string,
-  writes: unknown[] | Response,
+  writes:
+    | unknown[]
+    | Response
+    | {
+        attemptPath: string;
+        fieldPaths: string[];
+        prepare: (attempt?: GradeDoc) => unknown[] | Response;
+      },
+  deadline?: number,
 ) {
   const member = memberPath(test, uid);
   const documents = [member, test.name];
+  const fieldPaths = ["status"];
+  // Boshqa hujjatga yoziladigan hodisa ham ayni urinishga tegishli bo‘lsin.
+  if ("attemptPath" in writes) {
+    documents.push(writes.attemptPath);
+    fieldPaths.push(...writes.fieldPaths);
+  }
   const read = await firestore(env, "batchGet", {
     documents,
-    mask: { fieldPaths: ["status"] },
+    mask: { fieldPaths },
     newTransaction: { readWrite: {} },
   });
   if (!read.ok) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
@@ -102,10 +116,19 @@ export async function studentCommit(
         "Test o‘zgardi. Qayta urinib ko‘ring.",
         writes instanceof Response ? 503 : 412,
       );
+    const withAttempt = "attemptPath" in writes;
+    const changes = withAttempt ? writes.prepare(checked[2].found) : writes;
     // Takroriy so'rovda ham a'zolik tekshiriladi, lekin javob qayta yozilmaydi.
-    if (writes instanceof Response) return writes;
-    const res = await firestore(env, "commit", { transaction, writes });
+    if (changes instanceof Response) return changes;
+    if (deadline !== undefined && Date.now() >= deadline)
+      return fail("Urinish vaqti tugadi.", 412);
+    const res = await firestore(env, "commit", {
+      transaction,
+      writes: changes,
+    });
     committed = res.ok;
+    if (withAttempt && !committed)
+      return fail("Hodisa saqlanmadi.", res.status === 409 ? 409 : 503);
     return res;
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });

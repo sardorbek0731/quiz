@@ -75,6 +75,19 @@ export const matchesWindow = (request: Request, fields: GradeFields) =>
   request.headers.get("X-Attempt-Window") ===
   (fields.windowId?.stringValue ?? null);
 
+export const deviceChanged = () =>
+  Response.json(
+    { code: "DEVICE_CHANGED", error: "Test boshqa qurilmada ochilgan." },
+    { status: 409 },
+  );
+
+export function checkOwner(request: Request, fields: GradeFields) {
+  const device = fields.deviceId?.stringValue;
+  if (device && device !== request.headers.get("X-Device"))
+    return deviceChanged();
+  if (!matchesWindow(request, fields)) return windowChanged();
+}
+
 export const windowChanged = (currentWindow?: string) =>
   Response.json(
     {

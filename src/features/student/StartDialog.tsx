@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { questionCountLabel } from "../../shared/testIdentity";
 import { kindLabels } from "../../shared/testKind";
+import type { TransferPreview } from "./studentEntry";
 import {
   previewTime,
   resultConditions,
@@ -37,21 +38,15 @@ const deadlineFormat = new Intl.DateTimeFormat("uz-UZ", {
   timeZoneName: "short",
 });
 
-export function StartDialog({
-  preview,
-  receivedAt,
-  details,
-  changed,
-  onBack,
-  onConfirm,
-}: {
-  preview: StartPreview;
+type DialogProps = {
   receivedAt: number;
   details: string;
   changed: boolean;
   onBack: (refresh: boolean) => void;
   onConfirm: () => void;
-}) {
+};
+
+function useEntryDialog(receivedAt: number) {
   const ref = useRef<HTMLDialogElement>(null);
   const [elapsed, setElapsed] = useState(0);
   const [offline, setOffline] = useState(!navigator.onLine);
@@ -75,6 +70,91 @@ export function StartDialog({
     };
   }, [receivedAt]);
 
+  function canConfirm(limit: number) {
+    const elapsedNow = performance.now() - receivedAt;
+    if (navigator.onLine && elapsedNow < limit) return true;
+    setElapsed(elapsedNow);
+    setOffline(!navigator.onLine);
+    return false;
+  }
+  return { ref, elapsed, offline, canConfirm };
+}
+
+export function TransferDialog({
+  preview,
+  title,
+  receivedAt,
+  details,
+  changed,
+  onBack,
+  onConfirm,
+}: DialogProps & { preview: TransferPreview; title: string }) {
+  const { ref, elapsed, offline, canConfirm } = useEntryDialog(receivedAt);
+  const remaining = Math.max(0, preview.remaining - elapsed);
+  const back = () => onBack(changed || !remaining);
+  return (
+    <dialog
+      className="start-dialog"
+      ref={ref}
+      onCancel={back}
+      aria-labelledby="transfer-title"
+    >
+      <div className="start-terms" tabIndex={0}>
+        <h2 id="transfer-title">Testni shu qurilmaga o‘tkazasizmi?</h2>
+        <p>
+          {title} · {details}
+        </p>
+        <strong>Serverda {preview.answered} ta savolga javob saqlangan.</strong>
+        <section>
+          <p>
+            Test boshqa qurilmada boshlangan. Imkon bo‘lsa, avval u yerda
+            «Saqlandi» yozuvi chiqqanini tekshiring. Tasdiqlanmagan tanlovlar bu
+            yerga o‘tmaydi.
+          </p>
+          <p>
+            O‘tkazsangiz, faqat shu qurilmadan javob yubora olasiz. Urinish va
+            qolgan vaqt saqlanadi. Vaqt hozir ham davom etmoqda.
+          </p>
+        </section>
+      </div>
+      <footer>
+        {changed || !remaining || offline ? (
+          <p role="alert">
+            {changed
+              ? "Test holati o‘zgardi. Ro‘yxatni yangilang."
+              : !remaining
+                ? "Vaqt tugadi. Ro‘yxatni yangilang."
+                : "Internet uzildi. Davom etish uchun qayta ulaning."}
+          </p>
+        ) : (
+          <p>Taxminan {duration(remaining)} qoldi.</p>
+        )}
+        <button type="button" onClick={back}>
+          Ortga
+        </button>
+        <button
+          type="button"
+          disabled={changed || !remaining || offline}
+          onClick={() => {
+            if (!changed && canConfirm(preview.remaining)) onConfirm();
+          }}
+        >
+          Shu qurilmaga o‘tkazish
+        </button>
+      </footer>
+    </dialog>
+  );
+}
+
+export function StartDialog({
+  preview,
+  receivedAt,
+  details,
+  changed,
+  onBack,
+  onConfirm,
+}: DialogProps & { preview: StartPreview }) {
+  const { ref, elapsed, offline, canConfirm } = useEntryDialog(receivedAt);
   const { entry, available } = previewTime(preview, elapsed);
   const fixed = preview.timingMode === "fixed";
   const until = deadlineFormat.format(
@@ -82,17 +162,7 @@ export function StartDialog({
   );
   const back = () => onBack(changed || !entry);
   function confirmStart() {
-    const elapsedNow = performance.now() - receivedAt;
-    if (
-      changed ||
-      !navigator.onLine ||
-      elapsedNow >= preview.entryRemainingMs
-    ) {
-      setElapsed(elapsedNow);
-      setOffline(!navigator.onLine);
-      return;
-    }
-    onConfirm();
+    if (!changed && canConfirm(preview.entryRemainingMs)) onConfirm();
   }
 
   return (
@@ -180,7 +250,7 @@ export function StartDialog({
               hisoblanadi.
             </li>
             <li>
-              Bitta oynada ishlang. Boshqa qurilmada davom etsangiz,
+              Bitta oynada ishlang. Boshqa qurilmada davom etishni tasdiqlagach,
               avvalgisidan javob yubora olmaysiz.
             </li>
             <li>
