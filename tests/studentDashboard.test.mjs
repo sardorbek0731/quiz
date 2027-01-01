@@ -839,3 +839,80 @@ test("cancelled and unrelated attempts do not prevent removal", async (t) => {
   f.db.get("tests/" + f.id).fields.status = str("cancelled");
   await ok(await f.change("remove"));
 });
+
+test("old work cannot be extended after reapproval, a new attempt belongs to the new membership", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.start(f.id));
+  f.at("10:41");
+  await ok(await f.change("remove"));
+  await ok(await f.join());
+  await ok(await f.change("approve"));
+  assert.equal((await f.extra(f.id, 5)).status, 412);
+  const second = await f.make("full");
+  await ok(await f.start(second));
+  const id = f.db.get(f.member).fields.membershipId.stringValue;
+  assert.ok(id);
+  assert.equal(
+    f.db.get("attempts/" + second + "_a").fields.membershipId.stringValue,
+    id,
+  );
+  await ok(await f.extra(second, 5));
+  await ok(await f.answer(second));
+  await ok(await f.finish(second));
+});
+test("legacy unfinished work cannot be resumed through a new application", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.start(f.id));
+  f.db.put(f.member, { status: str("pending") });
+  assert.equal((await f.change("approve")).status, 409);
+  assert.equal(f.db.get(f.member).fields.status.stringValue, "pending");
+  f.at("10:41");
+  await ok(await f.change("approve"));
+  assert.equal((await f.extra(f.id, 5)).status, 412);
+});
+
+test("a mismatched active attempt cannot be resumed, changed or submitted by a later membership", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.start(f.id));
+  const path = "attempts/" + f.id + "_a";
+  const before = structuredClone(f.db.get(path));
+  f.db.put(f.member, {
+    ...f.db.get(f.member).fields,
+    membershipId: str("next"),
+  });
+  assert.equal((await f.list())[0].state, "unavailable");
+  assert.equal((await f.start(f.id, "a", "&resume=1")).ok, false);
+  assert.equal((await f.answer(f.id)).status, 404);
+  assert.equal((await f.finish(f.id)).ok, false);
+  assert.deepEqual(f.db.get(path), before);
+});
+
+test("rejoining preserves a grade and requires a fresh grant to start a second attempt", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.start(f.id));
+  await ok(await f.answer(f.id));
+  await ok(await f.finish(f.id));
+  const path = "attempts/" + f.id + "_a";
+  const first = f.db.get(path).fields;
+  await ok(await f.change("remove"));
+  await ok(await f.join());
+  await ok(await f.change("approve"));
+  assert.equal((await f.list())[0].state, "done");
+  assert.equal(
+    (await ok(await f.start(f.id, "a", "&preview=1"))).alreadyStarted,
+    true,
+  );
+  await ok(await f.retake(f.id, "a"));
+  assert.equal((await f.list())[0].retake, true);
+  await ok(await f.start(f.id));
+  const next = f.db.get(path).fields;
+  assert.equal(next.previousAttemptId.stringValue, first.attemptId.stringValue);
+  assert.equal(
+    next.membershipId.stringValue,
+    f.db.get(f.member).fields.membershipId.stringValue,
+  );
+  assert.deepEqual(
+    f.db.get("attemptHistory/" + first.attemptId.stringValue).fields.score,
+    first.score,
+  );
+});

@@ -40,6 +40,7 @@ const permissionFields = [
 ];
 const resultFields = {
   attempts: [
+    "membershipId",
     "attemptId",
     "attemptNumber",
     "previousAttemptId",

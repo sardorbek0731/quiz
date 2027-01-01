@@ -558,3 +558,20 @@ test("best skips hidden grades, resolves old ties and applies the active regrade
   assert.equal(regraded.finalResult.attemptId, third.attemptId.stringValue);
   assert.equal(regraded.historyCount, 4);
 });
+
+test("later report pages retain the original membership, even across reapproval", async (t) => {
+  const f = await group(t, 26, 1);
+  const uid = f.ids.at(-1);
+  const path = f.member(uid);
+  f.db.put(path, { ...f.db.get(path).fields, membershipId: str("prior") });
+  const report = await open(f.id);
+  f.db.put(path, { ...f.db.get(path).fields, membershipId: str("current") });
+  const next = await ok(await page(f.id, report.pagination.more[0]));
+  assert.equal(next.students[0].membershipId, "prior");
+  const fresh = await open(f.id);
+  assert.equal(
+    (await ok(await page(f.id, fresh.pagination.more[0]))).students[0]
+      .membershipId,
+    "current",
+  );
+});

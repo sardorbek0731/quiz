@@ -128,13 +128,23 @@ export async function addTime(
     // Yopilgan urinishga qo‘shimcha vaqt berilsa, ro‘yxatda yana
     // “Davom ettirish” chiqadi. Chiqarilgan a’zoni qayta yaratmaymiz.
     const member = `groups/${test.groupId.stringValue}/members/${studentId}`;
-    const members = await readUsageDocs(env, [member], ["status"], {
-      transaction,
-    }).catch(() => null);
+    const members = await readUsageDocs(
+      env,
+      [member],
+      ["status", "membershipId"],
+      {
+        transaction,
+      },
+    ).catch(() => null);
     if (!members) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
     if (members.get(member)?.status?.stringValue !== "approved")
       return fail("O‘quvchi guruh a’zosi emas. Hisobotni yangilang.", 409);
 
+    if (
+      members.get(member)?.membershipId?.stringValue !==
+      attempt.fields.membershipId?.stringValue
+    )
+      return fail("Oldingi a’zolikdagi urinishga vaqt qo‘shib bo‘lmaydi.", 412);
     const current = attemptDeadline(test, attempt.fields);
     const field =
       attempt.fields.timingMode?.stringValue === "fixed"

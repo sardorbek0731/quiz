@@ -51,6 +51,7 @@ interface Results {
   students: {
     uid: string;
     attemptId?: string;
+    membershipId?: string;
     timeRevision?: number;
     name: string;
     login?: string;
@@ -368,6 +369,9 @@ export function TestResults({
           "Content-Type": "application/json",
           ...(attemptId && { "X-Attempt-Id": attemptId }),
           ...(snapshot && { "X-Results-Snapshot": snapshot }),
+          ...(student?.membershipId && {
+            "X-Membership-Id": student.membershipId,
+          }),
         },
         body: body ? JSON.stringify(body) : undefined,
       });
@@ -569,7 +573,11 @@ export function TestResults({
                 )
               )}
               <PermissionControls
-                key={s.permissionRevision ?? "none"}
+                key={
+                  (s.membershipId ?? "legacy") +
+                  ":" +
+                  (s.permissionRevision ?? "none")
+                }
                 permission={s.permission}
                 testId={testId}
                 studentId={s.uid}
@@ -593,6 +601,7 @@ export function TestResults({
               {!inArchive &&
                 !data.cancelled &&
                 !s.removed &&
+                s.timeRevision !== undefined &&
                 (s.state === "active" || s.state === "expired") && (
                   <AddTime
                     onAdd={(minutes) =>

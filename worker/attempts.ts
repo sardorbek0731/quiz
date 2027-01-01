@@ -151,6 +151,7 @@ function entry(
   previous: Doc | undefined,
   slot: Doc | undefined,
   now: number,
+  membershipId?: string,
 ) {
   const permission = usablePermission(
     test.fields,
@@ -159,6 +160,7 @@ function entry(
     previous?.fields,
     slot?.fields,
     now,
+    membershipId,
   );
   const revision = [
     testId,
@@ -167,6 +169,7 @@ function entry(
     previous?.updateTime ?? "none",
     slot?.updateTime ?? "first",
     permission?.permissionId.stringValue ?? "normal",
+    ...(membershipId ? [membershipId] : []),
   ].join("_");
   return { permission, revision };
 }
@@ -225,7 +228,15 @@ async function createAttempt(
     const block = regradeBlock(rows, jobName);
     if (block) return fail(block.error, block.status);
     const now = Date.now();
-    const checked = entry(test, testId, uid, previous, slot, now);
+    const checked = entry(
+      test,
+      testId,
+      uid,
+      previous,
+      slot,
+      now,
+      get(memberName)?.fields.membershipId?.stringValue,
+    );
     const { permission } = checked;
     const window = entryWindow(test.fields, now);
     const closed = window === "closed" || window === "unopened";
@@ -363,6 +374,7 @@ function shuffled<T>(items: T[]) {
 // Taymerga jadval, urinish egasi va javoblar kerak. Savollar tartibi,
 // test matni va baholar faqat testni ochishda yoki yakunlashda olinadi.
 const syncFields = [
+  "membershipId",
   "status",
   "archive",
   "groupId",
@@ -499,13 +511,14 @@ async function openAttempt(
   const members = await readAttemptDocs(
     env,
     [memberPath(testDoc, uid)],
-    ["status"],
+    ["status", "membershipId"],
     together ? testRow.readTime : undefined,
   );
   if (!members) return readUnavailable();
   if (members[0].found?.fields.status?.stringValue !== "approved")
     return fail("Test topilmadi", 404);
 
+  const membershipId = members[0].found.fields.membershipId?.stringValue;
   if (params.has("result")) return finishAttempt(request, env, uid, "result");
   if (
     test.archive &&
@@ -522,6 +535,12 @@ async function openAttempt(
   const existing = attemptRow.found;
   if (existing && !isCurrentAttempt(existing, testDoc))
     return fail("Urinish topilmadi", 404);
+  if (
+    existing?.fields.status?.stringValue === "active" &&
+    existing.fields.membershipId?.stringValue !== membershipId &&
+    !gradingDue(test, existing.fields, Date.now())
+  )
+    return staleAttempt();
   const creating =
     preview || checking || request.headers.has("X-Start-Revision");
   if (
@@ -620,6 +639,7 @@ async function openAttempt(
       existing,
       slot,
       now,
+      membershipId,
     );
     if (existing && !permission) {
       if (!preview) return staleAttempt();
@@ -704,6 +724,7 @@ async function openAttempt(
     };
     attempt = {
       attemptId: text(crypto.randomUUID()),
+      ...(membershipId && { membershipId: text(membershipId) }),
       ...(requestId && {
         startRequestId: text(requestId),
         startRevision: text(revision),
@@ -781,6 +802,7 @@ async function openAttempt(
           currentDocument: { updateTime: existing.updateTime },
         },
       ],
+      attempt.membershipId?.stringValue,
       deadline,
     );
     if (moved.status === 404) return fail("Test topilmadi", 404);
@@ -984,42 +1006,60 @@ async function writeAnswer(
     const same =
       stored.length === optionIds.length &&
       stored.every((value) => optionIds.includes(value.stringValue!));
-    return studentCommit(env, testDoc, uid, same ? ack() : conflict());
+    return studentCommit(
+      env,
+      testDoc,
+      uid,
+      same ? ack() : conflict(),
+      attempt.membershipId?.stringValue,
+    );
   }
   // Eski ochiq sahifa faqat hali javob berilmagan savolga yozishi mumkin.
   const matches =
     (body?.baseRevision ?? null) === current || supersedes.includes(current);
   if (!matches || (!change && current))
-    return studentCommit(env, testDoc, uid, conflict());
+    return studentCommit(
+      env,
+      testDoc,
+      uid,
+      conflict(),
+      attempt.membershipId?.stringValue,
+    );
 
-  const saved = await studentCommit(env, testDoc, uid, [
-    {
-      update: {
-        name,
-        fields: {
-          answers: {
-            mapValue: {
-              fields: {
-                [questionId]: { arrayValue: { values: optionIds.map(text) } },
+  const saved = await studentCommit(
+    env,
+    testDoc,
+    uid,
+    [
+      {
+        update: {
+          name,
+          fields: {
+            answers: {
+              mapValue: {
+                fields: {
+                  [questionId]: { arrayValue: { values: optionIds.map(text) } },
+                },
               },
             },
+            ...(change && {
+              answerRevisions: {
+                mapValue: { fields: { [questionId]: text(change) } },
+              },
+            }),
           },
-          ...(change && {
-            answerRevisions: {
-              mapValue: { fields: { [questionId]: text(change) } },
-            },
-          }),
         },
+        updateMask: {
+          fieldPaths: [
+            `answers.\`${questionId}\``,
+            ...(change ? [`answerRevisions.\`${questionId}\``] : []),
+          ],
+        },
+        currentDocument: { updateTime: doc.updateTime },
       },
-      updateMask: {
-        fieldPaths: [
-          `answers.\`${questionId}\``,
-          ...(change ? [`answerRevisions.\`${questionId}\``] : []),
-        ],
-      },
-      currentDocument: { updateTime: doc.updateTime },
-    },
-  ]);
+    ],
+    attempt.membershipId?.stringValue,
+  );
   if (saved.status === 404) return fail("Test topilmadi", 404);
   // Hamma savollar bitta hujjatda. Boshqa savolning yozuvi ham updateTime
   // ni almashtiradi. Urinish, a’zolik va savol versiyasini qayta tekshiramiz.

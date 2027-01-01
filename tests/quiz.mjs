@@ -242,25 +242,26 @@ export async function setup(t, results, scorePolicy, analysisMode) {
         revision = (await review(id)).manual?.revision;
       return handleResults(req(id, { revision }), env, teacher);
     },
-    retake: (id, uid, options = {}) =>
-      handleResults(
-        req(
-          id,
-          {
-            action: "grant",
-            type: db.get("attempts/" + id + "_" + uid) ? "retake" : "makeup",
-            reason: "Ustoz ruxsati",
-            permissionId: db.get("permissions/" + id + "_" + uid)?.fields
-              .permissionId?.stringValue,
-            ...options,
-          },
-          "POST",
-          "&studentId=" + uid,
-          activeId(id, uid) ?? "none",
-        ),
-        env,
-        teacher,
-      ),
+    retake: (id, uid, options = {}) => {
+      const request = req(
+        id,
+        {
+          action: "grant",
+          type: db.get("attempts/" + id + "_" + uid) ? "retake" : "makeup",
+          reason: "Ustoz ruxsati",
+          permissionId: db.get("permissions/" + id + "_" + uid)?.fields
+            .permissionId?.stringValue,
+          ...options,
+        },
+        "POST",
+        "&studentId=" + uid,
+        activeId(id, uid) ?? "none",
+      );
+      const membershipId = db.get("groups/" + groupId + "/members/" + uid)
+        ?.fields.membershipId?.stringValue;
+      if (membershipId) request.headers.set("X-Membership-Id", membershipId);
+      return handleResults(request, env, teacher);
+    },
     cancel: async (id, reason = "Test bekor qilindi") => {
       const body = {
         action: "cancel",

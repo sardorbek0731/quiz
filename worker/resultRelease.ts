@@ -179,6 +179,10 @@ async function gradingData(
     transaction:
       "transaction" in context ? context.transaction : rows?.[0]?.transaction,
     profile: session && checked?.[4].found,
+    membershipId:
+      "member" in context
+        ? checked?.[3].found?.fields.membershipId?.stringValue
+        : undefined,
     unchanged:
       !!checked &&
       checked[2].found?.updateTime === test.updateTime &&
@@ -284,18 +288,20 @@ export async function saveGrade(
   member: string,
   manualAt?: number,
 ) {
-  const { transaction, unchanged, keys, profile } = await gradingData(
-    env,
-    test,
-    {
+  const { transaction, unchanged, keys, profile, membershipId } =
+    await gradingData(env, test, {
       member,
-    },
-  );
+    });
   if (!transaction) return;
   let committed = false;
   try {
     checkAccess(env.attemptSession, profile);
-    if (!unchanged) return;
+    if (
+      !unchanged ||
+      (manualAt !== undefined &&
+        membershipId !== attempt.fields.membershipId?.stringValue)
+    )
+      return;
     const write = keys && gradeAttempt(attempt, keys, test, manualAt);
     if (!write && attempt.fields.needsGradeReview?.booleanValue)
       return "review";

@@ -108,10 +108,15 @@ export async function handleResults(
     if (owner?.found?.fields.teacherId?.stringValue !== teacherId)
       return fail("Guruh topilmadi", 404);
     const scope = { readTime: page.readTime };
-    const members = page.rows.map(([uid, name]) =>
+    const members = page.rows.map(([uid, name, , membershipId]) =>
       name === null
         ? { uid, status: "removed" }
-        : { uid, name, status: "approved" },
+        : {
+            uid,
+            name,
+            status: "approved",
+            membershipId: membershipId ?? undefined,
+          },
     );
     const [attempts, slots] = await Promise.all([
       testDocuments(env, testId, "attempts", scope, {

@@ -81,6 +81,8 @@ const changeFromReport = (id, row, snapshot, action = "grant") => {
     "&studentId=" + row.uid,
     row.attemptId ?? "none",
   );
+  if (row.membershipId)
+    request.headers.set("X-Membership-Id", row.membershipId);
   if (snapshot) request.headers.set("X-Results-Snapshot", snapshot);
   return handleResults(request, env, "owner");
 };
@@ -1345,4 +1347,51 @@ test("a missing transaction row cannot be treated as an absent attempt when gran
   });
   assert.equal((await f.grant()).status, 503);
   assert.equal(f.slot(), undefined);
+});
+
+test("reapproval invalidates a normal start preview and a teacher report even without any prior permission", async (t) => {
+  const f = await fixture(t);
+  const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
+  const path = "groups/" + group + "/members/a";
+  async function rejoin() {
+    await ok(await remove(f, group, "a"));
+    f.db.put(path, { status: { stringValue: "pending" } });
+    await ok(
+      await handleMembers(
+        req(
+          "",
+          { uid: "a", action: "approve", revision: f.db.get(path).updateTime },
+          "POST",
+          "&groupId=" + group,
+        ),
+        env,
+        "owner",
+      ),
+    );
+  }
+  f.at("10:10");
+  const preview = await f.preview();
+  await rejoin();
+  assert.equal((await f.startPreview(preview)).status, 412);
+  assert.equal(f.current(), undefined);
+  f.at("11:01");
+  const old = await f.row();
+  assert.ok(old.membershipId);
+  await rejoin();
+  assert.equal((await changeFromReport(f.id, old)).status, 412);
+  assert.equal(f.slot(), undefined);
+  const fresh = await f.row();
+  assert.notEqual(fresh.membershipId, old.membershipId);
+  await ok(await changeFromReport(f.id, fresh));
+  assert.equal(f.slot().membershipId.stringValue, fresh.membershipId);
+  assert.ok((await f.list()).find((x) => x.id === f.id).permissionId);
+  const grant = structuredClone(f.slot());
+  await rejoin();
+  f.db.put("permissions/" + f.id + "_a", grant);
+  assert.equal(
+    (await f.list()).find((x) => x.id === f.id).permissionId,
+    undefined,
+  );
+  assert.equal((await f.start(f.id)).ok, false);
+  assert.equal(f.current(), undefined);
 });

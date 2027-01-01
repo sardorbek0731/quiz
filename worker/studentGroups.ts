@@ -57,8 +57,9 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
   ];
   const docs = await readMany(
     ids.flatMap((id) => [`groups/${id}`, `groups/${id}/members/${uid}`]),
-    ["name", "status", "scheduleRevision"],
+    ["name", "status", "scheduleRevision", "membershipId"],
   );
+  const membershipIds = new Map<string, string | undefined>();
   const versions: string[] = [];
   const groups = ids.flatMap((id) => {
     const path = `${root}/groups/${id}`;
@@ -67,6 +68,7 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
     const status = member?.fields?.status?.stringValue;
     if (!group || !member || (status !== "approved" && status !== "pending"))
       return [];
+    membershipIds.set(id, member.fields.membershipId?.stringValue);
     if (status === "approved")
       versions.push(
         [
@@ -84,6 +86,7 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
     readMany,
     groups,
     versions,
+    membershipIds,
     membershipRevision: user.fields?.membershipRevision?.stringValue,
   };
 }

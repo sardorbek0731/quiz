@@ -92,9 +92,11 @@ export function usablePermission(
   attempt: Fields | undefined,
   fields: Fields | undefined,
   now: number,
+  membershipId?: string,
 ) {
   if (
     !fields ||
+    fields.membershipId?.stringValue !== membershipId ||
     test.archive ||
     test.status?.stringValue === "cancelled" ||
     analysisLocked(test) ||
@@ -395,6 +397,12 @@ export async function changePermission(
       get(name);
     if (!orphan && member?.fields.status?.stringValue !== "approved")
       return fail("O‘quvchi topilmadi.", 404);
+    const membershipId = member?.fields.membershipId?.stringValue;
+    if (
+      body.action === "grant" &&
+      request.headers.get("X-Membership-Id") !== (membershipId ?? null)
+    )
+      return staleAttempt();
     const doc = get(attemptName);
     // Hisobot mos kelmagan urinish ID sini bermaydi. Bunday holatda ham
     // aynan ko‘rsatilgan ruxsatni bekor qilish mumkin.
@@ -445,6 +453,7 @@ export async function changePermission(
       if (blocked) return blocked;
       fields = {
         permissionId: text(crypto.randomUUID()),
+        ...(membershipId && { membershipId: text(membershipId) }),
         testId: text(testId),
         studentId: text(uid),
         type: text(type),

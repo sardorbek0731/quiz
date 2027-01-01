@@ -63,11 +63,12 @@ export async function studentCommit(
         fieldPaths: string[];
         prepare: (attempt?: GradeDoc, flag?: GradeDoc) => unknown[] | Response;
       },
+  membershipId?: string,
   deadline?: number,
 ) {
   const member = memberPath(test, uid);
   const documents = [member, test.name];
-  const fieldPaths = ["status"];
+  const fieldPaths = ["status", "membershipId"];
   // Boshqa hujjatga yoziladigan hodisa ham ayni urinishga tegishli bo‘lsin.
   if ("attemptPath" in writes) {
     documents.push(writes.attemptPath, writes.flagPath);
@@ -106,6 +107,11 @@ export async function studentCommit(
         writes instanceof Response ? 503 : 412,
       );
     const withAttempt = "attemptPath" in writes;
+    const period = withAttempt
+      ? checked[2].found?.fields.membershipId?.stringValue
+      : membershipId;
+    if (membership.found.fields.membershipId?.stringValue !== period)
+      return fail("Test topilmadi", 404);
     const changes = withAttempt
       ? writes.prepare(checked[2].found, checked[3].found)
       : writes;
@@ -128,7 +134,7 @@ export async function studentCommit(
 
 // Include legacy attempts without a group field. Read only timing and ownership
 // data, in the same transaction that removes membership and unused grants.
-async function removalBlocked(
+async function hasUnfinishedAttempt(
   env: Env & ServiceEnv,
   root: string,
   groupId: string,
@@ -202,7 +208,8 @@ async function removalBlocked(
     if (!test?.groupId?.stringValue) throw Error();
     if (
       test.groupId.stringValue !== groupId ||
-      test.status?.stringValue === "cancelled"
+      test.status?.stringValue === "cancelled" ||
+      test.status?.stringValue === "archived"
     )
       return false;
     if (
@@ -298,6 +305,7 @@ export async function handleMembers(
       .filter((doc) => doc.fields?.status?.stringValue !== "removed")
       .map((document) => ({
         revision: document.updateTime,
+        membershipId: document.fields?.membershipId?.stringValue,
         uid: document.name.split("/").pop()!,
         name: document.fields?.name?.stringValue ?? "",
         status: document.fields?.status?.stringValue,
@@ -385,7 +393,8 @@ export async function handleMembers(
       if (
         action === "requestReset" ||
         (action === "approve"
-          ? target?.fields.approvalId?.stringValue !== eventId
+          ? (target?.fields.membershipId ?? target?.fields.approvalId)
+              ?.stringValue !== eventId
           : !!target)
       )
         return stale();
@@ -461,14 +470,23 @@ export async function handleMembers(
       if (status !== "pending") return fail("Ariza topilmadi.", 404);
     }
     if (
-      action === "remove" &&
-      (await removalBlocked(env, root, groupId, teacherId, uid, transaction))
+      (action === "remove" || action === "approve") &&
+      (await hasUnfinishedAttempt(
+        env,
+        root,
+        groupId,
+        teacherId,
+        uid,
+        transaction,
+      ))
     )
       return Response.json(
         {
           code: "ACTIVE_ATTEMPT",
           error:
-            "O‘quvchi shu guruhda test ishlayapti yoki oxirgi javoblari saqlanmoqda. Urinish yakunlangach qayta urinib ko‘ring.",
+            action === "approve"
+              ? "Oldingi a’zolikdagi urinish hali tugamagan. Yakunlangach arizani tasdiqlang."
+              : "O‘quvchi shu guruhda test ishlayapti yoki oxirgi javoblari saqlanmoqda. Urinish yakunlangach qayta urinib ko‘ring.",
         },
         { status: 409 },
       );
@@ -479,13 +497,13 @@ export async function handleMembers(
               name: member,
               fields: {
                 status: { stringValue: "approved" },
-                approvalId: { stringValue: eventId },
+                membershipId: { stringValue: eventId },
                 name: { stringValue: identity.name },
                 login: { stringValue: identity.login },
               },
             },
             updateMask: {
-              fieldPaths: ["status", "name", "login", "approvalId"],
+              fieldPaths: ["status", "name", "login", "membershipId"],
             },
             currentDocument: { exists: true },
           }

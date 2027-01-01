@@ -251,6 +251,7 @@ export async function resultRows(
     const profile = identity(member.uid);
     students.push({
       uid: member.uid,
+      membershipId: member.membershipId,
       attemptId,
       name:
         profile?.name ??
@@ -261,7 +262,8 @@ export async function resultRows(
         : { profileUnavailable: true }),
       state,
       ...(!cancelled &&
-        attempt?.status?.stringValue === "active" && {
+        attempt?.status?.stringValue === "active" &&
+        attempt.membershipId?.stringValue === member.membershipId && {
           timeRevision: timeRevision(attempt),
         }),
       ...(!cancelled &&

@@ -68,6 +68,7 @@ async function testsForGroups(
     readTime,
     readMany,
     groups,
+    membershipIds,
   }: Awaited<ReturnType<typeof studentSnapshot>>,
   confirmRelease: boolean,
 ) {
@@ -131,6 +132,7 @@ async function testsForGroups(
         ...historyGradeFields,
         ...attemptTimingFields,
         "windowId",
+        "membershipId",
         "resultsRound",
         "gradedAt",
         "type",
@@ -163,6 +165,10 @@ async function testsForGroups(
         sheet &&
         (!attempt ||
           !attemptId ||
+          (attempt.status?.stringValue === "active" &&
+            attempt.membershipId?.stringValue !==
+              membershipIds.get(test.groupId) &&
+            now < gradingTime(fields, attempt)) ||
           !belongsTo(attempt, test.id, uid, fields.teacherId?.stringValue) ||
           !["active", "submitted"].includes(attempt.status?.stringValue ?? ""))
       ) {
@@ -183,6 +189,7 @@ async function testsForGroups(
               attempt,
               docs.get(`${root}/permissions/${test.id}_${uid}`)?.fields,
               now,
+              membershipIds.get(test.groupId),
             );
 
       const finishing = attempt && finalizing(fields, attempt, now);
