@@ -32,6 +32,7 @@ export interface StudentScores {
 
 export interface Result extends StudentScores {
   unconfirmed?: number[];
+  pendingAtClose?: boolean;
   analysisMode: AnalysisMode;
   analysis?: AvailableAnalysis;
   finished: true;

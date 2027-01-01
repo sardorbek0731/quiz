@@ -17,6 +17,8 @@ import { watchStudentDashboard, type StudentGroup } from "./studentDashboard";
 import { StudentResult } from "./StudentResult";
 import { TakeTest, type Attempt } from "./TakeTest";
 import { testWindow } from "./testWindow";
+import { answerStorage, pruneAnswers } from "./answerStorage";
+import { pendingAnswers } from "./pendingAnswers";
 import { ChangePassword } from "../auth/ChangePassword";
 
 export function StudentPage() {
@@ -28,15 +30,15 @@ function StudentSession({ uid }: { uid: string }) {
   const [access] = useState(() => testWindow(uid));
   const [panel, setPanel] = useState(0);
   const [selected, setSelected] = useState<{
-    data: Attempt | Result;
+    data: (Attempt & { buffer: ReturnType<typeof pendingAnswers> }) | Result;
     details: string;
   } | null>(null);
   useEffect(() => {
+    pruneAnswers();
     function hide(event: PageTransitionEvent) {
       if (!access.held()) return;
       access.release();
       // Keshdan qaytganda eski taymer va yuborish navbati ishga tushmasin.
-      // Tasdiqlanmagan tanlovlar oynaning sessiyasida qoladi.
       if (event.persisted)
         flushSync(() => {
           setSelected(null);
@@ -75,6 +77,7 @@ function StudentSession({ uid }: { uid: string }) {
     ) : (
       <TakeTest
         key={data.attemptId}
+        buffer={data.buffer}
         attempt={data}
         details={details}
         onExit={() => setSelected(null)}
@@ -88,7 +91,19 @@ function StudentSession({ uid }: { uid: string }) {
     <Dashboard
       key={panel}
       access={access}
-      onStart={(data, details) => setSelected({ data, details })}
+      onStart={(data, details) => {
+        if ("finished" in data) {
+          const storage = answerStorage(data, uid);
+          if (Object.keys(storage.read()).length)
+            data = { ...data, pendingAtClose: true };
+          storage.clear();
+          setSelected({ data, details });
+        } else {
+          const buffer = pendingAnswers(data, uid);
+          buffer.persist();
+          setSelected({ data: { ...data, buffer }, details });
+        }
+      }}
     />
   );
 }

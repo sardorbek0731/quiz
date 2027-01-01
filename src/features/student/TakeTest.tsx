@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
 import { attemptRequests, type ReadAttempt } from "./attemptRequests";
 import { watchAttempt } from "./attemptSchedule";
-import { pendingAnswers } from "./pendingAnswers";
+import type { pendingAnswers } from "./pendingAnswers";
 import type { Result, StudentScores } from "../../shared/scorePolicy";
 import { FinalScore } from "./StudentResult";
 
@@ -25,12 +25,14 @@ export interface Attempt extends StudentScores {
 }
 
 export function TakeTest({
+  buffer,
   attempt,
   details,
   onExit,
   onStopped,
   onFinish,
 }: {
+  buffer: ReturnType<typeof pendingAnswers>;
   attempt: Attempt;
   details: string;
   onExit: () => void;
@@ -38,7 +40,6 @@ export function TakeTest({
   onFinish: (result: Result) => void;
 }) {
   const [left, setLeft] = useState(attempt.remaining);
-  const [buffer] = useState(() => pendingAnswers(attempt));
   const [view, setView] = useState(buffer.view);
   const { answers, waiting, conflicts } = view;
   const [finishing, setFinishing] = useState(false);
@@ -426,6 +427,12 @@ export function TakeTest({
         </fieldset>
       ))}
 
+      {unsaved && !view.durable && (
+        <p role="alert">
+          Brauzerda zaxira nusxa saqlanmadi. «Saqlandi» yozuvi chiqquncha oynani
+          yopmang va sahifani yangilamang.
+        </p>
+      )}
       <p role="status">
         {waiting.length > 0 && (
           <>

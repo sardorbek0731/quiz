@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pendingAnswers } from "../src/features/student/pendingAnswers.ts";
+import { pruneAnswers } from "../src/features/student/answerStorage.ts";
 
 const attempt = {
   testId: "quiz",
@@ -13,26 +14,120 @@ const attempt = {
   })),
 };
 
-function tab(t) {
+function tab(t, name = "sessionStorage") {
   const items = new Map();
-  const original = Object.getOwnPropertyDescriptor(
-    globalThis,
-    "sessionStorage",
-  );
-  Object.defineProperty(globalThis, "sessionStorage", {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, {
     configurable: true,
     value: {
+      get length() {
+        return items.size;
+      },
+      key: (index) => [...items.keys()][index],
       getItem: (k) => items.get(k) ?? null,
       setItem: (k, v) => items.set(k, v),
       removeItem: (k) => items.delete(k),
     },
   });
   t.after(() => {
-    if (original) Object.defineProperty(globalThis, "sessionStorage", original);
-    else delete globalThis.sessionStorage;
+    if (original) Object.defineProperty(globalThis, name, original);
+    else delete globalThis[name];
   });
   return items;
 }
+
+test("after closing a tab only the same student, test and attempt restore the latest choices", (t) => {
+  const local = tab(t, "localStorage"),
+    session = tab(t);
+  const original = pendingAnswers(attempt, "student");
+  original.choose("s", ["a"]);
+  const first = original.prepare("s");
+  original.choose("s", ["b"]);
+  original.choose("m", []);
+  assert.equal(original.view().durable, true);
+  session.clear();
+  for (const [data, user] of [
+    [attempt, "other"],
+    [{ ...attempt, testId: "other" }, "student"],
+    [{ ...attempt, attemptId: "second" }, "student"],
+  ]) {
+    const other = pendingAnswers(data, user);
+    assert.deepEqual(other.view().waiting, []);
+    other.clear();
+  }
+  const restored = pendingAnswers(
+    {
+      ...attempt,
+      answers: { s: ["a"], m: ["a"] },
+      answerRevisions: { s: first.changeId },
+    },
+    "student",
+  );
+  assert.deepEqual(restored.view().answers, { s: ["b"], m: [] });
+  assert.equal(restored.prepare("s").baseRevision, first.changeId);
+  restored.confirm(restored.prepare("s"));
+  assert.deepEqual(pendingAnswers(attempt, "student").view().waiting, ["m"]);
+  restored.confirm(restored.prepare("m"));
+  assert.equal(local.size, 0);
+});
+
+test("a lost acknowledgement is reconciled and a device change prevents unattended replay", (t) => {
+  tab(t);
+  const local = tab(t, "localStorage");
+  const original = pendingAnswers(attempt, "student");
+  original.choose("s", ["b"]);
+  const sent = original.prepare("s");
+  const next = pendingAnswers(
+    { ...attempt, deviceSession: crypto.randomUUID() },
+    "student",
+  );
+  assert.deepEqual(next.view().conflicts, { s: [] });
+  assert.equal(next.prepare("s"), undefined);
+  const confirmed = pendingAnswers(
+    {
+      ...attempt,
+      answers: { s: ["b"] },
+      answerRevisions: { s: sent.changeId },
+    },
+    "student",
+  );
+  confirmed.persist();
+  assert.equal(local.size, 0);
+});
+
+test("quota failure removes a superseded copy and falls back to this tab", (t) => {
+  const session = tab(t),
+    local = tab(t, "localStorage");
+  const draft = pendingAnswers(attempt, "a");
+  draft.choose("s", ["a"]);
+  t.mock.method(localStorage, "setItem", () => {
+    throw new Error("quota");
+  });
+  draft.choose("s", ["b"]);
+  assert.equal(draft.view().durable, false);
+  assert.equal(local.size, 0);
+  assert.equal(session.size, 1);
+  assert.deepEqual(pendingAnswers(attempt, "a").view().answers.s, ["b"]);
+  session.clear();
+  assert.deepEqual(pendingAnswers(attempt, "a").view().waiting, []);
+});
+
+test("legacy choices migrate once, expired and corrupt drafts are pruned without touching other storage", (t) => {
+  const session = tab(t),
+    local = tab(t, "localStorage");
+  pendingAnswers(attempt).choose("s", ["b"]);
+  const draft = pendingAnswers(attempt, "a");
+  draft.persist();
+  assert.equal(session.size, 0);
+  assert.equal(local.size, 1);
+  local.set("deviceId", "keep");
+  local.set("quiz:pending:v2:broken", "{");
+  pruneAnswers();
+  assert.equal(local.size, 2);
+  t.mock.method(Date, "now", () => Number.MAX_SAFE_INTEGER);
+  pruneAnswers();
+  assert.deepEqual([...local], [["deviceId", "keep"]]);
+});
 
 test("returning from a different device requires a choice before replay, including unanswered questions", (t) => {
   tab(t);

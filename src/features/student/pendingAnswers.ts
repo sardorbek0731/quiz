@@ -1,4 +1,5 @@
 import type { Attempt } from "./TakeTest";
+import { answerStorage } from "./answerStorage.ts";
 
 type Answers = Attempt["answers"];
 type Snapshot = Pick<Attempt, "answers" | "answerRevisions">;
@@ -19,13 +20,14 @@ const validChangeId = (value: unknown) =>
   );
 
 // Bir savolga tegishli so'rovlar tasdiqlanguncha oxirgi tanlov shu oynada qoladi.
-export function pendingAnswers(attempt: Attempt) {
-  const key = `quiz:pending:${attempt.testId}:${attempt.attemptId}`;
+export function pendingAnswers(attempt: Attempt, uid?: string) {
+  const storage = answerStorage(attempt, uid);
+  let durable = false;
   const pending: Record<string, Change> = {};
   let saved: Answers = {};
   let revisions: Record<string, string> = {};
   try {
-    const stored = JSON.parse(sessionStorage.getItem(key) ?? "{}");
+    const stored = storage.read();
     for (const { id, options, type } of attempt.questions) {
       const entry = stored?.[id];
       const choice: unknown = entry?.choice;
@@ -75,13 +77,7 @@ export function pendingAnswers(attempt: Attempt) {
   }
 
   function persist() {
-    try {
-      if (Object.keys(pending).length)
-        sessionStorage.setItem(key, JSON.stringify(pending));
-      else sessionStorage.removeItem(key);
-    } catch {
-      // Brauzer xotirasi to'lgan yoki o'chirilgan.
-    }
+    durable = storage.save(pending);
   }
 
   function reconcile(snapshot: Snapshot, questionId?: string) {
@@ -133,6 +129,7 @@ export function pendingAnswers(attempt: Attempt) {
     if (!change || conflicted(id)) return;
     if (!change.sent.includes(change.changeId)) {
       change.sent.push(change.changeId);
+      change.sent = change.sent.slice(-33);
       persist();
     }
     // Faqat shu oynada aynan shu savol uchun yuborilgan oldingi tanlovlar.
@@ -149,6 +146,7 @@ export function pendingAnswers(attempt: Attempt) {
     };
   }
   return {
+    persist,
     view() {
       const answers = { ...saved };
       const waiting: string[] = [];
@@ -158,7 +156,13 @@ export function pendingAnswers(attempt: Attempt) {
         if (conflicted(id)) conflicts[id] = saved[id] ?? [];
         else waiting.push(id);
       }
-      return { answers, waiting, conflicts, answerRevisions: { ...revisions } };
+      return {
+        answers,
+        waiting,
+        conflicts,
+        durable,
+        answerRevisions: { ...revisions },
+      };
     },
     choose,
     prepare,

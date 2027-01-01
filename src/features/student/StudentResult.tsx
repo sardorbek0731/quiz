@@ -247,6 +247,12 @@ export function StudentResult({
     <div>
       <h2>{result.title}</h2>
       <p>{details}</p>
+      {initial.pendingAtClose && (
+        <p role="alert">
+          Bu brauzerda saqlangani tasdiqlanmagan tanlovlar qolgan edi. Test
+          yakunlangan. Faqat server qabul qilgan javoblar hisoblandi.
+        </p>
+      )}
       {!!unconfirmed?.length && (
         <p role="alert">
           {unconfirmed.join(", ")}-
