@@ -54,6 +54,7 @@ import {
   attemptTimingFields,
   entryWindow,
   gradingDue,
+  gradingTime,
   initialDeadline,
   nextGradeAt,
   timingMode,
@@ -65,6 +66,26 @@ const fail = (error: string, status = 400) =>
 const readUnavailable = () =>
   fail("Urinishni tekshirib bo‘lmadi. Qayta urinib ko‘ring.", 503);
 const text = (value: string) => ({ stringValue: value });
+
+// Kutish muddati javob kiritish uchun qo‘shimcha vaqt bermaydi.
+function finishingResponse(test: Fields, attempt: Fields, sync = false) {
+  const wait = Math.max(0, gradingTime(test, attempt) - Date.now());
+  const attemptId = attemptIdOf(attempt);
+  return Response.json(
+    sync
+      ? { remaining: 0, attemptId }
+      : {
+          code: "FINALIZING",
+          attemptId,
+          error:
+            "Oxirgi javoblar saqlanmoqda. Birozdan so'ng qayta tekshiring.",
+        },
+    {
+      status: sync ? 200 : 425,
+      headers: { "X-Grading-Wait-Ms": String(wait) },
+    },
+  );
+}
 
 async function readAttemptDocs(
   env: Env & ServiceEnv,
@@ -718,7 +739,7 @@ async function openAttempt(
       attempt.status.stringValue === "active" &&
       !gradingDue(test, attempt, Date.now())
     )
-      return fail("Oxirgi javoblar tekshirilmoqda.", 425);
+      return finishingResponse(test, attempt);
     if (replay) return fail("Urinish vaqti tugadi. Natijani tekshiring.", 409);
     return finishAttempt(request, env, uid, "expired", attemptId);
   }
@@ -1094,14 +1115,10 @@ export async function finishAttempt(
         if (denied) return denied;
       }
       if (now >= attemptDeadline(test, attempt.fields)) {
-        if (
-          reason === "expired" &&
-          new URL(request.url).searchParams.has("sync")
-        )
-          return Response.json({ remaining: 0, attemptId: expectedId });
-        return fail(
-          "Oxirgi javoblar saqlanmoqda. Birozdan so'ng qayta tekshiring.",
-          425,
+        return finishingResponse(
+          test,
+          attempt.fields,
+          reason === "expired" && new URL(request.url).searchParams.has("sync"),
         );
       }
       if (reason === "expired")

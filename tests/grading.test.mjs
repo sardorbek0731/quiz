@@ -29,6 +29,58 @@ test("an early student view grades disconnected peers without releasing while so
   assert.equal((await view(f, id)).score, 0);
 });
 
+for (const mode of ["fixed", "full"]) {
+  test(
+    mode + " manual submit, timer and scheduled grading share one result",
+    async (t) => {
+      const { f, id } = await start(t, mode, "instant");
+      const attemptId = f.activeId(id);
+      const time = mode === "fixed" ? "11:00" : "11:25";
+      const wait = mode === "fixed" ? 5000 : 5001;
+      const sync = () => f.start(id, "a", "&sync=1");
+      const send = globalThis.fetch;
+      let grades = 0;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        const result = await send(url, init);
+        if (
+          result.ok &&
+          url.endsWith(":commit") &&
+          JSON.parse(init.body).writes.some((w) => w.update?.fields.score)
+        )
+          grades++;
+        return result;
+      });
+      for (const offset of [0, wait - 1]) {
+        f.at(time, offset);
+        const [manual, clock] = await Promise.all([
+          f.finish(id),
+          sync(),
+          tick(),
+        ]);
+        assert.equal(manual.status, 425);
+        const message = await manual.json();
+        assert.equal(message.code, "FINALIZING");
+        assert.equal(message.attemptId, attemptId);
+        assert.equal((await ok(clock)).remaining, 0);
+        for (const response of [manual, clock])
+          assert.equal(
+            response.headers.get("X-Grading-Wait-Ms"),
+            String(wait - offset),
+          );
+        assert.equal(grades, 0);
+      }
+      f.at(time, wait);
+      const [manual, clock] = await Promise.all([f.finish(id), sync(), tick()]);
+      const result = await ok(manual);
+      assert.equal(result.score, 1);
+      assert.equal(result.attemptId, attemptId);
+      assert.deepEqual(await ok(clock), result);
+      assert.deepEqual(await ok(await f.finish(id)), result);
+      assert.equal(grades, 1);
+    },
+  );
+}
+
 test("overlapping cron invocations consume one attempt once", async (t) => {
   const { f, id } = await start(t);
   await tick();

@@ -501,6 +501,36 @@ function browserClock(t) {
   };
 }
 
+test("waiting for grading lets pending answers retry without redundant result reads", async (t) => {
+  const tick = browserClock(t);
+  let grade = 5001,
+    retries = 0;
+  const checks = [];
+  const stop = watchAttempt({
+    remaining: () => 0,
+    display() {},
+    gradingAt: () => grade,
+    replay() {
+      retries++;
+    },
+    async sync() {
+      grade = 0;
+      checks.push(performance.now());
+      return true;
+    },
+  });
+  await tick(0);
+  await tick(2000);
+  window.dispatchEvent(new Event("online"));
+  await tick(3000);
+  assert.deepEqual(checks, []);
+  assert.ok(retries >= 3);
+  await tick(500);
+  await tick(500);
+  assert.deepEqual(checks, [5500]);
+  stop();
+});
+
 test("a failed server check backs off and returns to the normal interval after recovery", async (t) => {
   const tick = browserClock(t);
   const calls = [];

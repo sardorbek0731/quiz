@@ -6,12 +6,14 @@ export function watchAttempt({
   replay,
   sync,
   recovering,
+  gradingAt,
 }: {
   remaining: () => number;
   display: (ms: number) => void;
   replay: (urgent: boolean) => void;
   sync: () => Promise<boolean>;
   recovering?: () => boolean;
+  gradingAt?: () => number;
 }) {
   let lastSync = performance.now();
   let lastReplay = -Infinity;
@@ -39,6 +41,11 @@ export function watchAttempt({
       replay(urgent);
     }
     if (syncing) return;
+    // Kutilayotgan javoblar yuqorida yuborilaveradi. Natijani server
+    // baholashi mumkin bo‘lgan vaqtda bir marta so‘raymiz.
+    const grade = gradingAt?.() ?? 0;
+    if (grade && now < grade) return;
+    if (grade) due = true;
     const needsCheck = !!recovering?.();
     if (needsCheck && !checking) {
       retryAt = 0;

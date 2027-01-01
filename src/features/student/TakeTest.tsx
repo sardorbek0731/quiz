@@ -110,11 +110,23 @@ export function TakeTest({
 
   const end = useRef(0);
   const closed = useRef(false);
+  const gradingAt = useRef(0);
+  const waitForGrade = useCallback((response: Response) => {
+    const wait = Number(response.headers.get("X-Grading-Wait-Ms"));
+    gradingAt.current =
+      performance.now() +
+      (Number.isFinite(wait) && wait > 0 ? Math.min(wait, 11000) : 1000);
+    end.current = 0;
+    setLeft(0);
+    setReview(false);
+    setFinishError("");
+  }, []);
   const version = useRef<string | undefined>(undefined);
 
   // Versiya faqat barcha savollar bo‘yicha olingan nusxaga tegishli.
   const sync = useCallback(
     async (read: ReadAttempt, questionId?: string) => {
+      gradingAt.current = 0;
       const next = recovery.current;
       const known = !questionId && !next && version.current;
       const { response, data } = await read(
@@ -136,6 +148,12 @@ export function TakeTest({
       if (data.code === "WINDOW_CHANGED") return setOtherWindow(true);
       if (data.code === "DEVICE_CHANGED") return setMoved(true);
       if (response.status === 404) return setCancelled(true);
+      if (
+        response.status === 425 &&
+        data.code === "FINALIZING" &&
+        data.attemptId === attempt.attemptId
+      )
+        return waitForGrade(response);
       if (data.code === "GRADE_REVIEW") {
         if (next) {
           recovery.current = undefined;
@@ -152,6 +170,7 @@ export function TakeTest({
       }
       if (!Number.isFinite(data.remaining) || data.remaining < 0)
         throw new Error();
+      if (data.remaining === 0) return waitForGrade(response);
       if (next) {
         if (
           data.testId !== attempt.testId ||
@@ -192,7 +211,7 @@ export function TakeTest({
         setView(current);
       }
     },
-    [attempt, buffer, headers, onFinish],
+    [attempt, buffer, headers, onFinish, waitForGrade],
   );
 
   async function finish() {
@@ -227,10 +246,17 @@ export function TakeTest({
         if (data.code === "WINDOW_CHANGED") return setOtherWindow(true);
         if (data.code === "DEVICE_CHANGED") return setMoved(true);
         if (response.status === 404) return setCancelled(true);
+        if (
+          response.status === 425 &&
+          data.code === "FINALIZING" &&
+          data.attemptId === attempt.attemptId
+        )
+          return waitForGrade(response);
         if (data.code === "GRADE_REVIEW") return setFinishError(data.error);
         if (response.status === 409 && data.code === "ANSWER_CHANGED") {
           version.current = undefined;
           await sync(read);
+          if (gradingAt.current) return;
           setFinishError(
             "Javoblar boshqa oynada o‘zgargan. Ularni tekshirib, qayta yakunlang.",
           );
@@ -363,6 +389,7 @@ export function TakeTest({
           void requests.replay(ids, save, urgent);
       },
       recovering: () => !!recovery.current,
+      gradingAt: () => gradingAt.current,
       sync: () =>
         requests.run("sync", sync).catch((error) => {
           if (!recovery.current) setFinishError(connectionError);
@@ -451,7 +478,10 @@ export function TakeTest({
       <p>Diqqat: boshqa oynaga o'tishlar o'qituvchiga ko'rinadi.</p>
       <p>Qolgan vaqt: {time}</p>
       {left === 0 && (
-        <p role="status">Vaqt tugadi. Oxirgi javoblar tekshirilmoqda.</p>
+        <p role="status">
+          Vaqt tugadi. Oxirgi javoblaringiz tekshirilmoqda. Natija oynasi
+          avtomatik ochiladi.
+        </p>
       )}
 
       {remoteChange && (
