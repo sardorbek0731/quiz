@@ -1,6 +1,11 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows, type ReadScope } from "./groups";
+import {
+  orderedDocuments,
+  firestore,
+  firestoreRows,
+  type ReadScope,
+} from "./groups";
 import { resultReleased, testWrites } from "./releaseRounds";
 import { regradeBlock, regradePath } from "./regradeGuard";
 import { answersClosed, attemptTimingFields } from "./timing";
@@ -14,7 +19,6 @@ import {
   type GradeFields,
 } from "./grades";
 
-export type ResultFields = GradeFields;
 export type ResultDoc = GradeDoc;
 
 // Ro'yxat va e'lon uchun savollar tartibi yoki o'quvchi javoblarini yuklamaymiz.
@@ -84,12 +88,16 @@ export async function testDocuments(
   // qolmasin. Egani natija qatorida hujjat manzili bilan solishtiramiz.
   if (page && collectionId === "attempts") {
     const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+    const documents = page.ids.map(
+      (uid) => `${root}/attempts/${testId}_${uid}`,
+    );
     const response = await firestore(env, "batchGet", {
       ...scope,
-      documents: page.ids.map((uid) => `${root}/attempts/${testId}_${uid}`),
+      documents,
       mask: { fieldPaths: resultFields.attempts },
     });
-    const rows = await firestoreRows<{ found?: ResultDoc }>(response);
+    const rows = orderedDocuments(documents, await firestoreRows(response));
+    if (!rows) throw new Error("Urinishlar to‘liq olinmadi.");
     return rows.flatMap((r) => r.found ?? []);
   }
   const match = testFilter(testId);
@@ -185,9 +193,9 @@ export async function numberedHistory(
     },
   });
   if (!response.ok) return false;
-  const rows = (await response.json()) as {
-    result?: { aggregateFields?: ResultFields };
-  }[];
+  const rows = await firestoreRows<{
+    result?: { aggregateFields?: GradeFields };
+  }>(response);
   const totals = rows.filter((r) => r.result);
   return (
     totals.length === 1 &&
@@ -302,9 +310,10 @@ export async function publishManualResults(
   // So'rovga hali tushmagan yangi urinish ham tekshiruvni eskirtiradi.
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const jobName = regradePath(root, testId);
+  const documents = [root + "/attemptChanges/" + testId, jobName];
   const gate = await firestore(env, "batchGet", {
     newTransaction: { readWrite: {} },
-    documents: [`${root}/attemptChanges/${testId}`, jobName],
+    documents,
     mask: { fieldPaths: ["status"] },
   });
   const rows = gate.ok
@@ -318,6 +327,11 @@ export async function publishManualResults(
     );
   let committed = false;
   try {
+    if (!orderedDocuments(documents, rows))
+      return Response.json(
+        { error: "Urinishlar to‘liq tekshirilmadi." },
+        { status: 503 },
+      );
     const block = regradeBlock(rows, jobName);
     if (block)
       return Response.json({ error: block.error }, { status: block.status });

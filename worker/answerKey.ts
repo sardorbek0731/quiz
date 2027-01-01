@@ -153,6 +153,7 @@ export async function handleKey(
       body.action === "advance"
         ? await advance(env, state, job)
         : await confirm(env, state, job, body.revision);
+    if (error instanceof Response) return error;
     return error ? fail(error, 409) : Response.json(describeJob(job));
   }
   if (body?.action !== "preview")
@@ -193,5 +194,6 @@ export async function handleKey(
   )
     return fail("Kalit o‘zgarmagan.");
   const error = await advance(env, state, preview);
+  if (error instanceof Response) return error;
   return error ? fail(error, 409) : Response.json(describeJob(preview));
 }

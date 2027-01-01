@@ -1,7 +1,7 @@
 import { isCurrentAttempt, readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import type { Env } from "./auth";
-import { firestore, firestoreRows } from "./groups";
+import { orderedDocuments, firestore, firestoreRows } from "./groups";
 import { allGradesReady } from "./gradeReadiness";
 import { evaluateAnswers, gradingKey, type GradingKey } from "./evaluation";
 import { attemptDeadline, gradingDue } from "./timing";
@@ -354,7 +354,7 @@ export async function resultWait(
           documents: [test.name, selected.name],
         });
         if (!latest.ok) return "retry";
-        const rows = (await latest.json()) as { found?: Doc }[];
+        const rows = await firestoreRows<{ found?: Doc }>(latest);
         const current = effectiveTest(
           rows.find((row) => row.found?.name === test.name)?.found,
         )?.fields;
@@ -420,6 +420,8 @@ async function releaseNextBatch(
   if (!transaction) return "retry";
   let committed = false;
   try {
+    if (!orderedDocuments([test.name, gate, selected.name], rows))
+      return "retry";
     const current = rows.find((r) => r.found?.name === test.name)?.found;
     if (
       current?.updateTime !== test.updateTime ||

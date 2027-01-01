@@ -6,7 +6,7 @@ import {
   staleAttempt,
 } from "./attemptId";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, orderedDocuments } from "./groups";
 import { studentCommit } from "./members";
 import type { GradeDoc } from "./grades";
 import type { Env } from "./auth";
@@ -46,13 +46,14 @@ export async function recordLeave(
         "workClosures",
         "closedThrough",
         "earlierClosings",
-        "scheduleBoundary",
       ],
     },
   });
   if (!found.ok) throw new Error("Firestore o'qilmadi");
   const rows = (await found.json()) as { found?: GradeDoc }[];
-  const test = rows.find((row) => row.found?.name === testPath)?.found;
+  const checked = orderedDocuments([testPath], rows);
+  if (!checked) return fail("Test holatini tekshirib bo‘lmadi.", 503);
+  const test = checked[0].found;
   if (test?.fields.status?.stringValue !== "published")
     return fail("Test topilmadi", 404);
   const saved = await studentCommit(env, test, uid, {

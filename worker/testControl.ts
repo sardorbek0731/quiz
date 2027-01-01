@@ -1,6 +1,5 @@
 import type { ServiceEnv } from "./google";
-import { firestore, scheduleChange } from "./groups";
-import { orderedStudentRows } from "./members";
+import { orderedDocuments, firestore, scheduleChange } from "./groups";
 import { reviewCancel } from "./cancelReview";
 import { archiveDecision } from "./testArchive";
 import { scheduleRecord } from "./scheduleHistory";
@@ -95,7 +94,7 @@ export async function controlTest(
     return fail("Test holatini tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
-    if (!Array.isArray(rows) || !orderedStudentRows(documents, rows))
+    if (!Array.isArray(rows) || !orderedDocuments(documents, rows))
       return fail("Test holatini tekshirib bo‘lmadi.", 503);
     const testRow = rows.find((r) => r.found?.name === root + "/tests/" + id);
     const test = effectiveTest(testRow?.found);

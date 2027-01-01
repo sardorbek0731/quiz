@@ -6,7 +6,7 @@ import {
   isCurrentAttempt,
 } from "./attemptId";
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows } from "./groups";
+import { orderedDocuments, firestore, firestoreRows } from "./groups";
 import { effectiveTest, resultReleased, testWrites } from "./releaseRounds";
 import { evaluateAnswers, gradingKey, verifiedAnswers } from "./evaluation";
 import {
@@ -319,6 +319,7 @@ export async function confirm(
     return "Qayta baholashni tasdiqlab bo‘lmadi. Qayta urinib ko‘ring.";
   let committed = false;
   try {
+    if (!orderedDocuments([state.test.name, changes], rows)) return stale;
     const current = rows.find((r) => r.found?.name === state.test.name)?.found;
     const change = rows.find((r) => r.found?.name === changes)?.found;
     const unchanged = state.changes
@@ -365,7 +366,7 @@ async function page(env: WorkerEnv, job: Job) {
     },
   });
   if (!result.ok) throw new Error("Urinishlar o‘qilmadi");
-  const rows = (await result.json()) as { document?: Doc }[];
+  const rows = await firestoreRows<{ document?: Doc }>(result);
   return rows.flatMap((r) => (r.document ? [r.document] : []));
 }
 
@@ -515,7 +516,12 @@ export async function advance(env: WorkerEnv, state: State, job: Job) {
       job,
       "Kalit va savollar mos emas. Eski natijalar saqlandi.",
     );
-  const rows = await page(env, job);
+  const rows = await page(env, job).catch(() => null);
+  if (!rows)
+    return Response.json(
+      { error: "Urinishlar to‘liq olinmadi. Qayta urinib ko‘ring." },
+      { status: 503 },
+    );
   const docs = rows.slice(0, nextPageSize);
   const writes: unknown[] = [];
   const report = job.progress;
@@ -599,7 +605,7 @@ export async function resumeRegrading(env: WorkerEnv) {
     },
   });
   if (!response.ok) throw new Error("Qayta baholash navbati o‘qilmadi");
-  const rows = (await response.json()) as { document?: Doc }[];
+  const rows = await firestoreRows<{ document?: Doc }>(response);
   const results = await Promise.allSettled(
     rows.map(async (row) => {
       const id = row.document?.fields.testId?.stringValue;

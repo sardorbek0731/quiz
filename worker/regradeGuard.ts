@@ -1,7 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc } from "./grades";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 
 type JobRow = { found?: GradeDoc; missing?: string };
 const unavailable = {
@@ -46,7 +46,7 @@ export async function readRegradeBlock(
       readTime,
     });
     if (!response.ok) return unavailable;
-    return regradeBlock((await response.json()) as JobRow[], path);
+    return regradeBlock(await firestoreRows<JobRow>(response), path);
   } catch {
     return unavailable;
   }

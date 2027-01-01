@@ -1220,3 +1220,24 @@ test("empty closed tests can be corrected, new retakes use the active version", 
   assert.equal((await f.answer("a", "a")).score, 1);
   assert.equal((await f.view()).keyVersion, 2);
 });
+
+test("an interrupted attempt stream cannot produce a partial regrading preview", async (t) => {
+  const f = await prepare(t);
+  const send = globalThis.fetch;
+  let interrupt = true;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      interrupt &&
+      url.endsWith(":runQuery") &&
+      JSON.parse(init.body).structuredQuery.from[0].collectionId === "attempts"
+    ) {
+      interrupt = false;
+      return Response.json([{ error: { status: "UNAVAILABLE" } }]);
+    }
+    return send(url, init);
+  });
+  const res = await f.post(f.draft);
+  assert.equal(res.status, 503);
+  assert.equal(f.db.get("regradeJobs/" + f.id), undefined);
+  assert.equal((await f.preview()).phase, "ready");
+});

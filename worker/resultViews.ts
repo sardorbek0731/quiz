@@ -1,8 +1,8 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { isId } from "./draft";
-import { firestore, firestoreRows } from "./groups";
-import { orderedStudentRows, memberPath } from "./members";
+import { orderedDocuments, firestore, firestoreRows } from "./groups";
+import { memberPath } from "./members";
 import { availableAnalysis } from "./analysisPolicy";
 import { belongsTo, readAttemptId, staleAttempt } from "./attemptId";
 import {
@@ -206,7 +206,7 @@ export async function recordResultView(
     if (!transaction) return failed();
     let committed = false;
     try {
-      const read = orderedStudentRows(docs, rows);
+      const read = orderedDocuments(docs, rows);
       if (!read) return failed();
       const test = effectiveTest(read[0].found);
       const current = read[1].found?.fields;
@@ -223,7 +223,7 @@ export async function recordResultView(
       const archivedAnalysis = kind === "analysis" && selected !== currentId;
       const required = [memberPath(test, uid)];
       if (archivedAnalysis) required.push(root + "/attemptHistory/" + selected);
-      const extra = orderedStudentRows(
+      const extra = orderedDocuments(
         required,
         await firestoreRows<Row>(
           await firestore(env, "batchGet", {

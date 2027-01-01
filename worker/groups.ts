@@ -1,3 +1,4 @@
+import type { GradeDoc } from "./grades";
 import { getAccessToken, type ServiceEnv } from "./google";
 import type { Env } from "./auth";
 
@@ -260,4 +261,30 @@ export async function updateGroup(
     );
   }
   return Response.json({ code, joinOpen });
+}
+
+export type DocumentRow = {
+  found?: GradeDoc;
+  missing?: string;
+  transaction?: string;
+  readTime?: string;
+};
+
+// Faqat aniq "missing" hujjat yo‘qligini bildiradi. Chala javob 404 yoki
+// 412 ga aylansa, o‘quvchi oynasi tasdiqlanmagan tanlovni o‘chiradi.
+export function orderedDocuments(documents: string[], rows: DocumentRow[]) {
+  if (!Array.isArray(rows)) return;
+  const pending = new Set(documents);
+  const byName = new Map<string, DocumentRow>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || "error" in row) return;
+    // Tranzaksiya raqami birinchi qatorda alohida kelishi mumkin.
+    if (row === rows[0] && row.transaction && !row.found && !row.missing)
+      continue;
+    const name = row.found?.name ?? row.missing;
+    if (!name || (row.found && row.missing) || !pending.delete(name)) return;
+    byName.set(name, row);
+  }
+  if (pending.size) return;
+  return documents.map((name) => byName.get(name)!);
 }

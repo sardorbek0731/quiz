@@ -1,6 +1,6 @@
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
-import { memberPath, orderedStudentRows, studentCommit } from "./members";
+import { orderedDocuments, firestore } from "./groups";
+import { memberPath, studentCommit } from "./members";
 import type { Env } from "./auth";
 import { usablePermission } from "./permissions";
 import { readRegradeBlock, regradeBlock, regradePath } from "./regradeGuard";
@@ -100,7 +100,7 @@ async function readAttemptDocs(
   }).catch(() => null);
   if (!response?.ok) return;
   const rows = await response.json().catch(() => null);
-  if (Array.isArray(rows)) return orderedStudentRows(documents, rows);
+  if (Array.isArray(rows)) return orderedDocuments(documents, rows);
 }
 
 function answerRevisions(attempt: Fields): Record<string, string> {
@@ -206,6 +206,8 @@ async function createAttempt(
   if (!transaction) return fail("Testni boshlashda xatolik yuz berdi.", 503);
   let committed = false;
   try {
+    if (!orderedDocuments(documents, rows))
+      return fail("Testni boshlashda xatolik yuz berdi.", 503);
     const get = (key: string) => rows.find((r) => r.found?.name === key)?.found;
     const previous = get(name),
       slot = get(permissionName);

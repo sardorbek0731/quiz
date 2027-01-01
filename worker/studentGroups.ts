@@ -1,6 +1,11 @@
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows, writeConflict } from "./groups";
-import { membershipChange, orderedStudentRows } from "./members";
+import {
+  orderedDocuments,
+  firestore,
+  firestoreRows,
+  writeConflict,
+} from "./groups";
+import { membershipChange } from "./members";
 import type { GradeDoc as Doc } from "./grades";
 import type { Env } from "./auth";
 
@@ -26,7 +31,7 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
       missing?: string;
       readTime?: string;
     }>(response);
-    if (!orderedStudentRows(documents, rows))
+    if (!orderedDocuments(documents, rows))
       throw new Error("Ro‘yxat to‘liq olinmadi");
     readTime ??= rows[0]?.readTime;
     return new Map(
@@ -85,7 +90,7 @@ type Service = Env & ServiceEnv;
 async function read(env: Service, path: string) {
   const response = await firestore(env, "batchGet", { documents: [path] });
   const rows = await firestoreRows<{ found?: Doc; missing?: string }>(response);
-  const [row] = orderedStudentRows([path], rows) ?? [];
+  const [row] = orderedDocuments([path], rows) ?? [];
   if (!row) throw new Error("Ma’lumot to‘liq olinmadi");
   return row.found?.fields;
 }
@@ -129,7 +134,7 @@ export async function saveApplication(
   if (!transaction) return fail("Guruhni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
-    const checked = orderedStudentRows(documents, rows);
+    const checked = orderedDocuments(documents, rows);
     if (!checked) return fail("Guruhni tekshirib bo‘lmadi.", 503);
     const group = checked[1].found?.fields;
     if (

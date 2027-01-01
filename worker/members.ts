@@ -1,5 +1,5 @@
 import { getAccessToken, type ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { orderedDocuments, firestore, type DocumentRow } from "./groups";
 import type { Env } from "./auth";
 import type { GradeDoc } from "./grades";
 import { revokeGroupPermissions } from "./permissions";
@@ -41,31 +41,6 @@ export function membershipChange(
   };
 }
 
-type StudentRow = {
-  found?: GradeDoc;
-  missing?: string;
-  transaction?: string;
-  readTime?: string;
-};
-
-// Faqat aniq "missing" hujjat yo‘qligini bildiradi. Chala javob 404 yoki
-// 412 ga aylansa, o‘quvchi oynasi tasdiqlanmagan tanlovni o‘chiradi.
-export function orderedStudentRows(documents: string[], rows: StudentRow[]) {
-  const pending = new Set(documents);
-  const byName = new Map<string, StudentRow>();
-  for (const row of rows) {
-    if (!row || typeof row !== "object" || "error" in row) return;
-    // Tranzaksiya raqami birinchi qatorda alohida kelishi mumkin.
-    if (row === rows[0] && row.transaction && !row.found && !row.missing)
-      continue;
-    const name = row.found?.name ?? row.missing;
-    if (!name || (row.found && row.missing) || !pending.delete(name)) return;
-    byName.set(name, row);
-  }
-  if (pending.size) return;
-  return documents.map((name) => byName.get(name)!);
-}
-
 // A’zolik tekshiruv bilan yozuv orasida bekor qilinsa, tranzaksiya saqlanmaydi.
 export async function studentCommit(
   env: Env & ServiceEnv,
@@ -96,13 +71,13 @@ export async function studentCommit(
     newTransaction: { readWrite: {} },
   });
   if (!read.ok) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
-  const rows = (await read.json().catch(() => null)) as StudentRow[] | null;
+  const rows = (await read.json().catch(() => null)) as DocumentRow[] | null;
   const transaction = rows?.[0]?.transaction;
   if (!Array.isArray(rows) || !transaction)
     return fail("A’zolikni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
-    const checked = orderedStudentRows(documents, rows);
+    const checked = orderedDocuments(documents, rows);
     if (!checked) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
     const [membership, current] = checked;
     if (
@@ -273,6 +248,8 @@ export async function handleMembers(
   if (!transaction) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
+    if (!orderedDocuments([member, root + "/groups/" + groupId], rows))
+      return fail("A’zolikni tekshirib bo‘lmadi.", 503);
     const get = (name: string) =>
       rows.find((row) => row.found?.name === name)?.found;
     const target = get(member);

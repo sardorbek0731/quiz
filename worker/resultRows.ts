@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, orderedDocuments, firestoreRows } from "./groups";
 import { timeRevision } from "./extraTime";
 import { attemptIdOf, isArchivedAttempt, isCurrentAttempt } from "./attemptId";
 import {
@@ -54,7 +54,11 @@ async function readNames(
     mask: { fieldPaths: ["name"] },
   });
   if (!response.ok) throw new Error("O‘quvchilar o‘qilmadi");
-  const rows = (await response.json()) as { found?: Doc }[];
+  const rows = orderedDocuments(
+    [...paths.keys()],
+    await firestoreRows(response),
+  );
+  if (!rows) throw new Error("O‘quvchilar to‘liq olinmadi.");
   for (const { found } of rows) {
     const uid = found && paths.get(found.name);
     const name = found?.fields.name?.stringValue;
@@ -130,7 +134,11 @@ async function pageHistory(
     mask: { fieldPaths: historyGradeFields },
   });
   if (!response.ok) throw new Error("Arxiv o‘qilmadi");
-  const rows = (await response.json()) as { found?: Doc }[];
+  const rows = orderedDocuments(
+    [...ids].map((id) => root + "/attemptHistory/" + id),
+    await firestoreRows(response),
+  );
+  if (!rows) throw new Error("Arxiv to‘liq olinmadi.");
   return rows.flatMap((r) => r.found ?? []);
 }
 

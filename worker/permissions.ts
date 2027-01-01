@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { orderedDocuments, firestore, firestoreRows } from "./groups";
 import { attemptIdOf, isCurrentAttempt, staleAttempt } from "./attemptId";
 import { isId, validTime } from "./draft";
 import {
@@ -270,7 +270,7 @@ export async function revokeGroupPermissions(
   });
   if (!response.ok) throw new Error("Ruxsatlar tekshirilmadi.");
   const now = Date.now();
-  const rows = (await response.json()) as { document?: Doc }[];
+  const rows = await firestoreRows<{ document?: Doc }>(response);
   const slots = rows.flatMap(({ document }) => {
     const id = document?.fields.testId?.stringValue;
     if (
@@ -358,14 +358,15 @@ export async function changePermission(
   const memberName = `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
   const attemptName = `${root}/attempts/${testId}_${uid}`;
   const name = `${root}/permissions/${testId}_${uid}`;
+  const documents = [
+    test.name,
+    memberName,
+    attemptName,
+    name,
+    usageGate(root, teacherId),
+  ];
   const response = await firestore(env, "batchGet", {
-    documents: [
-      test.name,
-      memberName,
-      attemptName,
-      name,
-      usageGate(root, teacherId),
-    ],
+    documents,
     newTransaction: { readWrite: {} },
   });
   if (!response.ok) return fail("Ruxsatni tekshirib bo‘lmadi.", 503);
@@ -377,6 +378,8 @@ export async function changePermission(
   if (!transaction) return fail("Ruxsatni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
+    if (!orderedDocuments(documents, rows))
+      return fail("Ruxsatni tekshirib bo‘lmadi.", 503);
     const get = (key: string) => rows.find((r) => r.found?.name === key)?.found;
     if (
       get(test.name)?.updateTime !== test.updateTime ||

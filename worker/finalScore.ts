@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, orderedDocuments, firestoreRows } from "./groups";
 import { attemptIdOf, belongsTo } from "./attemptId";
 import {
   attemptNumberOf,
@@ -150,7 +150,11 @@ export async function releasedHistory(
       mask: { fieldPaths: historyGradeFields },
     });
     if (!response.ok) throw new Error("Arxiv o‘qilmadi");
-    const [row] = (await response.json()) as { found?: Doc }[];
+    const row = orderedDocuments(
+      [root + "/attemptHistory/" + id],
+      await firestoreRows(response),
+    )?.[0];
+    if (!row) throw new Error("Arxiv to‘liq olinmadi.");
     return row.found ? [row.found.fields] : [];
   }
   const filter = (fieldPath: string, value: Fields[string]) => ({

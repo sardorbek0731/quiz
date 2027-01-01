@@ -5,7 +5,7 @@ import { optionError } from "./questions";
 import { regradeBlock } from "./regradeGuard";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore, type ReadScope } from "./groups";
+import { orderedDocuments, firestore, type ReadScope } from "./groups";
 import { isId } from "./draft";
 import {
   isArchivedAttempt,
@@ -216,6 +216,8 @@ export async function openAnalysis(
   if (!transaction) return fail("Tahlilni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
+    if (!orderedDocuments(paths, rows))
+      return fail("Tahlilni tekshirib bo‘lmadi.", 503);
     const test = effectiveTest(
       rows.find((row) => row.found?.name === paths[0])?.found,
     );

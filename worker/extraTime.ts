@@ -6,11 +6,10 @@ import {
   staleAttempt,
 } from "./attemptId";
 import type { ServiceEnv } from "./google";
-import { firestore, scheduleChange } from "./groups";
+import { orderedDocuments, firestore, scheduleChange } from "./groups";
 import { readUsageDocs } from "./questionUsage";
 import type { Env } from "./auth";
 import { attemptDeadline, nextGradeAt, stoppedEarly } from "./timing";
-import { orderedStudentRows } from "./members";
 import type { GradeDoc, GradeFields } from "./grades";
 
 const fail = (error: string, status = 400) =>
@@ -60,7 +59,7 @@ export async function addTime(
   if (!transaction) return fail("Vaqtni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
-    if (!orderedStudentRows([attemptName, testName], rows))
+    if (!orderedDocuments([attemptName, testName], rows))
       return fail("Vaqtni tekshirib bo‘lmadi.", 503);
     const attempt = rows.find((row) => row.found?.name === attemptName)?.found;
     const testDoc = effectiveTest(

@@ -1304,3 +1304,39 @@ test("a legacy permission next to a finished sheet cannot be reused", async (t) 
   );
   assert.equal((await ok(await f.start(f.id))).previousResult.score, 1);
 });
+
+test("a partial permission stream cannot remove a member and leave a valid grant behind", async (t) => {
+  const f = await fixture(t);
+  f.at("11:00");
+  await ok(await f.grant());
+  const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (
+      url.endsWith(":runQuery") &&
+      JSON.parse(init.body).structuredQuery.from[0].collectionId ===
+        "permissions"
+    )
+      return Response.json([{ error: { status: "UNAVAILABLE" } }]);
+    return send(url, init);
+  });
+  assert.equal((await remove(f, group, "a")).status, 503);
+  assert.ok(f.db.get("groups/" + group + "/members/a"));
+  assert.equal(f.slot().status.stringValue, "available");
+});
+test("a missing transaction row cannot be treated as an absent attempt when granting", async (t) => {
+  const f = await fixture(t);
+  f.at("11:00");
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const result = await send(url, init);
+    if (url.endsWith(":batchGet") && JSON.parse(init.body).newTransaction) {
+      return Response.json(
+        (await result.json()).filter((r) => !r.missing?.includes("/attempts/")),
+      );
+    }
+    return result;
+  });
+  assert.equal((await f.grant()).status, 503);
+  assert.equal(f.slot(), undefined);
+});
