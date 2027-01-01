@@ -1,3 +1,4 @@
+import { creationRequest } from "../../shared/creationRequest";
 import { useActionState } from "react";
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { Link } from "react-router";
@@ -11,18 +12,24 @@ async function register(_state: unknown, formData: FormData) {
   const login = values.login.trim().toLowerCase();
 
   try {
+    const creation = creationRequest("student:" + login);
     const response = await fetch("/api/register", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...values, password }),
+      body: JSON.stringify({
+        ...values,
+        password,
+        requestId: creation.requestId,
+      }),
     });
+    if (response.ok) creation.finish();
     if (!response.ok) {
       const data = (await response.json()) as { error: string };
       return { error: data.error, values };
     }
   } catch {
     return {
-      error: "Ro‘yxatdan o‘tish tasdiqlanmadi. Login bilan kirib ko‘ring.",
+      error: "Natija tasdiqlanmadi. Shu oynada dastlabki ma’lumotlar bilan qayta urining.",
       values,
     };
   }
@@ -35,7 +42,7 @@ async function register(_state: unknown, formData: FormData) {
     return { error: "", values };
   } catch {
     return {
-      error: "Akkaunt ochildi. Login va parol bilan tizimga kiring.",
+      error: "Akkaunt ochildi. Login va dastlabki parol bilan tizimga kiring.",
       values,
     };
   }

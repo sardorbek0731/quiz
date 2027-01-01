@@ -114,6 +114,7 @@ export async function saveApplication(
   name: string,
   login: string,
   profile: unknown,
+  receipt?: unknown,
 ) {
   const path = root + "/groups/" + groupId;
   const documents = [root + "/codes/" + code, path];
@@ -147,6 +148,7 @@ export async function saveApplication(
       transaction,
       writes: [
         profile,
+        ...(receipt ? [receipt] : []),
         {
           update: {
             name: path + "/members/" + uid,

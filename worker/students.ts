@@ -32,23 +32,40 @@ export async function registerStudent(request: Request, env: Env & ServiceEnv) {
   const root = `projects/${project}/databases/(default)/documents`;
 
   const groupId = await inviteGroup(env, root, code);
-  if (!groupId) return fail("Guruh kodi noto‘g‘ri yoki yozilish yopiq");
 
   return createAccount(
     env,
-    { name, email: `${login}@student.quiz.local`, password, role: "student" },
-    (localId) =>
-      saveApplication(env, root, code, groupId, localId, name, login, {
-        update: {
-          name: `${root}/users/${localId}`,
-          fields: {
-            name: text(name),
-            login: text(login),
-            role: text("student"),
-            groupIds: { arrayValue: { values: [text(groupId)] } },
+    {
+      name,
+      email: `${login}@student.quiz.local`,
+      password,
+      role: "student",
+      code,
+      requestId: body?.requestId,
+    },
+    (localId, receipt) =>
+      saveApplication(
+        env,
+        root,
+        code,
+        groupId!,
+        localId,
+        name,
+        login,
+        {
+          update: {
+            name: `${root}/users/${localId}`,
+            fields: {
+              name: text(name),
+              login: text(login),
+              role: text("student"),
+              groupIds: { arrayValue: { values: [text(groupId!)] } },
+            },
           },
+          currentDocument: { exists: false },
         },
-        currentDocument: { exists: false },
-      }),
+        receipt,
+      ),
+    !groupId,
   );
 }

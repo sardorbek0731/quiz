@@ -49,20 +49,36 @@ function enrollment(t, registration, change) {
       role: text("student"),
     });
   const send = globalThis.fetch;
+  let identity;
+  const requestId = crypto.randomUUID();
   let created = 0,
     deleted = 0,
     writes = 0;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.endsWith("/accounts")) {
+      if (identity) return Response.json({}, { status: 400 });
       created++;
-      return Response.json({ localId: "a" });
+      const { localId, email } = JSON.parse(init.body);
+      identity = { localId, email };
+      if (change === "lostAuth") throw new Error("lost Auth reply");
+      return Response.json(identity);
+    }
+    if (url.endsWith(":lookup")) {
+      return Response.json({ users: identity ? [identity] : [] });
     }
     if (url.endsWith(":delete")) {
+      assert.equal(JSON.parse(init.body).localId, identity.localId);
       deleted++;
       return Response.json({});
     }
     if (url.endsWith(":commit")) {
+      if (
+        JSON.parse(init.body).writes[0]?.update?.fields.state?.stringValue ===
+        "cancelled"
+      )
+        return send(url, init);
       writes++;
+      if (change === "offline" && writes === 1) throw new Error("offline");
       if (change === "close")
         db.put(path, { ...group, joinOpen: { booleanValue: false } });
       if (change === "rotate") db.put(path, { ...group, code: text("NEW234") });
@@ -76,18 +92,28 @@ function enrollment(t, registration, change) {
       return Response.json([{ error: {} }]);
     return res;
   });
-  const apply = () => {
+  const apply = (extra = {}) => {
     const r = req("", {
       name: "Ali",
       login: "ali1",
       password: "local-test",
       code: "ABC234",
+      requestId,
+      ...extra,
     });
     return registration
       ? registerStudent(r, env)
       : handleStudentGroups(r, env, "a");
   };
-  return { db, id, path, apply, stats: () => [created, deleted, writes] };
+  return {
+    db,
+    id,
+    path,
+    apply,
+    requestId,
+    uid: () => identity?.localId ?? "a",
+    stats: () => [created, deleted, writes],
+  };
 }
 for (const registration of [true, false]) {
   const name = registration ? "registration" : "existing profile";
@@ -97,8 +123,8 @@ for (const registration of [true, false]) {
       async (t) => {
         const f = enrollment(t, registration, change);
         assert.equal((await f.apply()).status, 409);
-        assert.equal(f.db.get(f.path + "/members/a"), undefined);
-        assert.equal(f.db.get("users/a")?.fields.groupIds, undefined);
+        assert.equal(f.db.get(f.path + "/members/" + f.uid()), undefined);
+        assert.equal(f.db.get("users/" + f.uid())?.fields.groupIds, undefined);
         assert.deepEqual(f.stats(), registration ? [1, 1, 1] : [0, 0, 1]);
       },
     );
@@ -106,11 +132,12 @@ for (const registration of [true, false]) {
     const f = enrollment(t, registration);
     assert.equal((await f.apply()).status, 201);
     assert.equal(
-      f.db.get(f.path + "/members/a").fields.status.stringValue,
+      f.db.get(f.path + "/members/" + f.uid()).fields.status.stringValue,
       "pending",
     );
     assert.equal(
-      f.db.get("users/a").fields.groupIds.arrayValue.values[0].stringValue,
+      f.db.get("users/" + f.uid()).fields.groupIds.arrayValue.values[0]
+        .stringValue,
       f.id,
     );
     assert.deepEqual(f.stats(), registration ? [1, 0, 1] : [0, 0, 1]);
@@ -146,7 +173,138 @@ for (const role of ["teacher", "student"]) {
               );
         assert.equal(response.status, mode === "lost" ? 201 : 503);
         assert.deepEqual(f.stats(), [1, 0, 1]);
-        assert.equal(f.db.get("users/a").fields.role.stringValue, role);
+        assert.equal(
+          f.db.get("users/" + f.uid()).fields.role.stringValue,
+          role,
+        );
       },
     );
 }
+
+for (const role of ["student", "teacher"]) {
+  for (const mode of ["lostAuth", "offline", "parallel"]) {
+    test(role + " resumes only its own creation: " + mode, async (t) => {
+      const f = enrollment(t, true, mode);
+      const submit = (extra = {}) =>
+        role === "student"
+          ? f.apply(extra)
+          : createTeacher(
+              req("", {
+                name: "Teacher",
+                email: "Teacher@example.com",
+                password: "local-test",
+                requestId: f.requestId,
+                ...extra,
+              }),
+              env,
+            );
+      const first = await Promise.all(
+        mode === "parallel" ? [submit(), submit()] : [submit()],
+      );
+      assert.deepEqual(
+        first.map((r) => r.status),
+        mode === "offline" ? [503] : mode === "parallel" ? [201, 201] : [201],
+      );
+      if (mode === "offline")
+        assert.equal(f.db.get("users/" + f.uid()), undefined);
+      assert.equal(
+        (await submit({ requestId: crypto.randomUUID() })).status,
+        400,
+      );
+      assert.equal((await submit({ name: "Different" })).status, 400);
+      assert.equal((await submit()).status, 201);
+      const profile = f.db.get("users/" + f.uid());
+      assert.equal(profile.fields.role.stringValue, role);
+      const receipt = f.db.get("accountCreations/" + f.uid());
+      assert.equal(receipt.fields.state.stringValue, "saved");
+      assert.doesNotMatch(
+        JSON.stringify([profile, receipt]),
+        new RegExp(f.requestId + "|local-test"),
+      );
+      if (role === "student") {
+        const member = f.path + "/members/" + f.uid();
+        assert.equal(f.db.get(member).fields.status.stringValue, "pending");
+        f.db.put(member, { status: { stringValue: "approved" } });
+        f.db.put(f.path, {
+          ...f.db.get(f.path).fields,
+          joinOpen: { booleanValue: false },
+        });
+        assert.equal((await submit()).status, 201);
+        assert.equal(f.db.get(member).fields.status.stringValue, "approved");
+      }
+      assert.equal((await submit()).status, 201);
+      assert.equal(f.db.get("users/" + f.uid()).updateTime, profile.updateTime);
+      assert.deepEqual(f.stats().slice(0, 2), [1, 0]);
+    });
+  }
+}
+test("a cancelled invitation cannot be completed by an older in-flight write", async (t) => {
+  const f = enrollment(t, true, "offline");
+  const send = globalThis.fetch;
+  let late;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith(":commit") && JSON.parse(init.body).transaction)
+      late = JSON.parse(init.body).writes;
+    return send(url, init);
+  });
+  assert.equal((await f.apply()).status, 503);
+  f.db.put(f.path, {
+    ...f.db.get(f.path).fields,
+    joinOpen: { booleanValue: false },
+  });
+  assert.equal((await f.apply()).status, 409);
+  assert.equal(
+    f.db.get("accountCreations/" + f.uid()).fields.state.stringValue,
+    "cancelled",
+  );
+  const res = await send(
+    "https://firestore.googleapis.com/v1/documents:commit",
+    { body: JSON.stringify({ writes: late }) },
+  );
+  assert.equal(res.status, 409);
+  assert.equal(f.db.get("users/" + f.uid()), undefined);
+  assert.deepEqual(f.stats().slice(0, 2), [1, 1]);
+});
+
+test("retry keys survive reload and are cleared after confirmation", async (t) => {
+  const storage = new Map();
+  const old = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key) => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
+    },
+  });
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, "sessionStorage", old);
+    else delete globalThis.sessionStorage;
+  });
+  const initial = await import("../src/shared/creationRequest.ts");
+  const first = initial.creationRequest("student:Ali1");
+  const reload = await import("../src/shared/creationRequest.ts?reload");
+  const retry = reload.creationRequest("student:ali1");
+  assert.equal(retry.requestId, first.requestId);
+  assert.notEqual(reload.creationRequest("teacher:ali1").requestId, first.requestId);
+  retry.finish();
+  assert.notEqual(reload.creationRequest("student:ali1").requestId, first.requestId);
+});
+
+test("a retry never replaces a teacher's original password", async (t) => {
+  const f = enrollment(t, true, "offline");
+  const submit = (password) =>
+    createTeacher(
+      req("", {
+        name: "Teacher",
+        email: "teacher@example.com",
+        requestId: f.requestId,
+        password,
+      }),
+      env,
+    );
+  assert.equal((await submit("original")).status, 503);
+  const retry = await submit("different");
+  assert.deepEqual(await retry.json(), { uid: f.uid(), resumed: true });
+  assert.deepEqual(f.stats(), [1, 0, 2]);
+});

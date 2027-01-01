@@ -1,3 +1,4 @@
+import { creationRequest } from "../../shared/creationRequest";
 import { useActionState, useState } from "react";
 import { UserList } from "./UserList";
 import { signOut } from "firebase/auth";
@@ -7,17 +8,25 @@ import { ChangePassword } from "../auth/ChangePassword";
 
 async function createTeacher(_message: string, formData: FormData) {
   try {
+    const creation = creationRequest("teacher:" + formData.get("email"));
+    formData.set("requestId", creation.requestId);
     const response = await api("/api/admin/teachers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(Object.fromEntries(formData)),
     });
-    if (response.ok) return "O'qituvchi yaratildi ✅";
+    if (response.ok) {
+      const { resumed } = await response.json();
+      creation.finish();
+      return resumed
+        ? "Akkaunt yaratildi. Birinchi so‘rovdagi parol saqlangan."
+        : "O'qituvchi yaratildi ✅";
+    }
 
     const data = (await response.json()) as { error?: string };
     return data.error ?? "Xatolik yuz berdi";
   } catch {
-    return "Server bilan bog'lanib bo'lmadi";
+    return "Natija tasdiqlanmadi. Shu oynada dastlabki ma’lumotlar bilan qayta urining.";
   }
 }
 
