@@ -46,9 +46,18 @@ async function fixture(t, mode = "manual") {
   };
 }
 
-const remove = (group, uid = "b") =>
+const remove = (f, group, uid = "b") =>
   handleMembers(
-    req("", { action: "remove", uid }, "POST", "&groupId=" + group),
+    req(
+      "",
+      {
+        action: "remove",
+        uid,
+        revision: f.db.get("groups/" + group + "/members/" + uid).updateTime,
+      },
+      "POST",
+      "&groupId=" + group,
+    ),
     env,
     "owner",
   );
@@ -664,7 +673,7 @@ for (const kind of ["makeup", "retake"]) {
         .permission;
       assert.equal(grant.type, kind);
       assert.equal((await f.review(id)).analysis.revision, null);
-      await ok(await remove(group));
+      await ok(await remove(f, group));
       assert.equal(f.db.get(member), undefined);
       assert.deepEqual(
         f.db.get("users/b").fields.groupIds.arrayValue.values,
@@ -704,7 +713,7 @@ test("removal leaves other groups, used grants and other students untouched", as
   f.db.get("tests/" + other).fields.groupId = {
     stringValue: crypto.randomUUID(),
   };
-  await ok(await remove(group, "a"));
+  await ok(await remove(f, group, "a"));
   const slot = (id, uid) =>
     f.db.get("permissions/" + id + "_" + uid).fields.status.stringValue;
   assert.equal(slot(f.id, "a"), "used");
@@ -730,10 +739,10 @@ test("a racing grant cannot survive a successful removal", async (t) => {
     }
     return send(url, init);
   });
-  assert.equal((await remove(group, "a")).status, 409);
+  assert.equal((await remove(f, group, "a")).status, 409);
   assert.equal(f.slot().status.stringValue, "available");
   assert.ok(f.db.get("groups/" + group + "/members/a"));
-  await ok(await remove(group, "a"));
+  await ok(await remove(f, group, "a"));
   assert.equal(f.slot().status.stringValue, "revoked");
 });
 
@@ -743,7 +752,7 @@ test("only the owner can revoke an orphan left by an earlier removal", async (t)
   const group = f.db.get("tests/" + f.id).fields.groupId.stringValue;
   await ok(await f.grant());
   const slot = structuredClone(f.slot());
-  await ok(await remove(group, "a"));
+  await ok(await remove(f, group, "a"));
   f.db.put("permissions/" + f.id + "_a", slot);
   assert.equal((await f.grant()).status, 404);
   assert.equal((await f.revoke({ permissionId: "old" })).status, 412);
@@ -782,7 +791,12 @@ async function rejoining(t, kind) {
   });
   const approve = () =>
     handleMembers(
-      req("", { uid: "a", action: "approve" }, "POST", "&groupId=" + group),
+      req(
+        "",
+        { uid: "a", action: "approve", revision: f.db.get(member).updateTime },
+        "POST",
+        "&groupId=" + group,
+      ),
       env,
       "owner",
     );
@@ -859,7 +873,7 @@ test("a permission read outage cannot leave a half-removed member", async (t) =>
     if (url.endsWith(":runQuery")) return Response.json({}, { status: 503 });
     return send(url, init);
   });
-  assert.equal((await remove(group, "a")).status, 503);
+  assert.equal((await remove(f, group, "a")).status, 503);
   assert.ok(f.db.get("groups/" + group + "/members/a"));
   assert.equal(
     f.db.get("users/a").fields.groupIds.arrayValue.values[0].stringValue,

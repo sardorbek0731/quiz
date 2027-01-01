@@ -142,7 +142,7 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
     return Response.json({ error: "Guruhlar olinmadi" }, { status: 500 });
   }
 
-  const rows = (await response.json()) as {
+  const rows = await firestoreRows<{
     document?: {
       name: string;
       fields: {
@@ -151,7 +151,7 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
         joinOpen: { booleanValue: boolean };
       };
     };
-  }[];
+  }>(response);
 
   return Response.json(
     rows.flatMap(({ document }) =>
@@ -195,12 +195,30 @@ export async function updateGroup(
   if (group?.fields.teacherId.stringValue !== teacherId) return notFound();
 
   const body = (await request.json().catch(() => null)) as {
+    expectedCode?: unknown;
+    expectedOpen?: unknown;
     joinOpen?: unknown;
     newCode?: unknown;
   } | null;
 
   const oldCode = group.fields.code.stringValue;
-  const code = body?.newCode === true ? newCode() : oldCode;
+  const conflict = () =>
+    Response.json(
+      { error: "Guruh o‘zgargan. Ro‘yxatni yangilab, qayta tekshiring." },
+      { status: 409 },
+    );
+  if (
+    body?.expectedCode !== oldCode ||
+    body?.expectedOpen !== group.fields.joinOpen.booleanValue
+  )
+    return conflict();
+  if ((body?.newCode === true) === (typeof body?.joinOpen === "boolean"))
+    return Response.json({ error: "Amal noto‘g‘ri." }, { status: 400 });
+  let code = oldCode;
+  if (body.newCode === true) {
+    do code = newCode();
+    while (code === oldCode);
+  }
   const joinOpen =
     typeof body?.joinOpen === "boolean"
       ? body.joinOpen
@@ -235,6 +253,7 @@ export async function updateGroup(
 
   const saved = await firestore(env, "commit", { writes });
   if (!saved.ok) {
+    if (await writeConflict(saved)) return conflict();
     return Response.json(
       { error: "Saqlanmadi, qayta urinib ko'ring" },
       { status: 500 },

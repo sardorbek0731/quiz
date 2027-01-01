@@ -157,19 +157,20 @@ export async function handleMembers(
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
     const [row] = (await response.json()) as {
-      found?: { fields: Record<string, { stringValue: string }> };
+      found?: GradeDoc;
     }[];
-    return row.found?.fields;
+    return row.found;
   }
 
   // Guruh shu o'qituvchinikimi?
   const group = await read(`groups/${groupId}`);
-  if (group?.teacherId.stringValue !== teacherId)
+  if (group?.fields.teacherId.stringValue !== teacherId)
     return fail("Guruh topilmadi", 404);
 
   if (request.method === "GET") {
     type MemberDoc = {
       name: string;
+      updateTime: string;
       fields: Record<string, { stringValue: string }>;
     };
     const documents: MemberDoc[] = [];
@@ -191,6 +192,7 @@ export async function handleMembers(
     }
     return Response.json(
       documents.map((document) => ({
+        revision: document.updateTime,
         uid: document.name.split("/").pop(),
         name: document.fields.name.stringValue,
         login: document.fields.login.stringValue,
@@ -204,6 +206,7 @@ export async function handleMembers(
   const body = (await request.json().catch(() => null)) as {
     uid?: unknown;
     action?: unknown;
+    revision?: unknown;
   } | null;
   const uid = String(body?.uid ?? "");
   const action = body?.action;
@@ -214,11 +217,16 @@ export async function handleMembers(
     return fail("So'rov noto'g'ri");
   }
 
+  const stale = () =>
+    fail("A’zolik o‘zgardi. Ro‘yxatni yangilab, qayta tekshiring.", 409);
+  const revision = body?.revision;
+  if (typeof revision !== "string" || !revision) return stale();
   if (action === "password") {
     const target = await read(`groups/${groupId}/members/${uid}`);
-    if (target?.status.stringValue !== "approved")
+    if (target?.fields.status.stringValue !== "approved")
       return fail("O'quvchi topilmadi", 404);
 
+    if (target.updateTime !== revision) return stale();
     const password = Array.from(
       crypto.getRandomValues(new Uint8Array(10)),
       (b) => ALPHABET[b % 32],
@@ -274,6 +282,7 @@ export async function handleMembers(
         teacherId
     )
       return fail("O‘quvchi topilmadi.", 404);
+    if (target.updateTime !== revision) return stale();
     // Eski a’zolikdan qolgan ruxsatlar yangi arizaga o‘tmasin.
     // Takroriy tasdiqdan keyin berilgan yangi ruxsatlar saqlanadi.
     if (action === "approve") {

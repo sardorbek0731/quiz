@@ -71,8 +71,9 @@ export function TeacherPage() {
 
   const [updateError, setUpdateError] = useState("");
 
+  const [updating, setUpdating] = useState(false);
   async function update(
-    { id, name }: Group,
+    { id, name, code, joinOpen }: Group,
     change: { joinOpen?: boolean; newCode?: boolean },
   ) {
     if (
@@ -82,22 +83,33 @@ export function TeacherPage() {
       )
     )
       return;
+    setUpdating(true);
     setUpdateError("");
     try {
       const response = await api(`/api/teacher/group?id=${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(change),
+        body: JSON.stringify({
+          ...change,
+          expectedCode: code,
+          expectedOpen: joinOpen,
+        }),
       });
       const data = await response.json();
-      if (!response.ok) return setUpdateError(data.error);
+      if (!response.ok) {
+        setVersion((v) => v + 1);
+        return setUpdateError(data.error);
+      }
       changes.current++;
       setGroups(
         (current) =>
           current?.map((g) => (g.id === id ? { ...g, ...data } : g)) ?? null,
       );
     } catch {
+      setVersion((v) => v + 1);
       setUpdateError("Server bilan bog'lanib bo'lmadi");
+    } finally {
+      setUpdating(false);
     }
   }
 
@@ -129,11 +141,15 @@ export function TeacherPage() {
             <br />
             {group.joinOpen ? "Yozilish ochiq" : "Yozilish yopiq"}{" "}
             <button
+              disabled={updating}
               onClick={() => update(group, { joinOpen: !group.joinOpen })}
             >
               {group.joinOpen ? "Yopish" : "Ochish"}
             </button>
-            <button onClick={() => update(group, { newCode: true })}>
+            <button
+              disabled={updating}
+              onClick={() => update(group, { newCode: true })}
+            >
               Kodni yangilash
             </button>
             <GroupMembers

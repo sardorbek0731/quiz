@@ -2,6 +2,34 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { env, mockFirestore } from "./firestore.mjs";
 import { req } from "./quiz.mjs";
+const { createGroup, updateGroup, listGroups } = await import(
+  "../worker/groups.ts"
+);
+
+test("a stale teacher page cannot rotate a new code or reopen enrollment", async (t) => {
+  const db = mockFirestore(t);
+  const { id, code } = await (
+    await createGroup(req("", { name: "Sinf" }), env, "owner")
+  ).json();
+  const change = (expectedCode, expectedOpen, patch) =>
+    updateGroup(
+      req(id, { expectedCode, expectedOpen, ...patch }, "PATCH"),
+      env,
+      "owner",
+    );
+  assert.equal((await change(code, true, { joinOpen: false })).status, 200);
+  assert.equal((await change(code, true, { newCode: true })).status, 409);
+  const rotated = await change(code, false, { newCode: true });
+  assert.equal(rotated.status, 200);
+  const next = (await rotated.json()).code;
+  assert.notEqual(next, code);
+  assert.equal(db.get("codes/" + code), undefined);
+  assert.equal(db.get("codes/" + next).fields.groupId.stringValue, id);
+  assert.equal((await change(code, false, { joinOpen: true })).status, 409);
+  assert.equal((await change(next, false, { joinOpen: true })).status, 200);
+  const rows = await (await listGroups(env, "owner")).json();
+  assert.deepEqual(rows, [{ id, code: next, name: "Sinf", joinOpen: true }]);
+});
 const { createTeacher } = await import("../worker/users.ts");
 const { registerStudent } = await import("../worker/students.ts");
 const { handleStudentGroups } = await import("../worker/studentGroups.ts");

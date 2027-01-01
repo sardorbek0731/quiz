@@ -286,7 +286,16 @@ test("permissions keep the cancellation-time status in the full report, summary 
   const group = doc(f, id).fields.groupId.stringValue;
   await ok(
     await handleMembers(
-      req("", { action: "remove", uid: "a" }, "POST", "&groupId=" + group),
+      req(
+        "",
+        {
+          action: "remove",
+          uid: "a",
+          revision: f.db.get("groups/" + group + "/members/a").updateTime,
+        },
+        "POST",
+        "&groupId=" + group,
+      ),
       env,
       owner,
     ),

@@ -22,9 +22,9 @@ async function fixture(t) {
   const member = path + "/members/a";
   const profile = () => f.db.get("users/a").fields;
   const revision = () => profile().membershipRevision?.stringValue;
-  const change = (action) =>
+  const change = (action, revision = f.db.get(member)?.updateTime) =>
     handleMembers(
-      req("", { uid: "a", action }, "POST", "&groupId=" + group),
+      req("", { uid: "a", action, revision }, "POST", "&groupId=" + group),
       env,
       "owner",
     );
@@ -609,3 +609,25 @@ for (const mode of ["hidden", "offline"]) {
     },
   );
 }
+
+test("a decision on a previous application cannot approve or delete the new one", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.change("remove"));
+  await ok(await f.join());
+  const response = await handleMembers(
+    req("", undefined, "GET", "&groupId=" + f.group),
+    env,
+    "owner",
+  );
+  const { revision } = (await ok(response)).find((m) => m.uid === "a");
+  assert.ok(revision);
+  await ok(await f.change("remove"));
+  await ok(await f.join());
+  for (const action of ["approve", "remove"])
+    assert.equal((await f.change(action, revision)).status, 409);
+  assert.equal(f.db.get(f.member).fields.status.stringValue, "pending");
+  await ok(await f.change("approve"));
+  assert.equal((await f.change("password", revision)).status, 409);
+  assert.equal((await f.change("remove", revision)).status, 409);
+  assert.equal(f.db.get(f.member).fields.status.stringValue, "approved");
+});
