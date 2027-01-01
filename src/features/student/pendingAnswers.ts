@@ -4,6 +4,7 @@ import { answerStorage } from "./answerStorage.ts";
 type Answers = Attempt["answers"];
 type Snapshot = Pick<Attempt, "answers" | "answerRevisions">;
 type Change = {
+  position?: number;
   choice: string[];
   deviceSession?: string;
   baseRevision: string | null;
@@ -22,6 +23,9 @@ const validChangeId = (value: unknown) =>
 // Bir savolga tegishli so'rovlar tasdiqlanguncha oxirgi tanlov shu oynada qoladi.
 export function pendingAnswers(attempt: Attempt, uid?: string) {
   const storage = answerStorage(attempt, uid);
+  const positions = new Map(
+    attempt.questions.map(({ id }, index) => [id, index + 1]),
+  );
   let durable = false;
   const pending: Record<string, Change> = {};
   let saved: Answers = {};
@@ -77,6 +81,8 @@ export function pendingAnswers(attempt: Attempt, uid?: string) {
   }
 
   function persist() {
+    for (const [id, change] of Object.entries(pending))
+      change.position = positions.get(id);
     durable = storage.save(pending);
   }
 
@@ -147,6 +153,10 @@ export function pendingAnswers(attempt: Attempt, uid?: string) {
   }
   return {
     persist,
+    complete() {
+      const numbers = Object.keys(pending).map((id) => positions.get(id)!);
+      return storage.complete(numbers);
+    },
     view() {
       const answers = { ...saved };
       const waiting: string[] = [];

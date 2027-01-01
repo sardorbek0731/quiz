@@ -94,9 +94,7 @@ function StudentSession({ uid }: { uid: string }) {
       onStart={(data, details) => {
         if ("finished" in data) {
           const storage = answerStorage(data, uid);
-          if (Object.keys(storage.read()).length)
-            data = { ...data, pendingAtClose: true };
-          storage.clear();
+          data = { ...data, ...storage.complete() };
           setSelected({ data, details });
         } else {
           const buffer = pendingAnswers(data, uid);

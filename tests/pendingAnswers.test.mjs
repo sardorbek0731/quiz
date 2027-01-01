@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pendingAnswers } from "../src/features/student/pendingAnswers.ts";
-import { pruneAnswers } from "../src/features/student/answerStorage.ts";
+import {
+  answerStorage,
+  pruneAnswers,
+} from "../src/features/student/answerStorage.ts";
 
 const attempt = {
   testId: "quiz",
@@ -162,6 +165,40 @@ test("returning from a different device requires a choice before replay, includi
   assert.deepEqual(back.view().conflicts, {});
   assert.deepEqual(back.view().waiting, []);
 });
+
+for (const pageOpen of [true, false]) {
+  test(
+    "finished offline attempt keeps only the warning across reloads, page open=" +
+      pageOpen,
+    (t) => {
+      const local = tab(t, "localStorage");
+      tab(t);
+      const draft = pendingAnswers(attempt, "a");
+      draft.choose("m", []);
+      draft.choose("s", ["b"]);
+      const expected = { unconfirmed: [1, 2] };
+      assert.deepEqual(
+        pageOpen ? draft.complete() : answerStorage(attempt, "a").complete(),
+        expected,
+      );
+      assert.equal(local.size, 1);
+      assert.doesNotMatch(
+        [...local.values()][0],
+        /choice|changeId|baseRevision/,
+      );
+      assert.deepEqual(answerStorage(attempt, "a").complete(), expected);
+      assert.deepEqual(answerStorage(attempt, "b").complete(), {});
+      assert.deepEqual(
+        answerStorage({ ...attempt, attemptId: "next" }, "a").complete(),
+        {},
+      );
+      assert.deepEqual(pendingAnswers(attempt, "a").view().waiting, []);
+      t.mock.method(Date, "now", () => Number.MAX_SAFE_INTEGER);
+      pruneAnswers();
+      assert.equal(local.size, 0);
+    },
+  );
+}
 
 test("reload restores unsent choices and deselections for this test and attempt only", (t) => {
   const items = tab(t);

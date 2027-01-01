@@ -40,6 +40,16 @@ export function TakeTest({
   onFinish: (result: Result) => void;
 }) {
   const [left, setLeft] = useState(attempt.remaining);
+  const [offline, setOffline] = useState(!navigator.onLine);
+  useEffect(() => {
+    const update = () => setOffline(!navigator.onLine);
+    window.addEventListener("offline", update);
+    window.addEventListener("online", update);
+    return () => {
+      window.removeEventListener("offline", update);
+      window.removeEventListener("online", update);
+    };
+  }, []);
   const [view, setView] = useState(buffer.view);
   const { answers, waiting, conflicts } = view;
   const [finishing, setFinishing] = useState(false);
@@ -107,14 +117,7 @@ export function TakeTest({
       if (!active.current) return;
       if (data.attemptId !== attempt.attemptId) return setStale(true);
       if ("finished" in data) {
-        const pending = buffer.view();
-        const unconfirmed = attempt.questions.flatMap(({ id }, index) =>
-          pending.waiting.includes(id) || pending.conflicts[id]
-            ? [index + 1]
-            : [],
-        );
-        buffer.clear();
-        return onFinish({ ...data, unconfirmed });
+        return onFinish({ ...data, ...buffer.complete() });
       }
       if (!questionId) {
         end.current = performance.now() + data.remaining;
@@ -288,7 +291,13 @@ export function TakeTest({
     });
   }, [attempt.remaining, buffer, requests, save, sync, stopped, onStopped]);
 
+  // Taymer ekranda yangilanishidan oldingi oxirgi yarim soniyani ham tekshiramiz.
+  const canEdit = useCallback(
+    () => !closed.current && performance.now() < end.current,
+    [],
+  );
   function choose(questionId: string, optionIds: string[]) {
+    if (!canEdit()) return;
     buffer.choose(questionId, optionIds);
     setView(buffer.view());
     save(questionId);
@@ -333,6 +342,10 @@ export function TakeTest({
   }
 
   const seconds = Math.ceil(left / 1000);
+  const pendingCount = waiting.length + Object.keys(conflicts).length;
+  const savedCount = Object.entries(answers).filter(
+    ([id, choice]) => choice.length && !waiting.includes(id) && !conflicts[id],
+  ).length;
 
   return (
     <div
@@ -344,6 +357,17 @@ export function TakeTest({
       <h2>{attempt.title}</h2>
       <p>{details}</p>
       <FinalScore data={attempt} />
+      {offline && (
+        <p role="alert">
+          Internet uzildi. {left > 0 ? "Vaqt davom etmoqda." : "Vaqt tugadi."}{" "}
+          Oynani yopmang. Aloqa tiklanganda javoblar avtomatik tekshiriladi.
+          Faqat server qabul qilgan javoblar hisoblanadi.
+        </p>
+      )}
+      <p role="status">
+        Saqlangan javoblar — {savedCount}. Tasdiqlanmagan tanlovlar —{" "}
+        {pendingCount}.
+      </p>
       <p>Diqqat: boshqa oynaga o'tishlar o'qituvchiga ko'rinadi.</p>
       <p>
         Qolgan vaqt: {Math.floor(seconds / 60)}:
@@ -407,6 +431,7 @@ export function TakeTest({
               </p>
               <button
                 onClick={() => {
+                  if (!canEdit()) return;
                   buffer.useServer(question.id);
                   setView(buffer.view());
                 }}
@@ -415,6 +440,7 @@ export function TakeTest({
               </button>
               <button
                 onClick={() => {
+                  if (!canEdit()) return;
                   buffer.keepLocal(question.id);
                   setView(buffer.view());
                   save(question.id);
@@ -448,7 +474,7 @@ export function TakeTest({
           " Javoblar farq qilgan savollarda tanlovingizni tasdiqlang."}
       </p>
       <button
-        disabled={left === 0 || unsaved || finishing}
+        disabled={offline || left === 0 || unsaved || finishing}
         onClick={() =>
           confirm(`“${attempt.title}” testi yakunlansinmi?\n${details}`) &&
           finish()
