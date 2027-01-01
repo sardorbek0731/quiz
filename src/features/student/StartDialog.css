@@ -63,7 +63,11 @@
   border-radius: 0.45rem;
 }
 
-.start-dialog button:last-child:enabled {
+.start-dialog [role="group"] button {
+  min-width: 44px;
+}
+
+.start-dialog footer button:last-child:enabled {
   background: #154f9e;
   color: white;
 }

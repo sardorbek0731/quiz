@@ -5,6 +5,8 @@ import { watchAttempt } from "./attemptSchedule";
 import type { pendingAnswers } from "./pendingAnswers";
 import type { Result, StudentScores } from "../../shared/scorePolicy";
 import { FinalScore } from "./StudentResult";
+import { answerSummary } from "./answerSummary";
+import { FinishDialog } from "./FinishDialog";
 
 const connectionError = "Server bilan bog'lanib bo'lmadi";
 
@@ -61,6 +63,8 @@ export function TakeTest({
     };
   }, []);
   const [view, setView] = useState(buffer.view);
+  const [review, setReview] = useState(false);
+  const questions = useRef<(HTMLFieldSetElement | null)[]>([]);
   const { answers, waiting, conflicts } = view;
   const [submission, setSubmission] = useState<"idle" | "sending" | "checking">(
     "idle",
@@ -181,8 +185,10 @@ export function TakeTest({
               !previous.waiting.includes(id) &&
               previous.answerRevisions[id] !== current.answerRevisions[id],
           )
-        )
+        ) {
+          setReview(false);
           setRemoteChange(true);
+        }
         setView(current);
       }
     },
@@ -190,6 +196,18 @@ export function TakeTest({
   );
 
   async function finish() {
+    if (!review || finishing || !navigator.onLine || unsaved || !canEdit())
+      return;
+    setReview(false);
+    const snapshot = buffer.view();
+    if (
+      snapshot.waiting.length ||
+      Object.keys(snapshot.conflicts).length ||
+      attempt.questions.some(
+        ({ id }) => snapshot.answerRevisions[id] !== view.answerRevisions[id],
+      )
+    )
+      return;
     setSubmission("sending");
     setFinishError("");
     try {
@@ -335,7 +353,10 @@ export function TakeTest({
     end.current = performance.now() + attempt.remaining;
     return watchAttempt({
       remaining: () => end.current - performance.now(),
-      display: setLeft,
+      display(ms) {
+        if (!ms) setReview(false);
+        setLeft(ms);
+      },
       replay(urgent) {
         const ids = buffer.view().waiting;
         if (ids.length && !closed.current)
@@ -401,10 +422,10 @@ export function TakeTest({
   }
 
   const seconds = Math.ceil(left / 1000);
-  const pendingCount = waiting.length + Object.keys(conflicts).length;
-  const savedCount = Object.entries(answers).filter(
-    ([id, choice]) => choice.length && !waiting.includes(id) && !conflicts[id],
-  ).length;
+  const time =
+    Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  const summary = answerSummary(attempt.questions, answers, waiting, conflicts);
+  const blocked = left === 0 || unsaved || finishing;
 
   return (
     <div
@@ -424,14 +445,11 @@ export function TakeTest({
         </p>
       )}
       <p role="status">
-        Saqlangan javoblar — {savedCount}. Tasdiqlanmagan tanlovlar —{" "}
-        {pendingCount}.
+        Saqlangan javoblar — {summary.saved}. Tasdiqlanmagan tanlovlar —{" "}
+        {summary.pending}.
       </p>
       <p>Diqqat: boshqa oynaga o'tishlar o'qituvchiga ko'rinadi.</p>
-      <p>
-        Qolgan vaqt: {Math.floor(seconds / 60)}:
-        {String(seconds % 60).padStart(2, "0")}
-      </p>
+      <p>Qolgan vaqt: {time}</p>
       {left === 0 && (
         <p role="status">Vaqt tugadi. Oxirgi javoblar tekshirilmoqda.</p>
       )}
@@ -443,7 +461,14 @@ export function TakeTest({
         </p>
       )}
       {attempt.questions.map((question, index) => (
-        <fieldset key={question.id} disabled={left === 0 || finishing}>
+        <fieldset
+          key={question.id}
+          disabled={left === 0 || finishing}
+          ref={(node) => {
+            questions.current[index] = node;
+          }}
+          tabIndex={-1}
+        >
           <legend>
             {index + 1}-savol
             {waiting.includes(question.id) && " — saqlanishi tasdiqlanmagan"}
@@ -528,19 +553,37 @@ export function TakeTest({
           </>
         )}
         {!waiting.length && saving > 0 && "Saqlanmoqda..."}
-        {!unsaved && "Saqlandi ✅"}
+        {!unsaved &&
+          (summary.saved ? "Saqlandi ✅" : "Hozircha javob belgilanmagan.")}
         {hasConflict &&
           " Javoblar farq qilgan savollarda tanlovingizni tasdiqlang."}
       </p>
       <button
-        disabled={offline || left === 0 || unsaved || finishing}
-        onClick={() =>
-          confirm(`“${attempt.title}” testi yakunlansinmi?\n${details}`) &&
-          finish()
-        }
+        disabled={offline || blocked}
+        onClick={() => {
+          if (canEdit()) setReview(true);
+        }}
       >
         Testni yakunlash
       </button>
+      {review && !blocked && (
+        <FinishDialog
+          title={attempt.title}
+          details={details}
+          time={time}
+          summary={summary}
+          offline={offline}
+          onConfirm={finish}
+          onBack={(position) => {
+            setReview(false);
+            if (position) {
+              const target = questions.current[position - 1];
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView({ block: "center" });
+            }
+          }}
+        />
+      )}
       {finishing && !finishError && <p role="status">Test yakunlanmoqda…</p>}
       {finishError && <p role="alert">{finishError}</p>}
       <button disabled={unsaved || submission === "sending"} onClick={onExit}>
