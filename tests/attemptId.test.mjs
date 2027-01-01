@@ -694,3 +694,12 @@ test("a queued grading candidate is skipped when the document is now a different
   await tick();
   assert.equal(f.doc().fields.status.stringValue, "submitted");
 });
+
+test("time extensions require minutes as an integer, not a coerced value", async (t) => {
+  const f = await current(t);
+  const before = structuredClone(f.doc());
+  for (const value of [true, [5], "1e2"]) {
+    assert.equal((await f.firstActions.extra(0, value)).status, 400);
+  }
+  assert.deepEqual(f.doc(), before);
+});

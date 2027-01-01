@@ -79,9 +79,9 @@ export async function createTeacher(request: Request, env: Env & ServiceEnv) {
     password?: unknown;
   } | null;
 
-  const name = String(body?.name ?? "").trim();
-  const email = String(body?.email ?? "").trim();
-  const password = String(body?.password ?? "");
+  const name = (typeof body?.name === "string" ? body.name : "").trim();
+  const email = (typeof body?.email === "string" ? body.email : "").trim();
+  const password = typeof body?.password === "string" ? body.password : "";
 
   if (!name || !email || password.length < 8) {
     return Response.json(

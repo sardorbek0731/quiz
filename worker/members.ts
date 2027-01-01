@@ -183,7 +183,7 @@ export async function handleMembers(
     action?: unknown;
     revision?: unknown;
   } | null;
-  const uid = String(body?.uid ?? "");
+  const uid = typeof body?.uid === "string" ? body.uid : "";
   const action = body?.action;
   if (
     !/^[A-Za-z0-9]{1,128}$/.test(uid) ||

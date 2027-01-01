@@ -101,3 +101,27 @@ for (const status of [429, 503, 401]) {
     },
   );
 }
+
+test("invalid account fields cannot be silently converted into names and passwords", async (t) => {
+  const { createTeacher } = await import("../worker/users.ts");
+  const { registerStudent } = await import("../worker/students.ts");
+  const valid = {
+    name: "Teacher",
+    email: "test@example.com",
+    password: "12345678",
+    login: "test",
+    code: "ABC234",
+  };
+  const fetchMock = t.mock.method(globalThis, "fetch", () => {
+    throw new Error("unexpected account request");
+  });
+  for (const method of [createTeacher, registerStudent]) {
+    for (const values of [{ name: ["Name"] }, { password: {} }]) {
+      assert.equal(
+        (await method(req("", { ...valid, ...values }), env)).status,
+        400,
+      );
+    }
+  }
+  assert.equal(fetchMock.mock.callCount(), 0);
+});

@@ -195,7 +195,7 @@ export async function handleStudentGroups(
   const body = (await request.json().catch(() => null)) as {
     code?: unknown;
   } | null;
-  const code = String(body?.code ?? "")
+  const code = (typeof body?.code === "string" ? body.code : "")
     .trim()
     .toUpperCase();
   if (!/^[A-Z2-9]{6}$/.test(code)) return fail("Guruh kodi noto'g'ri");

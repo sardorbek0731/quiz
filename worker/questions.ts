@@ -129,17 +129,15 @@ export async function createQuestion(
     unknown
   > | null;
 
-  const topic = String(body?.topic ?? "").trim();
-  const question = String(body?.text ?? "").trim();
+  const topic = (typeof body?.topic === "string" ? body.topic : "").trim();
+  const question = (typeof body?.text === "string" ? body.text : "").trim();
   const type = body?.type;
   const options = Array.isArray(body?.options)
     ? body.options.map((option) =>
         typeof option === "string" ? option.trim() : "",
       )
     : [];
-  const correct = Array.isArray(body?.correct)
-    ? [...new Set(body.correct.map(Number))]
-    : [];
+  const correct = Array.isArray(body?.correct) ? body.correct : [];
 
   if (!topic || topic.length > 60)
     return fail("Mavzuni kiriting (60 belgigacha)");
@@ -151,6 +149,7 @@ export async function createQuestion(
     return fail("Savol turi noto'g'ri");
   if (
     !correct.length ||
+    correct.length !== new Set(correct).size ||
     correct.some((i) => !Number.isInteger(i) || i < 0 || i >= options.length)
   ) {
     return fail("To'g'ri javobni belgilang");

@@ -12,12 +12,12 @@ export async function registerStudent(request: Request, env: Env & ServiceEnv) {
     string,
     unknown
   > | null;
-  const name = String(body?.name ?? "").trim();
-  const login = String(body?.login ?? "")
+  const name = (typeof body?.name === "string" ? body.name : "").trim();
+  const login = (typeof body?.login === "string" ? body.login : "")
     .trim()
     .toLowerCase();
-  const password = String(body?.password ?? "");
-  const code = String(body?.code ?? "")
+  const password = typeof body?.password === "string" ? body.password : "";
+  const code = (typeof body?.code === "string" ? body.code : "")
     .trim()
     .toUpperCase();
 

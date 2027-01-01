@@ -80,7 +80,7 @@ export async function createGroup(
   const body = (await request.json().catch(() => null)) as {
     name?: unknown;
   } | null;
-  const name = String(body?.name ?? "").trim();
+  const name = (typeof body?.name === "string" ? body.name : "").trim();
   if (!name || name.length > 60) {
     return Response.json(
       { error: "Guruh nomini kiriting (60 belgigacha)" },

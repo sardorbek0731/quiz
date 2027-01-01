@@ -1075,3 +1075,31 @@ test("old published tests use their original single shuffle setting", async (t) 
     assert.equal(questions[0].options[0].id, shuffle ? "b" : "a");
   }
 });
+
+test("malformed question values cannot become a different grading key", async (t) => {
+  mockFirestore(t);
+  const question = {
+    topic: "T",
+    text: "Q",
+    options: ["A", "B"],
+    correct: [1],
+    type: "single",
+  };
+  for (const bad of [
+    { correct: [null] },
+    { correct: ["0"] },
+    { correct: [false] },
+    { correct: [[]] },
+    { correct: [1, 1] },
+    { text: {} },
+    { topic: ["T"] },
+  ]) {
+    const result = await createQuestion(
+      request("POST", "", { ...question, ...bad }),
+      env,
+      teacher,
+    );
+    assert.equal(result.status, 400, JSON.stringify(bad));
+  }
+  assert.deepEqual(await ok(await listQuestions(env, teacher)), []);
+});

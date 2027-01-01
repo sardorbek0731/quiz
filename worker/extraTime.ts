@@ -38,8 +38,13 @@ export async function addTime(
     minutes?: unknown;
     timeRevision?: unknown;
   } | null;
-  const minutes = Number(body?.minutes);
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 180) {
+  const minutes = body?.minutes;
+  if (
+    typeof minutes !== "number" ||
+    !Number.isInteger(minutes) ||
+    minutes < 1 ||
+    minutes > 180
+  ) {
     return fail("1 dan 180 gacha daqiqa kiriting");
   }
 
