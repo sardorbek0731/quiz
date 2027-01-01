@@ -105,6 +105,8 @@ test("a failed approval cannot change either the profile revision or access to t
   assert.ok(commit.transaction);
   assert.ok(commit.writes.some((w) => w.update?.fields.membershipRevision));
   rejected.mock.restore();
+  const history = await ok(await decisions(f));
+  assert.deepEqual(history.events.map((event) => event.action), ["remove"]);
   assert.equal(f.revision(), joined.membershipRevision);
   assert.equal(f.db.get(f.member).fields.status.stringValue, "pending");
   assert.deepEqual((await dashboard()).tests, []);
@@ -626,7 +628,7 @@ test("a decision on a previous application cannot approve or delete the new one"
   );
   const { revision } = (await ok(response)).find((m) => m.uid === "a");
   assert.ok(revision);
-  await ok(await f.change("remove"));
+  await ok(await f.change("reject"));
   await ok(await f.join());
   for (const action of ["approve", "remove"])
     assert.equal((await f.change(action, revision)).status, 409);
@@ -706,4 +708,67 @@ test("the dashboard does not load answer bodies or question order for each attem
   });
   assert.equal((await dashboard()).tests?.[0].state, "resume");
   assert.equal(checked, 1);
+});
+
+const decisions = (f, actor = "owner", cursor = "") =>
+  handleMembers(
+    req(
+      "",
+      undefined,
+      "GET",
+      "&groupId=" + f.group + "&history=1&cursor=" + encodeURIComponent(cursor),
+    ),
+    env,
+    actor,
+  );
+test("decisions are state-specific, replayable and limited to the group owner", async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.change("reject")).status, 409);
+  const old = f.db.get(f.member).updateTime;
+  await ok(await f.change("remove"));
+  await ok(await f.change("remove", old));
+  await ok(await f.join());
+  assert.equal((await f.change("remove")).status, 409);
+  const pending = f.db.get(f.member).updateTime;
+  await ok(await f.change("reject"));
+  await ok(await f.change("reject", pending));
+  assert.equal((await f.change("approve", pending)).status, 409);
+  await ok(await f.join());
+  assert.equal((await f.change("reject", pending)).status, 409);
+  const next = f.db.get(f.member).updateTime;
+  await ok(await f.change("approve"));
+  const rev = f.revision();
+  await ok(await f.change("approve", next));
+  assert.equal(f.revision(), rev);
+  assert.equal((await decisions(f, "other")).status, 404);
+  const { events } = await ok(await decisions(f));
+  assert.deepEqual(events.map((e) => e.action).sort(), [
+    "approve",
+    "reject",
+    "remove",
+  ]);
+  assert.ok(
+    events.every((e) => e.actor === "owner" && e.uid === "a" && e.name === "A"),
+  );
+});
+test("parallel opposite decisions write one outcome and history pages do not overlap", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.change("remove"));
+  for (let i = 0; i < 9; i++) {
+    await ok(await f.join());
+    await ok(await f.change("reject"));
+  }
+  await ok(await f.join());
+  const replies = await Promise.all([f.change("reject"), f.change("approve")]);
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(!!f.db.get(f.member), replies[1].ok);
+  const page = await ok(await decisions(f));
+  assert.equal(page.events.length, 10);
+  assert.ok(page.next);
+  const rest = await ok(await decisions(f, "owner", page.next));
+  assert.equal(rest.events.length, 1);
+  assert.equal(
+    new Set([...page.events, ...rest.events].map((e) => e.id)).size,
+    11,
+  );
 });

@@ -44,7 +44,7 @@ export async function accountHistory(
 ) {
   const uid = params.get("history") ?? "",
     cursor = params.get("cursor");
-  if (!/^[a-zA-Z0-9]{1,128}$/.test(uid) || (cursor && cursor.length > 4096))
+  if (!/^[a-zA-Z0-9]{1,128}$/.test(uid))
     return Response.json({ error: "So‘rov noto‘g‘ri." }, { status: 400 });
   const path =
     "projects/" +
@@ -52,6 +52,35 @@ export async function accountHistory(
     "/databases/(default)/documents/accountHistory/" +
     uid +
     "/events";
+  return historyPage(env, path, cursor, (fields) => {
+    const actor = fields.actor.stringValue,
+      action = fields.action.stringValue,
+      at = fields.at.timestampValue,
+      confirmed = fields.confirmed.booleanValue;
+    if (
+      typeof actor !== "string" ||
+      !actor ||
+      !actions.some((allowed) => allowed === action) ||
+      !Number.isFinite(Date.parse(at)) ||
+      typeof confirmed !== "boolean"
+    )
+      throw Error();
+    return { actor, action, at, confirmed };
+  });
+}
+export async function historyPage<T>(
+  env: Env & ServiceEnv,
+  path: string,
+  cursor: string | null,
+  parse: (
+    fields: Record<
+      string,
+      { stringValue: string; timestampValue: string; booleanValue: boolean }
+    >,
+  ) => T,
+) {
+  if (cursor && cursor.length > 4096)
+    return Response.json({ error: "So‘rov noto‘g‘ri." }, { status: 400 });
   const url = new URL("https://firestore.googleapis.com/v1/" + path);
   url.searchParams.set("orderBy", "at desc, __name__ desc");
   url.searchParams.set("pageSize", "10");
@@ -64,12 +93,7 @@ export async function accountHistory(
     const data = (await response.json()) as {
       documents?: {
         name: string;
-        fields: {
-          actor: { stringValue: string };
-          action: { stringValue: Action };
-          at: { timestampValue: string };
-          confirmed: { booleanValue: boolean };
-        };
+        fields: Parameters<typeof parse>[0];
       }[];
       nextPageToken?: string;
     };
@@ -82,22 +106,9 @@ export async function accountHistory(
     )
       throw Error();
     const events = (data.documents ?? []).map(({ name, fields }) => {
-      const id = name.split("/").pop(),
-        actor = fields.actor.stringValue,
-        action = fields.action.stringValue,
-        at = fields.at.timestampValue,
-        confirmed = fields.confirmed.booleanValue;
-      if (
-        !id ||
-        name !== path + "/" + id ||
-        typeof actor !== "string" ||
-        !actor ||
-        !actions.includes(action) ||
-        !Number.isFinite(Date.parse(at)) ||
-        typeof confirmed !== "boolean"
-      )
-        throw Error();
-      return { id, actor, action, at, confirmed };
+      const id = name.split("/").pop();
+      if (!id || name !== path + "/" + id) throw Error();
+      return { ...parse(fields), id };
     });
     if (
       new Set(events.map((e) => e.id)).size !== events.length ||

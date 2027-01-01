@@ -1,6 +1,20 @@
+import { History } from "../../shared/History";
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
 
+const labels = {
+  approve: "Ariza tasdiqlandi",
+  reject: "Ariza rad etildi",
+  remove: "Guruhdan chiqarildi",
+};
+interface Decision {
+  id: string;
+  uid: string;
+  name: string;
+  at: string;
+  actor: string;
+  action: keyof typeof labels;
+}
 interface Member {
   revision: string;
   uid: string;
@@ -48,7 +62,7 @@ export function GroupMembers({
 
   async function change(
     member: Member,
-    action: "approve" | "remove" | "requestReset",
+    action: "approve" | "reject" | "remove" | "requestReset",
   ) {
     if (
       action === "requestReset" &&
@@ -58,6 +72,21 @@ export function GroupMembers({
     ) {
       return;
     }
+    if (
+      (action === "reject" || action === "remove") &&
+      !confirm(
+        groupLabel +
+          "\n" +
+          member.name +
+          " (" +
+          (member.login || member.uid) +
+          ") — " +
+          (action === "reject"
+            ? "ariza rad etilsinmi?"
+            : "guruhdan chiqarilsinmi?"),
+      )
+    )
+      return;
     setBusy(true);
     setError("");
     setMessage("");
@@ -87,6 +116,7 @@ export function GroupMembers({
     } catch {
       setMessage("Amal tasdiqlanmadi. Ro‘yxatni tekshiring.");
     }
+    setMembers(null);
     setVersion((v) => v + 1);
     setBusy(false);
   }
@@ -96,6 +126,17 @@ export function GroupMembers({
       <button disabled={busy} onClick={() => setVersion((v) => v + 1)}>
         Yangilash
       </button>
+      <History<Decision>
+        key={url + ":" + version}
+        url={url + "&history=1"}
+        title="A’zolik qarorlari tarixi"
+        render={(e) => (
+          <>
+            {new Date(e.at).toLocaleString("uz-UZ")} · {e.name} ({e.uid}) ·{" "}
+            {labels[e.action]} · O‘qituvchi ID — {e.actor}
+          </>
+        )}
+      />
       {error && <p>{error}</p>}
       {message && <p role="alert">{message}</p>}
       {!members && !error && <p>Yuklanmoqda...</p>}
@@ -118,7 +159,7 @@ export function GroupMembers({
                 </button>
                 <button
                   disabled={busy}
-                  onClick={() => change(member, "remove")}
+                  onClick={() => change(member, "reject")}
                 >
                   Rad etish
                 </button>

@@ -1,4 +1,5 @@
-import { accountEvent } from "./accountHistory";
+import { digest } from "./questionUsage";
+import { accountEvent, historyPage } from "./accountHistory";
 import { studentProfiles, studentIdentity } from "./studentProfiles";
 import { getAccessToken, type ServiceEnv } from "./google";
 import {
@@ -146,6 +147,26 @@ export async function handleMembers(
   if (group.found?.fields.teacherId?.stringValue !== teacherId)
     return fail("Guruh topilmadi", 404);
 
+  const events = groupPath + "/events";
+  const params = new URL(request.url).searchParams;
+  if (request.method === "GET" && !readTime && params.get("history") === "1") {
+    return historyPage(env, events, params.get("cursor"), (fields) => {
+      const actor = fields.actor.stringValue,
+        uid = fields.uid.stringValue,
+        action = fields.action.stringValue,
+        at = fields.at.timestampValue,
+        name = fields.name.stringValue;
+      if (
+        !actor ||
+        !uid ||
+        !name ||
+        !["approve", "reject", "remove"].includes(action) ||
+        !Number.isFinite(Date.parse(at))
+      )
+        throw Error();
+      return { actor, uid, name, action, at };
+    });
+  }
   if (request.method === "GET") {
     type MemberDoc = {
       name: string;
@@ -223,7 +244,10 @@ export async function handleMembers(
   const action = body?.action;
   if (
     !/^[A-Za-z0-9]{1,128}$/.test(uid) ||
-    (action !== "approve" && action !== "remove" && action !== "requestReset")
+    (action !== "reject" &&
+      action !== "approve" &&
+      action !== "remove" &&
+      action !== "requestReset")
   ) {
     return fail("So'rov noto'g'ri");
   }
@@ -231,10 +255,13 @@ export async function handleMembers(
   const stale = () =>
     fail("A’zolik o‘zgardi. Ro‘yxatni yangilab, qayta tekshiring.", 409);
   const revision = body?.revision;
-  if (typeof revision !== "string" || !revision) return stale();
+  if (typeof revision !== "string" || !revision || revision.length > 128)
+    return stale();
   const member = `${root}/groups/${groupId}/members/${uid}`;
 
   const profile = root + "/users/" + uid;
+  const eventId = await digest([uid, revision]);
+  const event = events + "/" + eventId;
   const documents = [member, groupPath, profile];
   const membership = await firestore(env, "batchGet", {
     documents,
@@ -255,16 +282,41 @@ export async function handleMembers(
       rows.find((row) => row.found?.name === name)?.found;
     const target = get(member);
     if (
-      !target ||
       get(root + "/groups/" + groupId)?.fields.teacherId?.stringValue !==
-        teacherId
+      teacherId
     )
       return fail("O‘quvchi topilmadi.", 404);
-    if (target.updateTime !== revision) return stale();
+    if (!target || target.updateTime !== revision) {
+      // A retry may confirm its own decision only while its outcome still holds.
+      if (
+        action === "requestReset" ||
+        (action === "approve"
+          ? target?.fields.approvalId?.stringValue !== eventId
+          : !!target)
+      )
+        return stale();
+      const receipt = await firestore(env, "batchGet", {
+        documents: [event],
+        transaction,
+      }).then(firestoreRows<DocumentRow>);
+      const fields = orderedDocuments([event], receipt)?.[0].found?.fields;
+      return fields?.actor?.stringValue === teacherId &&
+        fields.uid?.stringValue === uid &&
+        fields.action?.stringValue === action
+        ? Response.json({ ok: true })
+        : stale();
+    }
+    if (
+      (action === "reject" &&
+        target.fields.status?.stringValue !== "pending") ||
+      (action === "remove" && target.fields.status?.stringValue !== "approved")
+    )
+      return stale();
     const user = get(profile);
     const identity = studentIdentity(user?.fields);
     if (body?.identity === null) {
-      if (identity || action !== "remove") return stale();
+      if (identity || (action !== "remove" && action !== "reject"))
+        return stale();
     } else if (
       body?.identity !== undefined &&
       (!identity ||
@@ -321,14 +373,18 @@ export async function handleMembers(
               name: member,
               fields: {
                 status: { stringValue: "approved" },
+                approvalId: { stringValue: eventId },
                 name: { stringValue: identity.name },
                 login: { stringValue: identity.login },
               },
             },
-            updateMask: { fieldPaths: ["status", "name", "login"] },
+            updateMask: {
+              fieldPaths: ["status", "name", "login", "approvalId"],
+            },
             currentDocument: { exists: true },
           }
         : { delete: member, currentDocument: { exists: true } };
+    const effect = action === "reject" ? "remove" : action;
     const revoke = await revokeGroupPermissions(
       env,
       root,
@@ -336,16 +392,32 @@ export async function handleMembers(
       teacherId,
       uid,
       transaction,
-      action,
+      effect,
     );
     const saved = await firestore(env, "commit", {
       transaction,
       writes: [
         change,
         ...(user?.fields.role?.stringValue === "student"
-          ? [membershipChange(root, uid, groupId, action)]
+          ? [membershipChange(root, uid, groupId, effect)]
           : []),
         ...revoke,
+        {
+          update: {
+            name: event,
+            fields: {
+              actor: { stringValue: teacherId },
+              uid: { stringValue: uid },
+              action: { stringValue: action },
+              name: {
+                stringValue:
+                  identity?.name || target.fields.name?.stringValue || uid,
+              },
+              at: { timestampValue: new Date(Date.now()).toISOString() },
+            },
+          },
+          currentDocument: { exists: false },
+        },
       ],
     });
     committed = saved.ok;
