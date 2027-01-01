@@ -7,6 +7,8 @@ interface User {
   login: string;
   role: "teacher" | "student";
   blocked: boolean;
+  validSince: string;
+  needsSync: boolean;
   unavailable: boolean;
 }
 
@@ -30,21 +32,28 @@ export function UserList() {
       })
       .catch(() => {
         if (active) setLoadError("Ro‘yxatni yuklab bo‘lmadi.");
+      })
+      .finally(() => {
+        if (active) setBusy(false);
       });
     return () => {
       active = false;
     };
   }, [version]);
 
-  async function change(user: User, action: "block" | "unblock" | "password") {
+  async function change(
+    user: User,
+    action: "block" | "unblock" | "password" | "sync",
+  ) {
     const label = {
+      sync: "profildagi holatni yangilash",
       block: "bloklash",
       unblock: "blokdan chiqarish",
       password: "parolni tiklash",
     }[action];
     if (
       !confirm(
-        `${user.name} (${user.login}) uchun ${label} amalini tasdiqlaysizmi?`,
+        `${user.name} (${user.login}) uchun ${label} amalini tasdiqlaysizmi?${action === "block" && user.role === "student" ? "\nFaol test vaqti to‘xtamaydi. Saqlangan javoblar qoladi." : ""}`,
       )
     )
       return;
@@ -54,18 +63,22 @@ export function UserList() {
       const response = await api("/api/admin/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uid: user.uid, action }),
+        body: JSON.stringify({
+          uid: user.uid,
+          action,
+          validSince: user.validSince,
+        }),
       });
-      if (!response.ok) throw new Error();
-      if (action === "password") {
-        const data = (await response.json()) as { password: string };
+      const data = await response.json();
+      if (!response.ok) setMessage(data.error ?? "Amal tasdiqlanmadi.");
+      else if (data.warning) setMessage(data.warning);
+      else if (action === "password") {
         setMessage(`${user.name} uchun yangi parol: ${data.password}`);
       }
     } catch {
       setMessage("Amal tasdiqlanmadi. Yangilangan holatni tekshiring.");
     }
     setVersion((v) => v + 1);
-    setBusy(false);
   }
 
   const retry = loadError && (
@@ -95,6 +108,14 @@ export function UserList() {
                   {user.unavailable
                     ? ", akkaunt topilmadi"
                     : user.blocked && ", bloklangan"}{" "}
+                  {user.needsSync && !user.unavailable && (
+                    <button
+                      disabled={busy || !!loadError}
+                      onClick={() => change(user, "sync")}
+                    >
+                      Profildagi holatni yangilash
+                    </button>
+                  )}
                   <button
                     disabled={busy || user.unavailable || !!loadError}
                     onClick={() =>

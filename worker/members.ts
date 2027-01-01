@@ -1,6 +1,6 @@
 import { getAccessToken, type ServiceEnv } from "./google";
 import { orderedDocuments, firestore, type DocumentRow } from "./groups";
-import type { Env } from "./auth";
+import { checkAccess, type Env } from "./auth";
 import type { GradeDoc } from "./grades";
 import { revokeGroupPermissions } from "./permissions";
 
@@ -65,6 +65,10 @@ export async function studentCommit(
     documents.push(writes.attemptPath, writes.flagPath);
     fieldPaths.push(...writes.fieldPaths);
   }
+  if (env.attemptSession) {
+    documents.push(env.attemptSession.path);
+    fieldPaths.push("sessionFloor", "role");
+  }
   const read = await firestore(env, "batchGet", {
     documents,
     mask: { fieldPaths },
@@ -79,6 +83,7 @@ export async function studentCommit(
   try {
     const checked = orderedDocuments(documents, rows);
     if (!checked) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
+    checkAccess(env.attemptSession, checked.at(-1)?.found);
     const [membership, current] = checked;
     if (
       membership.found?.fields.status?.stringValue !== "approved" ||

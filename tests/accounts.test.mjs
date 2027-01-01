@@ -38,7 +38,8 @@ function fixture(t) {
       });
     }
     if (url.endsWith("/accounts:update")) {
-      const { localId, disableUser } = JSON.parse(init.body);
+      const { localId, disableUser, validSince } = JSON.parse(init.body);
+      if (validSince) accounts.get(localId).validSince = validSince;
       if (disableUser !== undefined)
         accounts.get(localId).disabled = disableUser;
       return Response.json({ localId });
@@ -261,4 +262,17 @@ test("100 students sharing an IP can register while repeated login and invalid i
   assert.equal((await apply("other41", "school2")).status, 201);
   for (let i = 0; i < 13; i++) await apply("bad" + i, "school", "XYZ234");
   assert.equal((await apply("finaluser")).status, 429);
+});
+
+test("repairing an outdated profile uses current Auth state without changing access", async (t) => {
+  const f = fixture(t);
+  const users = await (await f.list()).json();
+  assert.equal(users.find((u) => u.uid === "s").needsSync, true);
+  await f.update("s", "sync");
+  await f.update("t", "sync");
+  assert.equal(f.db.get("users/s").fields.blocked.booleanValue, true);
+  assert.equal(f.db.get("users/t").fields.blocked.booleanValue, false);
+  assert.ok((await (await f.list()).json()).every((u) => !u.needsSync));
+  f.accounts.delete("s");
+  assert.equal((await f.update("s", "unblock")).status, 404);
 });

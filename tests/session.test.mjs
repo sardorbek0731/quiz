@@ -170,3 +170,33 @@ test("an old account's pending check cannot open a profile after sign out", asyn
   assert.equal(f.listeners.length, 0);
   assert.equal(f.events.length, 0);
 });
+
+test("profile changes recheck Auth, stale flags cannot block a valid session", async (t) => {
+  const f = fixture(t);
+  let checks = 0;
+  f.source.check = async () => {
+    checks++;
+    return true;
+  };
+  await f.monitor.retry();
+  f.listeners[0].snapshot(student, false);
+  const stale = { ...student, blocked: true, sessionFloor: 10 };
+  f.listeners[0].snapshot(stale, true);
+  assert.equal(checks, 1);
+  f.listeners[0].snapshot(stale, false);
+  await Promise.resolve();
+  assert.equal(checks, 2);
+  f.listeners[1].snapshot(stale, false);
+  assert.equal(checks, 2);
+  assert.deepEqual(f.last(), { profile: stale });
+  f.source.check = async () => {
+    f.monitor.reject("blocked");
+    return false;
+  };
+  f.listeners[1].snapshot({ ...stale, sessionFloor: 11 }, false);
+  await Promise.resolve();
+  assert.deepEqual(f.last(), { profile: null, issue: "blocked" });
+  f.monitor.resume();
+  await f.monitor.retry();
+  assert.equal(f.listeners.length, 2);
+});

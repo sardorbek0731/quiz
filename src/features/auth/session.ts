@@ -29,6 +29,7 @@ export function monitorSession(source: Source) {
   let unsubscribe: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let checkedAt = 0;
+  let accessStamp: string | undefined;
 
   function detach() {
     generation++;
@@ -102,6 +103,22 @@ export function monitorSession(source: Source) {
               profile,
               issue: value === undefined ? "missing" : "invalid",
             });
+            return;
+          }
+          // A profile change prompts a fresh Firebase check. Never lock a
+          // user out on the strength of a stale Firestore copy alone.
+          const { sessionFloor, blocked } = data as Profile & {
+            sessionFloor?: number;
+            blocked?: boolean;
+          };
+          const stamp = JSON.stringify([sessionFloor, blocked]);
+          const changed =
+            accessStamp === undefined
+              ? blocked === true
+              : stamp !== accessStamp;
+          accessStamp = stamp;
+          if (changed) {
+            void retry();
             return;
           }
           profile = data as Profile;

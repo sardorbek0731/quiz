@@ -1,6 +1,6 @@
 import { isCurrentAttempt, readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
-import type { Env } from "./auth";
+import { checkAccess, type Env } from "./auth";
 import { orderedDocuments, firestore, firestoreRows } from "./groups";
 import { allGradesReady } from "./gradeReadiness";
 import { evaluateAnswers, gradingKey, type GradingKey } from "./evaluation";
@@ -165,6 +165,9 @@ async function gradingData(
       contentName,
       test.name,
       ...("member" in context ? [context.member] : []),
+      ...("member" in context && env.attemptSession
+        ? [env.attemptSession.path]
+        : []),
     ],
   });
   if (!response.ok) throw new Error("Test kaliti o'qilmadi");
@@ -181,6 +184,9 @@ async function gradingData(
   return {
     transaction:
       "transaction" in context ? context.transaction : rows[0]?.transaction,
+    profile:
+      env.attemptSession &&
+      rows.find((row) => row.found?.name === env.attemptSession?.path)?.found,
     unchanged:
       current?.updateTime === test.updateTime &&
       (!("member" in context) ||
@@ -280,12 +286,17 @@ export async function saveGrade(
   member: string,
   manualAt?: number,
 ) {
-  const { transaction, unchanged, keys } = await gradingData(env, test, {
-    member,
-  });
+  const { transaction, unchanged, keys, profile } = await gradingData(
+    env,
+    test,
+    {
+      member,
+    },
+  );
   if (!transaction) return;
   let committed = false;
   try {
+    checkAccess(env.attemptSession, profile);
     if (!unchanged) return;
     const write = keys && gradeAttempt(attempt, keys, test, manualAt);
     if (!write && attempt.fields.needsGradeReview?.booleanValue)

@@ -1,5 +1,5 @@
 import { getAccessToken, type ServiceEnv } from "./google";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, firestoreRows, orderedDocuments } from "./groups";
 import type { Env } from "./auth";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -8,8 +8,41 @@ const fail = (error: string, status = 400) =>
 
 type Doc = {
   name: string;
-  fields: Record<string, { stringValue?: string; booleanValue?: boolean }>;
+  updateTime: string;
+  fields: Record<
+    string,
+    { stringValue?: string; integerValue?: string; booleanValue?: boolean }
+  >;
 };
+
+type Identity = {
+  localId: string;
+  disabled?: boolean;
+  email?: string;
+  validSince?: string;
+};
+async function identities(response: Response) {
+  if (!response.ok) return;
+  const data = (await response.json().catch(() => null)) as {
+    users?: Identity[];
+  } | null;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return;
+  const users = data.users ?? [];
+  if (
+    !Array.isArray(users) ||
+    users.some(
+      (user) =>
+        !user?.localId ||
+        (user.disabled !== undefined && typeof user.disabled !== "boolean") ||
+        (user.validSince !== undefined &&
+          (typeof user.validSince !== "string" ||
+            !/^\d+$/.test(user.validSince) ||
+            !Number.isSafeInteger(Number(user.validSince)))),
+    )
+  )
+    return;
+  return users;
+}
 
 export async function handleUsers(request: Request, env: Env & ServiceEnv) {
   const project = env.VITE_FIREBASE_PROJECT_ID;
@@ -45,8 +78,10 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
           name: document.fields.name?.stringValue ?? "",
           login: document.fields.login?.stringValue ?? "",
           role,
-          blocked: false,
+          blocked: document.fields.blocked?.booleanValue === true,
+          needsSync: false,
           unavailable: true,
+          validSince: "0",
         },
       ];
     });
@@ -58,14 +93,15 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
         localId: batch.map((u) => u.uid),
       });
       if (!lookup.ok) return fail("Akkauntlarni tekshirib bo‘lmadi.", 503);
-      const data = (await lookup.json()) as {
-        users?: { localId: string; email?: string; disabled?: boolean }[];
-      };
-      const accounts = new Map(data.users?.map((a) => [a.localId, a]));
+      const data = await identities(lookup);
+      if (!data) return fail("Akkauntlarni tekshirib bo‘lmadi.", 503);
+      const accounts = new Map(data.map((a) => [a.localId, a]));
       for (const user of batch) {
         const account = accounts.get(user.uid);
         if (!account) continue;
         user.unavailable = false;
+        user.validSince = account.validSince ?? "0";
+        user.needsSync = user.blocked !== (account.disabled === true);
         user.blocked = account.disabled === true;
         if (user.role === "teacher") user.login = account.email ?? "";
       }
@@ -79,59 +115,137 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
   const body = (await request.json().catch(() => null)) as {
     uid?: unknown;
     action?: unknown;
+    validSince?: unknown;
   } | null;
   const uid = typeof body?.uid === "string" ? body.uid : "";
   const action = body?.action;
   if (
     !/^[A-Za-z0-9]{1,128}$/.test(uid) ||
-    (action !== "block" && action !== "unblock" && action !== "password")
+    (action !== "block" &&
+      action !== "unblock" &&
+      action !== "password" &&
+      action !== "sync")
   ) {
     return fail("So'rov noto'g'ri");
   }
 
-  const found = await firestore(env, "batchGet", {
-    documents: [`${root}/users/${uid}`],
-  });
-  if (!found.ok) throw new Error("Firestore o'qilmadi");
-  const [row] = (await found.json()) as { found?: Doc }[];
+  const path = root + "/users/" + uid;
+  const profile = async () => {
+    const rows = await firestore(env, "batchGet", { documents: [path] })
+      .then(firestoreRows<{ found?: Doc; missing?: string }>)
+      .catch(() => []);
+    return orderedDocuments([path], rows)?.[0];
+  };
+  const row = await profile();
+  if (!row) return fail("Profilni tekshirib bo‘lmadi.", 503);
   const role = row.found?.fields.role?.stringValue;
   if (role !== "teacher" && role !== "student") {
     return fail("Foydalanuvchi topilmadi", 404);
   }
 
-  const password =
-    action === "password"
-      ? Array.from(
-          crypto.getRandomValues(new Uint8Array(10)),
-          (b) => ALPHABET[b % 32],
-        ).join("")
-      : undefined;
-
-  const updated = await identity(
-    "update",
-    password
-      ? { localId: uid, password }
-      : { localId: uid, disableUser: action === "block" },
-  );
-  if (!updated.ok) return fail("Bajarilmadi", 500);
-  if (password)
+  if (action === "password") {
+    const password = Array.from(
+      crypto.getRandomValues(new Uint8Array(10)),
+      (b) => ALPHABET[b % 32],
+    ).join("");
+    const updated = await identity("update", { localId: uid, password });
+    if (!updated.ok) return fail("Bajarilmadi", 500);
     return Response.json(
       { password },
       { headers: { "Cache-Control": "no-store" } },
     );
+  }
 
-  const saved = await firestore(env, "commit", {
-    writes: [
-      {
-        update: {
-          name: `${root}/users/${uid}`,
-          fields: { blocked: { booleanValue: action === "block" } },
+  const uncertain = () =>
+    fail("Amal tasdiqlanmadi. Ro‘yxatni yangilab tekshiring.", 503);
+  async function lookup() {
+    const users = await identity("lookup", { localId: [uid] })
+      .then(identities)
+      .catch(() => undefined);
+    if (
+      !users ||
+      users.length > 1 ||
+      (users.length && users[0].localId !== uid)
+    )
+      return;
+    return users[0] ?? null;
+  }
+  let account = await lookup();
+  if (account === null) return fail("Akkaunt topilmadi.", 404);
+  if (!account) return uncertain();
+  const blocked =
+    action === "sync" ? account.disabled === true : action === "block";
+  if ((account.disabled === true) !== blocked) {
+    if (
+      body?.validSince !== undefined &&
+      body.validSince !== (account.validSince ?? "0")
+    )
+      return fail("Akkaunt o‘zgardi. Yangilangan holatni tekshiring.", 409);
+    // Auth uses whole seconds. Invalidate even a sign-in in the block second.
+    const floor = Math.max(
+      Number(account.validSince ?? 0),
+      Math.floor(Date.now() / 1000) + (blocked ? 1 : 0),
+    );
+    await identity("update", {
+      localId: uid,
+      disableUser: blocked,
+      validSince: String(floor),
+    }).catch(() => null);
+    // A lost update reply is ambiguous. Confirm both state and revocation.
+    account = await lookup();
+    if (
+      !account ||
+      (account.disabled === true) !== blocked ||
+      Number(account.validSince ?? 0) < floor
+    )
+      return uncertain();
+  }
+
+  // Auth is authoritative. The profile is a notification and a transaction
+  // fence for requests that passed authentication before the change.
+  const since = account.validSince ?? "0";
+  let current = row.found;
+  for (
+    let i = 0;
+    i < 2 && current?.updateTime && current.fields.role?.stringValue === role;
+    i++
+  ) {
+    if (
+      current.fields.blocked?.booleanValue === blocked &&
+      current.fields.sessionFloor?.integerValue === since
+    )
+      return Response.json({ ok: true, blocked });
+    if (Number(current.fields.sessionFloor?.integerValue ?? 0) > Number(since))
+      break;
+    const saved = await firestore(env, "commit", {
+      writes: [
+        {
+          update: {
+            name: path,
+            fields: {
+              blocked: { booleanValue: blocked },
+              sessionFloor: { integerValue: since },
+            },
+          },
+          updateMask: { fieldPaths: ["blocked", "sessionFloor"] },
+          currentDocument: { updateTime: current.updateTime },
         },
-        updateMask: { fieldPaths: ["blocked"] },
-        currentDocument: { exists: true },
-      },
-    ],
+      ],
+    }).catch(() => null);
+    if (saved?.ok) return Response.json({ ok: true, blocked });
+    current = (await profile())?.found;
+    const latest = await lookup();
+    if (
+      !latest ||
+      (latest.disabled === true) !== blocked ||
+      (latest.validSince ?? "0") !== since
+    )
+      return uncertain();
+  }
+  return Response.json({
+    ok: true,
+    blocked,
+    warning:
+      "Kirish holati tasdiqlandi. Profildagi holatni yangilashni qayta sinab ko‘ring.",
   });
-  if (!saved.ok) return fail("Saqlanmadi, qayta urinib ko'ring", 500);
-  return Response.json({ ok: true });
 }

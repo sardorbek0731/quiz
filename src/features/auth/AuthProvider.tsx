@@ -13,7 +13,8 @@ const messages = {
   missing: "Profil topilmadi.",
   invalid: "Profil ma’lumotlari noto‘g‘ri. Administratorga murojaat qiling.",
   expired: "Sessiya tugadi. Tizimga qayta kiring.",
-  blocked: "Akkaunt bloklangan. Administratorga murojaat qiling.",
+  blocked:
+    "Akkaunt bloklangan. Faol test vaqti davom etadi. Blokdan chiqarilgach qayta kiring.",
 };
 
 export function AuthProvider({ children }: { children: ReactNode }) {

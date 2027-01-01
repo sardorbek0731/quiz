@@ -1,6 +1,8 @@
 import { getAccessToken, type ServiceEnv } from "./google";
 
+type AttemptSession = { path: string; time: number };
 export interface Env {
+  attemptSession?: AttemptSession;
   VITE_FIREBASE_API_KEY: string;
   VITE_FIREBASE_PROJECT_ID: string;
 }
@@ -126,7 +128,7 @@ export async function session(request: Request, env: Service) {
   )
     throw new AuthUnavailable();
   if (time < Number(user.validSince)) throw new SessionRejected("expired");
-  return { uid, token };
+  return { uid, token, time };
 }
 
 export async function getUser(
@@ -145,11 +147,37 @@ export async function getUser(
     if ([401, 403, 404].includes(profile.status)) return null;
     throw new AuthUnavailable();
   }
-  const data = await json<{ fields?: { role?: { stringValue?: string } } }>(
-    profile,
-  );
+  const data = await json<{
+    fields?: {
+      role?: { stringValue?: string };
+      sessionFloor?: { integerValue?: string };
+    };
+  }>(profile);
   if (!data.fields?.role?.stringValue) throw new AuthUnavailable();
-  return data.fields.role.stringValue === role ? { uid } : null;
+  if (data.fields.role.stringValue !== role) return null;
+  const attemptSession = {
+    path: `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${uid}`,
+    time: current.time,
+  };
+  checkAccess(attemptSession, {
+    name: attemptSession.path,
+    fields: data.fields,
+  });
+  return { uid, attemptSession };
+}
+
+// Recheck the same profile inside each student write transaction.
+export function checkAccess(
+  session: AttemptSession | undefined,
+  doc?: { name: string; fields: { sessionFloor?: { integerValue?: string } } },
+) {
+  if (!session) return;
+  if (doc?.name !== session.path || !doc.fields) throw new AuthUnavailable();
+  const floor = doc.fields.sessionFloor;
+  if (!floor) return;
+  if (!/^\d+$/.test(floor.integerValue ?? "")) throw new AuthUnavailable();
+  if (session.time < Number(floor.integerValue))
+    throw new SessionRejected("expired");
 }
 
 export const getAdmin = (request: Request, env: Service) =>

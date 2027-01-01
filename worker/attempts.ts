@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
 import { orderedDocuments, firestore } from "./groups";
 import { memberPath, studentCommit } from "./members";
-import type { Env } from "./auth";
+import { checkAccess, type Env } from "./auth";
 import { usablePermission } from "./permissions";
 import { readRegradeBlock, regradeBlock, regradePath } from "./regradeGuard";
 import { digest, testKindOf, usageGate } from "./questionUsage";
@@ -186,6 +186,7 @@ async function createAttempt(
   const name = `${root}/attempts/${testId}_${uid}`;
   const jobName = regradePath(root, testId);
   const documents = [test.name, memberName, permissionName, name, jobName];
+  if (env.attemptSession) documents.push(env.attemptSession.path);
   if (byPermission && test.fields.results?.stringValue === "afterAll")
     documents.push(root + "/attemptChanges/" + testId);
   // Kirish yopilishidan avval boshlangan so‘rov boshqa testning tahlili
@@ -209,6 +210,8 @@ async function createAttempt(
     if (!orderedDocuments(documents, rows))
       return fail("Testni boshlashda xatolik yuz berdi.", 503);
     const get = (key: string) => rows.find((r) => r.found?.name === key)?.found;
+    if (env.attemptSession)
+      checkAccess(env.attemptSession, get(env.attemptSession.path));
     const previous = get(name),
       slot = get(permissionName);
     if (

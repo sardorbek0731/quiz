@@ -208,6 +208,7 @@ async function route(
     if (!student) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
+    env = { ...env, attemptSession: student.attemptSession };
     if (request.method === "POST")
       return startAttempt(request, env, student.uid);
     if (request.method === "PUT") return saveAnswer(request, env, student.uid);
@@ -266,7 +267,11 @@ async function route(
     if (!student) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
-    return recordLeave(request, env, student.uid);
+    return recordLeave(
+      request,
+      { ...env, attemptSession: student.attemptSession },
+      student.uid,
+    );
   }
 
   if (pathname === "/api/teacher/group" && request.method === "PATCH") {
