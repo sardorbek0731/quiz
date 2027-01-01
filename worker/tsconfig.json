@@ -6,6 +6,8 @@
     "moduleResolution": "bundler",
     "types": [],
     "strict": true,
+    "allowUnreachableCode": false,
+    "noFallthroughCasesInSwitch": true,
     "noEmit": true,
     "skipLibCheck": true,
     "noUnusedLocals": true,
