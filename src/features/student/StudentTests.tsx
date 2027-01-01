@@ -60,6 +60,7 @@ export interface StudentTest {
     | "done"
     | "missed"
     | "unopened"
+    | "unavailable"
     | "invalid";
   refreshInMs?: number;
 }
@@ -71,6 +72,8 @@ const labels = {
   done: "Yakunlangan",
   missed: "Qatnashmagan",
   unopened: "Test ochilmagan",
+  unavailable:
+    "Urinish ma’lumotlarini tekshirib bo‘lmadi. O‘qituvchiga murojaat qiling.",
   invalid: "Test jadvalini o‘qituvchi bilan aniqlashtiring",
 };
 

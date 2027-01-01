@@ -653,3 +653,52 @@ for (const mode of ["manual", "afterClose", "afterAll"]) {
     },
   );
 }
+
+for (const field of ["studentId", "testId", "teacherId", "identity"]) {
+  test(
+    "one attempt with invalid " +
+      field +
+      " cannot hide the other tests or offer controls",
+    async (t) => {
+      const f = await fixture(t);
+      const other = await f.make("fixed");
+      await ok(await f.start(f.id));
+      const sheet = f.db.get("attempts/" + f.id + "_a").fields;
+      if (field === "identity") {
+        delete sheet.attemptId;
+        delete sheet.startedAt;
+      } else sheet[field] = str("other");
+      const { tests } = await dashboard();
+      assert.equal(tests?.length, 2);
+      assert.equal(tests.find((test) => test.id === other).state, "open");
+      const bad = tests.find((test) => test.id === f.id);
+      assert.equal(bad.state, "unavailable");
+      assert.equal(bad.attemptId, undefined);
+      assert.equal(bad.windowId, undefined);
+      assert.equal(bad.notices, undefined);
+    },
+  );
+}
+test("the dashboard does not load answer bodies or question order for each attempt", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.start(f.id));
+  const send = globalThis.fetch;
+  let checked = 0;
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (url.endsWith(":batchGet")) {
+      const body = JSON.parse(init.body);
+      if (body.documents.some((p) => p.includes("/attempts/"))) {
+        checked++;
+        assert.ok(body.mask?.fieldPaths.includes("attemptId"));
+        assert.ok(
+          !body.mask.fieldPaths.some((k) =>
+            ["answers", "order", "answerRevisions", "reason"].includes(k),
+          ),
+        );
+      }
+    }
+    return send(url, init);
+  });
+  assert.equal((await dashboard()).tests?.[0].state, "resume");
+  assert.equal(checked, 1);
+});

@@ -1,9 +1,9 @@
 import { effectiveTest, snapshotTime } from "./releaseRounds";
 import { resultNotices } from "./resultViews";
 import { usablePermission } from "./permissions";
-import { attemptIdOf } from "./attemptId";
+import { belongsTo, readAttemptId } from "./attemptId";
 import { isReleased } from "./resultRelease";
-import { gradeRequirements, scorePolicyOf } from "./grades";
+import { gradeRequirements, historyGradeFields, scorePolicyOf } from "./grades";
 import { analysisModeOf } from "./analysisPolicy";
 import { digest, testKindOf } from "./questionUsage";
 import type { ServiceEnv } from "./google";
@@ -13,6 +13,7 @@ import type { GradeDoc as Doc } from "./grades";
 import type { Env } from "./auth";
 import {
   attemptDeadline,
+  attemptTimingFields,
   entryWindow,
   finalizing,
   gradingTime,
@@ -119,12 +120,24 @@ async function testsForGroups(
   const tests = lists.flat();
   if (!tests.length) return [];
 
-  // Barcha urinish va ruxsatlar bitta so'rovda o'qiladi
+  // Ro‘yxatda tanlangan javoblar, savol tartibi va ruxsat sababi kerak emas.
   const docs = await readMany(
     tests.flatMap((t) => [
       `attempts/${t.id}_${uid}`,
       `permissions/${t.id}_${uid}`,
     ]),
+    [
+      ...new Set([
+        ...historyGradeFields,
+        ...attemptTimingFields,
+        "windowId",
+        "resultsRound",
+        "gradedAt",
+        "type",
+        "forAttemptId",
+        "expiresAt",
+      ]),
+    ],
   );
   const now = snapshotTime(readTime);
   const viewPaths = tests
@@ -143,7 +156,22 @@ async function testsForGroups(
 
   return Promise.all(
     tests.map(async ({ fields, updateTime, ...test }) => {
-      const attempt = docs.get(`${root}/attempts/${test.id}_${uid}`)?.fields;
+      const sheet = docs.get(`${root}/attempts/${test.id}_${uid}`);
+      const attempt = sheet?.fields;
+      const attemptId = attempt && readAttemptId(attempt);
+      if (
+        sheet &&
+        (!attempt ||
+          !attemptId ||
+          !belongsTo(attempt, test.id, uid, fields.teacherId?.stringValue) ||
+          !["active", "submitted"].includes(attempt.status?.stringValue ?? ""))
+      ) {
+        return {
+          ...test,
+          state: "unavailable" as const,
+          refreshInMs: undefined,
+        };
+      }
       const window = entryWindow(fields, now);
       const permission =
         window === "invalid"
@@ -229,7 +257,7 @@ async function testsForGroups(
         expiresAt: permission?.expiresAt.timestampValue,
         timingMode:
           permission || attempt?.permissionId ? "full" : test.timingMode,
-        attemptId: attempt ? attemptIdOf(attempt) : undefined,
+        attemptId,
         windowId:
           state === "resume" ? attempt?.windowId?.stringValue : undefined,
       };
