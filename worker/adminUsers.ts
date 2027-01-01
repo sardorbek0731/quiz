@@ -1,8 +1,8 @@
 import { getAccessToken, type ServiceEnv } from "./google";
 import { firestore, firestoreRows, orderedDocuments } from "./groups";
+import { issueReset } from "./passwordReset";
 import type { Env } from "./auth";
 
-const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 
@@ -44,7 +44,11 @@ async function identities(response: Response) {
   return users;
 }
 
-export async function handleUsers(request: Request, env: Env & ServiceEnv) {
+export async function handleUsers(
+  request: Request,
+  env: Env & ServiceEnv,
+  authenticatedAt?: number,
+) {
   const project = env.VITE_FIREBASE_PROJECT_ID;
   const root = `projects/${project}/databases/(default)/documents`;
 
@@ -74,6 +78,10 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
       if (!document || (role !== "teacher" && role !== "student")) return [];
       return [
         {
+          revision: document.updateTime,
+          resetRequested:
+            Number(document.fields.resetRequestedAt?.integerValue) >
+            Date.now() - 86400000,
           uid: document.name.split("/").pop()!,
           name: document.fields.name?.stringValue ?? "",
           login: document.fields.login?.stringValue ?? "",
@@ -115,6 +123,8 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
   const body = (await request.json().catch(() => null)) as {
     uid?: unknown;
     action?: unknown;
+    revision?: unknown;
+    login?: unknown;
     validSince?: unknown;
   } | null;
   const uid = typeof body?.uid === "string" ? body.uid : "";
@@ -123,7 +133,7 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
     !/^[A-Za-z0-9]{1,128}$/.test(uid) ||
     (action !== "block" &&
       action !== "unblock" &&
-      action !== "password" &&
+      action !== "issueReset" &&
       action !== "sync")
   ) {
     return fail("So'rov noto'g'ri");
@@ -143,17 +153,14 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
     return fail("Foydalanuvchi topilmadi", 404);
   }
 
-  if (action === "password") {
-    const password = Array.from(
-      crypto.getRandomValues(new Uint8Array(10)),
-      (b) => ALPHABET[b % 32],
-    ).join("");
-    const updated = await identity("update", { localId: uid, password });
-    if (!updated.ok) return fail("Bajarilmadi", 500);
-    return Response.json(
-      { password },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+  if (action === "issueReset") {
+    if (!authenticatedAt || Math.abs(Date.now() / 1000 - authenticatedAt) > 300)
+      return fail(
+        "Kodni olish uchun administrator hisobiga qayta kiring.",
+        403,
+      );
+    if (!row.found?.updateTime || row.found.updateTime !== body?.revision)
+      return fail("Profil o‘zgardi. Ro‘yxatni yangilang.", 409);
   }
 
   const uncertain = () =>
@@ -173,6 +180,11 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
   let account = await lookup();
   if (account === null) return fail("Akkaunt topilmadi.", 404);
   if (!account) return uncertain();
+  if (action === "issueReset") {
+    if (!row.found || !body || body.validSince !== (account.validSince ?? "0"))
+      return fail("Akkaunt o‘zgardi. Ro‘yxatni yangilang.", 409);
+    return issueReset(env, row.found, account, body.login, lookup);
+  }
   const blocked =
     action === "sync" ? account.disabled === true : action === "block";
   if ((account.disabled === true) !== blocked) {

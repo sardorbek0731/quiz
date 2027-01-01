@@ -4,7 +4,6 @@ import { checkAccess, type Env } from "./auth";
 import type { GradeDoc } from "./grades";
 import { revokeGroupPermissions } from "./permissions";
 
-const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 
@@ -192,7 +191,7 @@ export async function handleMembers(
   const action = body?.action;
   if (
     !/^[A-Za-z0-9]{1,128}$/.test(uid) ||
-    (action !== "approve" && action !== "remove" && action !== "password")
+    (action !== "approve" && action !== "remove" && action !== "requestReset")
   ) {
     return fail("So'rov noto'g'ri");
   }
@@ -201,47 +200,13 @@ export async function handleMembers(
     fail("A’zolik o‘zgardi. Ro‘yxatni yangilab, qayta tekshiring.", 409);
   const revision = body?.revision;
   if (typeof revision !== "string" || !revision) return stale();
-  if (action === "password") {
-    const target = await read(`groups/${groupId}/members/${uid}`);
-    if (target?.fields.status.stringValue !== "approved")
-      return fail("O'quvchi topilmadi", 404);
-
-    if (target.updateTime !== revision) return stale();
-    const password = Array.from(
-      crypto.getRandomValues(new Uint8Array(10)),
-      (b) => ALPHABET[b % 32],
-    ).join("");
-
-    const updated = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/projects/${project}/accounts:update`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${await getAccessToken(env)}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ localId: uid, password }),
-      },
-    );
-    if (!updated.ok) return fail("Parol yangilanmadi", 500);
-    return Response.json({ password });
-  }
-
   const member = `${root}/groups/${groupId}/members/${uid}`;
-  const change =
-    action === "approve"
-      ? {
-          update: {
-            name: member,
-            fields: { status: { stringValue: "approved" } },
-          },
-          updateMask: { fieldPaths: ["status"] },
-          currentDocument: { exists: true },
-        }
-      : { delete: member, currentDocument: { exists: true } };
 
+  const documents = [member, root + "/groups/" + groupId];
+  const profile = root + "/users/" + uid;
+  if (action === "requestReset") documents.push(profile);
   const membership = await firestore(env, "batchGet", {
-    documents: [member, root + "/groups/" + groupId],
+    documents,
     newTransaction: { readWrite: {} },
   });
   if (!membership.ok) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
@@ -253,7 +218,7 @@ export async function handleMembers(
   if (!transaction) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
   let committed = false;
   try {
-    if (!orderedDocuments([member, root + "/groups/" + groupId], rows))
+    if (!orderedDocuments(documents, rows))
       return fail("A’zolikni tekshirib bo‘lmadi.", 503);
     const get = (name: string) =>
       rows.find((row) => row.found?.name === name)?.found;
@@ -265,6 +230,39 @@ export async function handleMembers(
     )
       return fail("O‘quvchi topilmadi.", 404);
     if (target.updateTime !== revision) return stale();
+    if (action === "requestReset") {
+      const user = get(profile);
+      if (
+        target.fields.status?.stringValue !== "approved" ||
+        user?.fields.role?.stringValue !== "student" ||
+        !user.fields.login?.stringValue ||
+        user.fields.login.stringValue !== target.fields.login?.stringValue
+      )
+        return fail("Tasdiqlangan o‘quvchi topilmadi.", 404);
+      // One notification per student, even across multiple teachers.
+      const now = Date.now();
+      if (Number(user.fields.resetRequestedAt?.integerValue) > now - 86400000)
+        return Response.json({ ok: true });
+      const saved = await firestore(env, "commit", {
+        transaction,
+        writes: [
+          {
+            update: {
+              name: profile,
+              fields: { resetRequestedAt: { integerValue: String(now) } },
+            },
+            updateMask: { fieldPaths: ["resetRequestedAt"] },
+            currentDocument: { exists: true },
+          },
+        ],
+      });
+      committed = saved.ok;
+      return committed
+        ? Response.json({ ok: true })
+        : saved.status === 409
+          ? stale()
+          : fail("So‘rov saqlanmadi.", 503);
+    }
     // Eski a’zolikdan qolgan ruxsatlar yangi arizaga o‘tmasin.
     // Takroriy tasdiqdan keyin berilgan yangi ruxsatlar saqlanadi.
     if (action === "approve") {
@@ -272,6 +270,17 @@ export async function handleMembers(
       if (status === "approved") return Response.json({ ok: true });
       if (status !== "pending") return fail("Ariza topilmadi.", 404);
     }
+    const change =
+      action === "approve"
+        ? {
+            update: {
+              name: member,
+              fields: { status: { stringValue: "approved" } },
+            },
+            updateMask: { fieldPaths: ["status"] },
+            currentDocument: { exists: true },
+          }
+        : { delete: member, currentDocument: { exists: true } };
     const revoke = await revokeGroupPermissions(
       env,
       root,

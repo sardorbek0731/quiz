@@ -68,14 +68,15 @@ test("a missing identity cannot be mistaken for an enabled account", async (t) =
   const users = await (await f.list()).json();
   assert.equal(users.find((u) => u.uid === "s").unavailable, true);
 });
-test("admin changes student state, cannot modify admins, and a password reset preserves the block", async (t) => {
+test("admin changes student state, cannot modify admins, and cannot set passwords directly", async (t) => {
   const f = fixture(t);
   assert.equal((await f.update("admin", "block")).status, 404);
   assert.equal((await f.update("s", "unblock")).status, 200);
   assert.equal(f.accounts.get("s").disabled, false);
   assert.equal((await f.update("s", "block")).status, 200);
   const reset = await f.update("s", "password");
-  assert.equal((await reset.json()).password.length, 10);
+  assert.equal(reset.status, 400);
+  assert.equal((await reset.json()).password, undefined);
   assert.equal(f.accounts.get("s").disabled, true);
   assert.equal(f.db.get("users/s").fields.blocked.booleanValue, true);
 });

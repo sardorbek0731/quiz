@@ -8,6 +8,8 @@ interface User {
   role: "teacher" | "student";
   blocked: boolean;
   validSince: string;
+  revision: string;
+  resetRequested: boolean;
   needsSync: boolean;
   unavailable: boolean;
 }
@@ -18,6 +20,21 @@ export function UserList() {
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [message, setMessage] = useState("");
+  const [issued, setIssued] = useState<{ login: string; code: string } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!issued) return;
+    const hide = () => setIssued(null);
+    const timer = setTimeout(hide, 60000);
+    window.addEventListener("pagehide", hide);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pagehide", hide);
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, [issued]);
 
   useEffect(() => {
     let active = true;
@@ -43,20 +60,23 @@ export function UserList() {
 
   async function change(
     user: User,
-    action: "block" | "unblock" | "password" | "sync",
+    action: "block" | "unblock" | "issueReset" | "sync",
   ) {
     const label = {
       sync: "profildagi holatni yangilash",
       block: "bloklash",
       unblock: "blokdan chiqarish",
-      password: "parolni tiklash",
+      issueReset: "bir martalik tiklash kodini olish",
     }[action];
     if (
       !confirm(
-        `${user.name} (${user.login}) uchun ${label} amalini tasdiqlaysizmi?${action === "block" && user.role === "student" ? "\nFaol test vaqti to‘xtamaydi. Saqlangan javoblar qoladi." : ""}`,
+        action === "issueReset"
+          ? `${user.name} (${user.login}) shaxsini mustaqil tekshirdingizmi? Kodni faqat akkaunt egasiga bering.`
+          : `${user.name} (${user.login}) uchun ${label} amalini tasdiqlaysizmi?${action === "block" && user.role === "student" ? "\nFaol test vaqti to‘xtamaydi. Saqlangan javoblar qoladi." : ""}`,
       )
     )
       return;
+    setIssued(null);
     setBusy(true);
     setMessage("");
     try {
@@ -67,13 +87,22 @@ export function UserList() {
           uid: user.uid,
           action,
           validSince: user.validSince,
+          ...(action === "issueReset" && {
+            login: user.login,
+            revision: user.revision,
+          }),
         }),
       });
       const data = await response.json();
       if (!response.ok) setMessage(data.error ?? "Amal tasdiqlanmadi.");
       else if (data.warning) setMessage(data.warning);
-      else if (action === "password") {
-        setMessage(`${user.name} uchun yangi parol: ${data.password}`);
+      else if (action === "issueReset") {
+        if (document.visibilityState === "visible")
+          setIssued({ login: user.login, code: data.code });
+        else
+          setMessage(
+            "Sahifa berkitilgani sababli kod yashirildi. Bir daqiqadan so‘ng yangi kod oling.",
+          );
       }
     } catch {
       setMessage("Amal tasdiqlanmadi. Yangilangan holatni tekshiring.");
@@ -92,6 +121,26 @@ export function UserList() {
   return (
     <div>
       {retry}
+      <button
+        disabled={busy}
+        onClick={() => {
+          setIssued(null);
+          setBusy(true);
+          setVersion((v) => v + 1);
+        }}
+      >
+        Ro‘yxatni yangilash
+      </button>
+      {issued && (
+        <div role="status">
+          <p>
+            {issued.login} uchun bir martalik kod. Faqat akkaunt egasiga shaxsan
+            bering. Kod ekrandan 60 soniyada yashiriladi.
+          </p>
+          <code>{issued.code}</code>{" "}
+          <button onClick={() => setIssued(null)}>Yashirish</button>
+        </div>
+      )}
       {message && <p>{message}</p>}
       {(["teacher", "student"] as const).map((role) => {
         const list = users.filter((u) => u.role === role);
@@ -104,6 +153,7 @@ export function UserList() {
             <ul>
               {list.map((user) => (
                 <li key={user.uid}>
+                  {user.resetRequested && <strong>Tiklash so‘ralgan · </strong>}
                   {user.name} {user.login && `(${user.login})`}
                   {user.unavailable
                     ? ", akkaunt topilmadi"
@@ -125,10 +175,12 @@ export function UserList() {
                     {user.blocked ? "Blokdan chiqarish" : "Bloklash"}
                   </button>
                   <button
-                    disabled={busy || user.unavailable || !!loadError}
-                    onClick={() => change(user, "password")}
+                    disabled={
+                      busy || user.unavailable || user.blocked || !!loadError
+                    }
+                    onClick={() => change(user, "issueReset")}
                   >
-                    Parolni tiklash
+                    Tiklash kodini olish
                   </button>
                 </li>
               ))}

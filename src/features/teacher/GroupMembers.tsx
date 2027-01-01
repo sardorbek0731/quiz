@@ -21,7 +21,6 @@ export function GroupMembers({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [newPassword, setNewPassword] = useState("");
   const url = `/api/teacher/members?groupId=${groupId}`;
 
   useEffect(() => {
@@ -45,12 +44,12 @@ export function GroupMembers({
 
   async function change(
     member: Member,
-    action: "approve" | "remove" | "password",
+    action: "approve" | "remove" | "requestReset",
   ) {
     if (
-      action === "password" &&
+      action === "requestReset" &&
       !confirm(
-        `${groupLabel}\n${member.name} (${member.login}) uchun yangi parol yaratilsinmi?`,
+        `${groupLabel}\n${member.name} (${member.login}) uchun administratorga parolni tiklash so‘rovi yuborilsinmi?`,
       )
     ) {
       return;
@@ -58,7 +57,6 @@ export function GroupMembers({
     setBusy(true);
     setError("");
     setMessage("");
-    setNewPassword("");
     try {
       const response = await api(url, {
         method: "POST",
@@ -72,9 +70,10 @@ export function GroupMembers({
       if (response.status === 409)
         setMessage("A’zolik o‘zgardi. Yangilangan ro‘yxatni tekshiring.");
       else if (!response.ok) throw new Error();
-      else if (action === "password") {
-        const data = (await response.json()) as { password: string };
-        setNewPassword(`${member.login} uchun yangi parol: ${data.password}`);
+      else if (action === "requestReset") {
+        setMessage(
+          "So‘rov administratorga yuborildi. O‘quvchi administratorga shaxsan murojaat qilsin.",
+        );
       }
     } catch {
       setMessage("Amal tasdiqlanmadi. Ro‘yxatni tekshiring.");
@@ -90,7 +89,6 @@ export function GroupMembers({
       </button>
       {error && <p>{error}</p>}
       {message && <p role="alert">{message}</p>}
-      {newPassword && <p>{newPassword}</p>}
       {!members && !error && <p>Yuklanmoqda...</p>}
       {members?.length === 0 && <p>Hozircha o'quvchi yo'q</p>}
       <ul>
@@ -117,9 +115,9 @@ export function GroupMembers({
                 ✅{" "}
                 <button
                   disabled={busy}
-                  onClick={() => change(member, "password")}
+                  onClick={() => change(member, "requestReset")}
                 >
-                  Parolni tiklash
+                  Tiklashni so‘rash
                 </button>
                 <button
                   disabled={busy}

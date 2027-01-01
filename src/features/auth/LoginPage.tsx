@@ -1,3 +1,4 @@
+import { PasswordRecovery } from "./PasswordRecovery";
 import { signInAddress, loginError } from "../../shared/identity";
 import { useActionState } from "react";
 import { signInWithEmailAndPassword } from "firebase/auth";
@@ -28,25 +29,30 @@ export function LoginPage() {
   });
 
   return (
-    <form action={formAction}>
-      <h1>Kirish</h1>
-      <input
-        name="email"
-        defaultValue={value}
-        autoComplete="username"
-        placeholder="Email yoki login"
-        required
-      />
-      <input
-        name="password"
-        type="password"
-        autoComplete="current-password"
-        placeholder="Parol"
-        required
-      />
-      <button disabled={pending}>{pending ? "Kutilmoqda..." : "Kirish"}</button>
-      {error && <p>{error}</p>}
-      <Link to="/register">Ro'yxatdan o'tish</Link>
-    </form>
+    <>
+      <form action={formAction}>
+        <h1>Kirish</h1>
+        <input
+          name="email"
+          defaultValue={value}
+          autoComplete="username"
+          placeholder="Email yoki login"
+          required
+        />
+        <input
+          name="password"
+          type="password"
+          autoComplete="current-password"
+          placeholder="Parol"
+          required
+        />
+        <button disabled={pending}>
+          {pending ? "Kutilmoqda..." : "Kirish"}
+        </button>
+        {error && <p>{error}</p>}
+        <Link to="/register">Ro'yxatdan o'tish</Link>
+      </form>
+      <PasswordRecovery />
+    </>
   );
 }

@@ -627,7 +627,7 @@ test("a decision on a previous application cannot approve or delete the new one"
     assert.equal((await f.change(action, revision)).status, 409);
   assert.equal(f.db.get(f.member).fields.status.stringValue, "pending");
   await ok(await f.change("approve"));
-  assert.equal((await f.change("password", revision)).status, 409);
+  assert.equal((await f.change("requestReset", revision)).status, 409);
   assert.equal((await f.change("remove", revision)).status, 409);
   assert.equal(f.db.get(f.member).fields.status.stringValue, "approved");
 });

@@ -283,10 +283,11 @@ async function route(
   }
 
   if (pathname === "/api/admin/users") {
-    if (!(await getAdmin(request, env))) {
+    const admin = await getAdmin(request, env);
+    if (!admin) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
-    return handleUsers(request, env);
+    return handleUsers(request, env, admin.attemptSession.time);
   }
 
   if (pathname === "/api/teacher/key") {
