@@ -1,8 +1,7 @@
-import { leaveEvent } from "./quiz.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
-import { ok, setup, req, minute } from "./quiz.mjs";
+import { ok, setup, req, minute, leaveEvent } from "./quiz.mjs";
 import { env } from "./firestore.mjs";
 import { testWindow } from "../src/features/student/testWindow.ts";
 import { studentEntry } from "../src/features/student/studentEntry.ts";
@@ -324,6 +323,128 @@ test("leave tracking stops at the work deadline even before grading", async (t) 
   f.at("10:40");
   assert.equal((await f.leave(f.original, 1)).status, 410);
 });
+
+test("delayed actions from both windows of a completed attempt cannot affect a live retake", async (t) => {
+  const f = await session(t);
+  const last = crypto.randomUUID();
+  await ok(await f.resume(last));
+  await ok(await f.leave(last));
+  await ok(await f.finish(last));
+  await ok(await f.retake(f.id, "a"));
+
+  const preview = await ok(await f.start(f.id, "a", "&preview=1"));
+  const current = crypto.randomUUID();
+  const start = req(f.id);
+  start.headers.set("X-Start-Request", crypto.randomUUID());
+  start.headers.set("X-Start-Revision", preview.startRevision);
+  start.headers.set("X-Attempt-Window", current);
+  const next = await ok(await startAttempt(start, env, "a"));
+  assert.notEqual(next.attemptId, f.attempt.attemptId);
+  const send = (method, body, query = "") => {
+    const r = req(f.id, body, method, query, next.attemptId);
+    r.headers.set("X-Attempt-Window", current);
+    return r;
+  };
+  const questionId = next.questions[0].id;
+  const changeId = crypto.randomUUID();
+  await ok(
+    await saveAnswer(
+      send("PUT", {
+        questionId,
+        optionIds: ["b"],
+        baseRevision: null,
+        changeId,
+      }),
+      env,
+      "a",
+    ),
+  );
+  await ok(await recordLeave(leaveEvent(send("POST")), env, "a"));
+  const before = structuredClone(f.doc());
+  const flags = () =>
+    [f.attempt, next].map(({ attemptId }) =>
+      f.db.get("attemptFlags/" + f.id + "_a_" + attemptId),
+    );
+  const counts = structuredClone(flags());
+  assert.deepEqual(
+    counts.map((doc) => doc.fields.leaves.integerValue),
+    ["1", "1"],
+  );
+  for (const w of [f.original, last, current]) {
+    // Hatto oyna ID mos kelsa ham urinish ID alohida tekshiriladi.
+    for (const response of [
+      await f.sync(w),
+      await f.resume(crypto.randomUUID(), w),
+      await f.answer(w),
+      await f.finish(w),
+      await f.leave(w, 2, "exit"),
+      await f.checkFinish(crypto.randomUUID(), w),
+    ]) {
+      assert.equal(response.status, 412);
+      assert.equal((await response.json()).code, "STALE_ATTEMPT");
+    }
+  }
+  assert.equal((await f.create(true)).status, 412);
+  assert.equal((await f.create()).status, 412);
+  assert.deepEqual(f.doc(), before);
+  assert.deepEqual(flags(), counts);
+  const result = await ok(
+    await finishAttempt(
+      send("PATCH", {
+        answerRevisions: { [questionId]: changeId },
+      }),
+      env,
+      "a",
+    ),
+  );
+  assert.equal(result.attemptId, next.attemptId);
+  assert.equal(result.score, 1);
+});
+
+for (const operation of [
+  "answer",
+  "finish",
+  "leave",
+  "resume",
+  "checkFinish",
+]) {
+  test(
+    "a retake starting during an old " + operation + " stays intact",
+    async (t) => {
+      const f = await session(t);
+      const send = globalThis.fetch;
+      let snapshot;
+      let intercepted = false;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (!intercepted && url.endsWith(":commit")) {
+          intercepted = true;
+          await ok(await f.finish(f.original));
+          await ok(await f.retake(f.id, "a"));
+          const next = await ok(await f.start(f.id));
+          assert.notEqual(next.attemptId, f.attempt.attemptId);
+          snapshot = structuredClone(f.doc());
+        }
+        return send(url, init);
+      });
+      const windowId = ["resume", "checkFinish"].includes(operation)
+        ? crypto.randomUUID()
+        : f.original;
+      const response = await f[operation](windowId);
+      assert.ok(snapshot);
+      // Yozuv to‘qnashganda mijoz ayni hodisa yoki yakunlash tekshiruvini takrorlaydi.
+      const retryStatus = { leave: 409, checkFinish: 503 }[operation];
+      assert.equal(response.status, retryStatus ?? 412);
+      const final = retryStatus ? await f[operation](windowId) : response;
+      assert.equal(final.status, 412);
+      assert.equal((await final.json()).code, "STALE_ATTEMPT");
+      assert.deepEqual(f.doc(), snapshot);
+      assert.equal(
+        f.db.get("attemptFlags/" + f.id + "_a_" + f.attempt.attemptId),
+        undefined,
+      );
+    },
+  );
+}
 
 test("concurrent deliveries and a retry count a single exit", async (t) => {
   const f = await session(t);
