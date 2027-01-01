@@ -1,4 +1,11 @@
-import { AuthUnavailable, getAdmin, getUser, type Env } from "./auth";
+import {
+  session,
+  SessionRejected,
+  AuthUnavailable,
+  getAdmin,
+  getUser,
+  type Env,
+} from "./auth";
 import { createGroup, listGroups, updateGroup } from "./groups";
 import { type ServiceEnv } from "./google";
 import { createTeacher } from "./users";
@@ -51,6 +58,14 @@ async function route(
   env: Env & ServiceEnv & Limits,
 ): Promise<Response> {
   const { pathname, searchParams } = new URL(request.url);
+
+  if (pathname === "/api/session" && request.method === "GET") {
+    const current = await session(request, env);
+    return new Response(null, {
+      status: current ? 204 : 401,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
 
   if (pathname === "/api/health") {
     return Response.json({ ok: true });
@@ -316,6 +331,22 @@ export default {
     try {
       return await route(request, env);
     } catch (error) {
+      if (error instanceof SessionRejected)
+        return Response.json(
+          {
+            error:
+              error.reason === "blocked"
+                ? "Akkaunt bloklangan."
+                : "Tizimga qayta kiring.",
+          },
+          {
+            status: 401,
+            headers: {
+              "X-Session-State": error.reason,
+              "Cache-Control": "no-store",
+            },
+          },
+        );
       if (error instanceof AuthUnavailable)
         return Response.json(
           { error: "Kirishni tekshirib bo‘lmadi. Qayta urinib ko‘ring." },

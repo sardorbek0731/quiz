@@ -1,3 +1,4 @@
+import { bearer } from "./firestore.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env, mockFirestore } from "./firestore.mjs";
@@ -89,10 +90,10 @@ for (const status of [429, 503, 401]) {
           );
           if (login === (target === "lookup"))
             return Response.json({}, { status });
-          return Response.json({ users: [{ localId: "s" }] });
+          return Response.json({ users: [{ localId: "s", validSince: "1" }] });
         });
         const r = new Request("https://quiz.invalid/api/student/tests", {
-          headers: { Authorization: "Bearer local" },
+          headers: { Authorization: bearer("s") },
         });
         const res = await worker.fetch(r, env);
         mock.mock.restore();

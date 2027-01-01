@@ -1,3 +1,4 @@
+import { bearer } from "./firestore.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, iso, ok, req, reviewedRequest } from "./quiz.mjs";
@@ -473,14 +474,14 @@ test("schedule history route requires the owning teacher even with the correct r
   const send = globalThis.fetch;
   t.mock.method(globalThis, "fetch", (path, init) => {
     if (path.startsWith("https://identitytoolkit.googleapis.com/"))
-      return Response.json({ users: [{ localId: uid }] });
+      return Response.json({ users: [{ localId: uid, validSince: "1" }] });
     if (path.endsWith("/users/" + uid))
       return Response.json({ fields: { role: text(role) } });
     return send(path, init);
   });
   const load = () =>
     worker.fetch(
-      new Request(url, { headers: { Authorization: "Bearer local" } }),
+      new Request(url, { headers: { Authorization: bearer(uid) } }),
       env,
     );
   assert.equal((await worker.fetch(new Request(url), env)).status, 401);

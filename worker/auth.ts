@@ -1,57 +1,156 @@
+import { getAccessToken, type ServiceEnv } from "./google";
+
 export interface Env {
   VITE_FIREBASE_API_KEY: string;
   VITE_FIREBASE_PROJECT_ID: string;
 }
 
+type Service = Env & ServiceEnv;
+type Account = { localId: string; disabled?: boolean; validSince?: string };
 export class AuthUnavailable extends Error {}
-function accepted(response: Response) {
-  if (
-    response.status >= 500 ||
-    response.status === 429 ||
-    response.status === 408
-  )
-    throw new AuthUnavailable();
-  return response.ok;
+export class SessionRejected extends Error {
+  reason: "blocked" | "expired";
+  constructor(reason: "blocked" | "expired") {
+    super(reason);
+    this.reason = reason;
+  }
 }
-export async function getUser(
-  request: Request,
-  env: Env,
-  role: "admin" | "teacher" | "student",
-) {
+
+async function read(url: string, init: RequestInit) {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch {
+    throw new AuthUnavailable();
+  }
+  if (response.status >= 500 || [408, 429].includes(response.status))
+    throw new AuthUnavailable();
+  return response;
+}
+
+async function json<T>(response: Response): Promise<T> {
+  const value = await response.json().catch(() => null);
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new AuthUnavailable();
+  return value as T;
+}
+
+async function account(response: Response) {
+  const { users } = await json<{ users?: Account[] }>(response);
+  if (!Array.isArray(users) || users.length !== 1 || !users[0]?.localId)
+    throw new AuthUnavailable();
+  if (users[0].disabled) throw new SessionRejected("blocked");
+  return users[0];
+}
+
+// Only inspect claims after Firebase has verified this exact ID token.
+function authenticatedAt(token: string, uid: string) {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return;
+    const payload = JSON.parse(
+      atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")),
+    );
+    if (
+      payload.sub === uid &&
+      Number.isSafeInteger(payload.auth_time) &&
+      payload.auth_time > 0
+    )
+      return payload.auth_time as number;
+  } catch {
+    return;
+  }
+}
+
+export async function session(request: Request, env: Service) {
   const header = request.headers.get("Authorization");
   if (!header?.startsWith("Bearer ")) return null;
   const token = header.slice(7);
-
-  // 1. Token haqiqiymi?
-  const lookup = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${env.VITE_FIREBASE_API_KEY}`,
+  if (!token) return null;
+  const base = "https://identitytoolkit.googleapis.com/v1/";
+  const lookup = await read(
+    base + "accounts:lookup?key=" + env.VITE_FIREBASE_API_KEY,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ idToken: token }),
     },
   );
-  if (!accepted(lookup)) return null;
+  if (!lookup.ok) {
+    if (lookup.status === 400) {
+      const data = await json<{ error?: { message?: string } }>(lookup);
+      const reason = data.error?.message;
+      if (reason === "USER_DISABLED") throw new SessionRejected("blocked");
+      if (
+        ["TOKEN_EXPIRED", "INVALID_ID_TOKEN", "USER_NOT_FOUND"].includes(
+          reason ?? "",
+        )
+      )
+        throw new SessionRejected("expired");
+    }
+    if (lookup.status === 401) return null;
+    throw new AuthUnavailable();
+  }
+  let user = await account(lookup);
+  const uid = user.localId;
+  const time = authenticatedAt(token, uid);
+  if (!time) return null;
 
-  const { users } = (await lookup.json()) as {
-    users?: { localId: string; disabled?: boolean }[];
-  };
-  const uid = users?.[0]?.localId;
-  if (!uid || users?.[0]?.disabled) return null;
-
-  // 2. Roli mos keladimi?
-  const profile = await fetch(
-    `https://firestore.googleapis.com/v1/projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${uid}`,
-    { headers: { Authorization: `Bearer ${token}` } },
-  );
-  if (!accepted(profile)) return null;
-
-  const data = (await profile.json()) as {
-    fields?: { role?: { stringValue?: string } };
-  };
-
-  return data.fields?.role?.stringValue === role ? { uid } : null;
+  // Some client lookups omit account metadata. Never assume a missing
+  // revocation timestamp means the session is still valid.
+  if (user.validSince == null) {
+    const access = await getAccessToken(env).catch(() => null);
+    if (!access) throw new AuthUnavailable();
+    const admin = await read(
+      base + "projects/" + env.VITE_FIREBASE_PROJECT_ID + "/accounts:lookup",
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + access,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ localId: [uid] }),
+      },
+    );
+    if (!admin.ok) throw new AuthUnavailable();
+    user = await account(admin);
+    if (user.localId !== uid) throw new AuthUnavailable();
+  }
+  if (
+    typeof user.validSince !== "string" ||
+    !/^\d+$/.test(user.validSince) ||
+    !Number.isSafeInteger(Number(user.validSince))
+  )
+    throw new AuthUnavailable();
+  if (time < Number(user.validSince)) throw new SessionRejected("expired");
+  return { uid, token };
 }
 
-export const getAdmin = (request: Request, env: Env) =>
+export async function getUser(
+  request: Request,
+  env: Service,
+  role: "admin" | "teacher" | "student",
+) {
+  const current = await session(request, env);
+  if (!current) return null;
+  const { uid, token } = current;
+  const profile = await read(
+    `https://firestore.googleapis.com/v1/projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(uid)}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!profile.ok) {
+    if ([401, 403, 404].includes(profile.status)) return null;
+    throw new AuthUnavailable();
+  }
+  const data = await json<{ fields?: { role?: { stringValue?: string } } }>(
+    profile,
+  );
+  if (!data.fields?.role?.stringValue) throw new AuthUnavailable();
+  return data.fields.role.stringValue === role ? { uid } : null;
+}
+
+export const getAdmin = (request: Request, env: Service) =>
   getUser(request, env, "admin");

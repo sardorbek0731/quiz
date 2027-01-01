@@ -24,6 +24,16 @@ registerHooks({
   },
 });
 
+export function bearer(uid, auth_time = 100) {
+  return (
+    "Bearer test." +
+    Buffer.from(JSON.stringify({ sub: uid, auth_time, iat: 200 })).toString(
+      "base64url",
+    ) +
+    ".mock"
+  );
+}
+
 export const env = {
   VITE_FIREBASE_PROJECT_ID: "demo-quiz",
   FIREBASE_PRIVATE_KEY: "local-test-only",
