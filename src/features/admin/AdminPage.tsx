@@ -1,4 +1,4 @@
-import { useActionState, useState } from "react"; // eski react importi o'rniga
+import { useActionState, useState } from "react";
 import { UserList } from "./UserList";
 import { signOut } from "firebase/auth";
 import { api } from "../../shared/api";

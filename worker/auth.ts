@@ -3,6 +3,16 @@ export interface Env {
   VITE_FIREBASE_PROJECT_ID: string;
 }
 
+export class AuthUnavailable extends Error {}
+function accepted(response: Response) {
+  if (
+    response.status >= 500 ||
+    response.status === 429 ||
+    response.status === 408
+  )
+    throw new AuthUnavailable();
+  return response.ok;
+}
 export async function getUser(
   request: Request,
   env: Env,
@@ -21,7 +31,7 @@ export async function getUser(
       body: JSON.stringify({ idToken: token }),
     },
   );
-  if (!lookup.ok) return null;
+  if (!accepted(lookup)) return null;
 
   const { users } = (await lookup.json()) as {
     users?: { localId: string; disabled?: boolean }[];
@@ -34,7 +44,7 @@ export async function getUser(
     `https://firestore.googleapis.com/v1/projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${uid}`,
     { headers: { Authorization: `Bearer ${token}` } },
   );
-  if (!profile.ok) return null;
+  if (!accepted(profile)) return null;
 
   const data = (await profile.json()) as {
     fields?: { role?: { stringValue?: string } };

@@ -9,7 +9,7 @@ export function ProtectedRoute({ role }: { role?: Role }) {
   if (loading) return <p>Yuklanmoqda...</p>;
   if (!user) return <Navigate to="/login" replace />;
 
-  if (!profile) {
+  if (!profile || !["teacher", "student", "admin"].includes(profile.role)) {
     return (
       <div>
         <p>Profil topilmadi</p>

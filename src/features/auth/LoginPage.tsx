@@ -4,7 +4,6 @@ import { auth } from "../../shared/firebase";
 import { Link } from "react-router";
 
 async function login(_error: string, formData: FormData) {
-  // login funksiyasida email qatori o'rniga:
   const value = String(formData.get("email")).trim();
   const email = value.includes("@")
     ? value

@@ -7,25 +7,47 @@ interface User {
   login: string;
   role: "teacher" | "student";
   blocked: boolean;
+  unavailable: boolean;
 }
 
 export function UserList() {
   const [users, setUsers] = useState<User[] | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [message, setMessage] = useState("");
 
   useEffect(() => {
+    let active = true;
     api("/api/admin/users")
       .then(async (response) => {
         if (!response.ok) throw new Error();
-        setUsers(await response.json());
+        const data = await response.json();
+        if (active) {
+          setUsers(data);
+          setLoadError("");
+        }
       })
-      .catch(() => setMessage("Ro'yxatni yuklab bo'lmadi"));
+      .catch(() => {
+        if (active) setLoadError("Ro‘yxatni yuklab bo‘lmadi.");
+      });
+    return () => {
+      active = false;
+    };
   }, [version]);
 
   async function change(user: User, action: "block" | "unblock" | "password") {
-    if (!confirm(`${user.name}: amalni tasdiqlaysizmi?`)) return;
+    const label = {
+      block: "bloklash",
+      unblock: "blokdan chiqarish",
+      password: "parolni tiklash",
+    }[action];
+    if (
+      !confirm(
+        `${user.name} (${user.login}) uchun ${label} amalini tasdiqlaysizmi?`,
+      )
+    )
+      return;
     setBusy(true);
     setMessage("");
     try {
@@ -40,16 +62,23 @@ export function UserList() {
         setMessage(`${user.name} uchun yangi parol: ${data.password}`);
       }
     } catch {
-      setMessage("Amal bajarilmadi");
+      setMessage("Amal tasdiqlanmadi. Yangilangan holatni tekshiring.");
     }
     setVersion((v) => v + 1);
     setBusy(false);
   }
 
-  if (!users) return <p>{message || "Yuklanmoqda..."}</p>;
+  const retry = loadError && (
+    <p role="alert">
+      {loadError}{" "}
+      <button onClick={() => setVersion((v) => v + 1)}>Qayta urinish</button>
+    </p>
+  );
+  if (!users) return retry || <p>Yuklanmoqda...</p>;
 
   return (
     <div>
+      {retry}
       {message && <p>{message}</p>}
       {(["teacher", "student"] as const).map((role) => {
         const list = users.filter((u) => u.role === role);
@@ -63,9 +92,11 @@ export function UserList() {
               {list.map((user) => (
                 <li key={user.uid}>
                   {user.name} {user.login && `(${user.login})`}
-                  {user.blocked && ", bloklangan"}{" "}
+                  {user.unavailable
+                    ? ", akkaunt topilmadi"
+                    : user.blocked && ", bloklangan"}{" "}
                   <button
-                    disabled={busy}
+                    disabled={busy || user.unavailable || !!loadError}
                     onClick={() =>
                       change(user, user.blocked ? "unblock" : "block")
                     }
@@ -73,7 +104,7 @@ export function UserList() {
                     {user.blocked ? "Blokdan chiqarish" : "Bloklash"}
                   </button>
                   <button
-                    disabled={busy}
+                    disabled={busy || user.unavailable || !!loadError}
                     onClick={() => change(user, "password")}
                   >
                     Parolni tiklash

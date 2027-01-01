@@ -1,4 +1,4 @@
-import { getAdmin, getUser, type Env } from "./auth";
+import { AuthUnavailable, getAdmin, getUser, type Env } from "./auth";
 import { createGroup, listGroups, updateGroup } from "./groups";
 import { type ServiceEnv } from "./google";
 import { createTeacher } from "./users";
@@ -308,6 +308,11 @@ export default {
     try {
       return await route(request, env);
     } catch (error) {
+      if (error instanceof AuthUnavailable)
+        return Response.json(
+          { error: "Kirishni tekshirib bo‘lmadi. Qayta urinib ko‘ring." },
+          { status: 503 },
+        );
       console.error(error);
       return Response.json(
         { error: "Serverda xatolik yuz berdi, qayta urinib ko'ring" },

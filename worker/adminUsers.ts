@@ -1,5 +1,5 @@
 import { getAccessToken, type ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { firestore, firestoreRows } from "./groups";
 import type { Env } from "./auth";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -34,42 +34,46 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
       structuredQuery: { from: [{ collectionId: "users" }] },
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const rows = (await response.json()) as { document?: Doc }[];
+    const rows = await firestoreRows<{ document?: Doc }>(response);
 
     const users = rows.flatMap(({ document }) => {
       const role = document?.fields.role?.stringValue;
-      if (!document || role === "admin") return [];
+      if (!document || (role !== "teacher" && role !== "student")) return [];
       return [
         {
           uid: document.name.split("/").pop()!,
           name: document.fields.name?.stringValue ?? "",
           login: document.fields.login?.stringValue ?? "",
           role,
-          blocked: document.fields.blocked?.booleanValue === true,
+          blocked: false,
+          unavailable: true,
         },
       ];
     });
 
-    // O'qituvchilar email bilan kiradi, uni Authentication'dan olamiz
-    const teachers = users.filter((u) => u.role === "teacher");
-
-    for (let i = 0; i < teachers.length; i += 100) {
+    // Kirish holatini Auth belgilaydi. Profildagi nusxa yangilanmay qolgan bo‘lishi mumkin.
+    for (let i = 0; i < users.length; i += 100) {
+      const batch = users.slice(i, i + 100);
       const lookup = await identity("lookup", {
-        localId: teachers.slice(i, i + 100).map((u) => u.uid),
+        localId: batch.map((u) => u.uid),
       });
-      if (!lookup.ok) return fail("Ro'yxat olinmadi", 500);
+      if (!lookup.ok) return fail("Akkauntlarni tekshirib bo‘lmadi.", 503);
       const data = (await lookup.json()) as {
-        users?: { localId: string; email?: string }[];
+        users?: { localId: string; email?: string; disabled?: boolean }[];
       };
-      for (const account of data.users ?? []) {
-        const teacher = teachers.find((u) => u.uid === account.localId);
-        if (teacher) teacher.login = account.email ?? "";
+      const accounts = new Map(data.users?.map((a) => [a.localId, a]));
+      for (const user of batch) {
+        const account = accounts.get(user.uid);
+        if (!account) continue;
+        user.unavailable = false;
+        user.blocked = account.disabled === true;
+        if (user.role === "teacher") user.login = account.email ?? "";
       }
     }
-
-    return Response.json(users);
+    return Response.json(users, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
   }
-
   if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
 
   const body = (await request.json().catch(() => null)) as {
@@ -110,7 +114,11 @@ export async function handleUsers(request: Request, env: Env & ServiceEnv) {
       : { localId: uid, disableUser: action === "block" },
   );
   if (!updated.ok) return fail("Bajarilmadi", 500);
-  if (password) return Response.json({ password });
+  if (password)
+    return Response.json(
+      { password },
+      { headers: { "Cache-Control": "no-store" } },
+    );
 
   const saved = await firestore(env, "commit", {
     writes: [
