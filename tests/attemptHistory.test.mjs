@@ -1,3 +1,4 @@
+import { leaveEvent } from "./quiz.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
@@ -406,8 +407,19 @@ test("a teacher sees the selected sheet's order, manual time, flags, extensions 
   const q = opened.questions[0];
   for (let i = 0; i < 2; i++)
     await ok(
-      await recordLeave(req(id, undefined, "POST", "", second), env, "a"),
+      await recordLeave(
+        leaveEvent(req(id, undefined, "POST", "", second), i + 1),
+        env,
+        "a",
+      ),
     );
+  await ok(
+    await recordLeave(
+      leaveEvent(req(id, undefined, "POST", "", second), 3, "exit"),
+      env,
+      "a",
+    ),
+  );
   await ok(await f.extra(id, 6));
   await ok(await f.extra(id, 4));
   await ok(
@@ -441,6 +453,7 @@ test("a teacher sees the selected sheet's order, manual time, flags, extensions 
   const data = await ok(await detail(id, row, page.revision));
   assert.equal(data.attemptId, second);
   assert.equal(data.leaves, 2);
+  assert.equal(data.exits, 1);
   assert.equal(data.extraMinutes, 10);
   assert.equal(data.permissionReason, "Ikkinchi imkoniyat");
   assert.equal(data.permissionType, "retake");
@@ -453,6 +466,7 @@ test("a teacher sees the selected sheet's order, manual time, flags, extensions 
   assert.equal(latest.permissionReason, "Uchinchi imkoniyat");
   assert.equal(latest.extraMinutes, null);
   assert.equal(latest.leaves, null);
+  assert.equal(latest.exits, null);
   assert.equal(
     (await ok(await detail(id, page.items[2]))).permissionReason,
     undefined,

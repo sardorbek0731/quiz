@@ -76,8 +76,9 @@ export async function studentCommit(
     | Response
     | {
         attemptPath: string;
+        flagPath: string;
         fieldPaths: string[];
-        prepare: (attempt?: GradeDoc) => unknown[] | Response;
+        prepare: (attempt?: GradeDoc, flag?: GradeDoc) => unknown[] | Response;
       },
   deadline?: number,
 ) {
@@ -86,7 +87,7 @@ export async function studentCommit(
   const fieldPaths = ["status"];
   // Boshqa hujjatga yoziladigan hodisa ham ayni urinishga tegishli bo‘lsin.
   if ("attemptPath" in writes) {
-    documents.push(writes.attemptPath);
+    documents.push(writes.attemptPath, writes.flagPath);
     fieldPaths.push(...writes.fieldPaths);
   }
   const read = await firestore(env, "batchGet", {
@@ -117,7 +118,9 @@ export async function studentCommit(
         writes instanceof Response ? 503 : 412,
       );
     const withAttempt = "attemptPath" in writes;
-    const changes = withAttempt ? writes.prepare(checked[2].found) : writes;
+    const changes = withAttempt
+      ? writes.prepare(checked[2].found, checked[3].found)
+      : writes;
     // Takroriy so'rovda ham a'zolik tekshiriladi, lekin javob qayta yozilmaydi.
     if (changes instanceof Response) return changes;
     if (deadline !== undefined && Date.now() >= deadline)

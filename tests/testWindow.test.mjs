@@ -1,3 +1,4 @@
+import { leaveEvent } from "./quiz.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
@@ -107,7 +108,8 @@ async function session(t) {
     );
   const finish = (w, answerRevisions = {}) =>
     finishAttempt(request(w, { answerRevisions }, "PATCH"), env, "a");
-  const leave = (w) => recordLeave(request(w), env, "a");
+  const leave = (w, n, kind) =>
+    recordLeave(leaveEvent(request(w), n, kind), env, "a");
   const doc = () => f.db.get("attempts/" + id + "_a");
   return {
     ...f,
@@ -301,4 +303,38 @@ test("a stale dashboard can refresh the previous window only on the same device"
   assert.equal(result.data.windowId, next);
   assert.deepEqual(calls, [f.original, opened]);
   assert.equal(f.doc().fields.windowId.stringValue, next);
+});
+
+test("only distinct active window events count, including a delayed batch and explicit exit", async (t) => {
+  const f = await session(t),
+    w = f.original;
+  for (const n of [0, -1, 1.2, 1000000])
+    assert.equal((await f.leave(w, n)).status, 400);
+  assert.equal((await f.leave(w, 1, "blur")).status, 400);
+  for (const n of [1, 1, 3, 2]) await ok(await f.leave(w, n));
+  await ok(await f.leave(w, 6, "exit"));
+  await ok(await f.leave(w, 6, "exit"));
+  await ok(await f.leave(w, 5));
+  const [row] = await f.results(f.id);
+  assert.equal(row.leaves, 5);
+  assert.equal(row.exits, 1);
+});
+test("leave tracking stops at the work deadline even before grading", async (t) => {
+  const f = await session(t);
+  f.at("10:40");
+  assert.equal((await f.leave(f.original, 1)).status, 410);
+});
+
+test("concurrent deliveries and a retry count a single exit", async (t) => {
+  const f = await session(t);
+  const exit = () => f.leave(f.original, 1, "exit");
+  const responses = await Promise.all([exit(), exit()]);
+  assert.ok(responses.some((response) => response.ok));
+  assert.ok(
+    responses.every((response) => response.ok || response.status === 409),
+  );
+  await ok(await exit());
+  const [row] = await f.results(f.id);
+  assert.equal(row.leaves, 0);
+  assert.equal(row.exits, 1);
 });

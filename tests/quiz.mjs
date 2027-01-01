@@ -319,3 +319,9 @@ export async function setup(t, results, scorePolicy, analysisMode) {
       ),
   };
 }
+
+export function leaveEvent(request, sequence = 1, kind = "hidden") {
+  request.headers.set("X-Leave-Sequence", String(sequence));
+  request.headers.set("X-Leave-Kind", kind);
+  return request;
+}

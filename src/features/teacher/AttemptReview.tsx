@@ -7,6 +7,7 @@ interface Review {
   answers: Answer[] | null;
   keyVersion: number | null;
   extraMinutes: number | null;
+  exits: number | null;
   leaves: number | null;
   permissionType?: "makeup" | "retake";
   permissionReason?: string;
@@ -69,8 +70,12 @@ export function AttemptReview({
         {data.extraMinutes === null
           ? "qayd yo‘q"
           : data.extraMinutes + " daqiqa"}
-        . Oynadan chiqish —{" "}
-        {data.leaves === null ? "qayd yo‘q" : data.leaves + " marta"}.
+        . Oyna yashirilishi —{" "}
+        {data.leaves === null ? "qayd yo‘q" : data.leaves + " marta"}. «Orqaga»
+        orqali chiqish —{" "}
+        {data.exits == null ? "qayd yo‘q" : data.exits + " marta"}. Ekran
+        qulflanganda ham oyna yashirilishi mumkin. Bu hisob bahoga ta’sir
+        qilmaydi.
       </p>
       {data.permissionType && (
         <p>

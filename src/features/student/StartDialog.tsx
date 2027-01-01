@@ -254,7 +254,8 @@ export function StartDialog({
               avvalgisidan javob yubora olmaysiz.
             </li>
             <li>
-              Test oynasidan chiqishlar qayd etiladi va o‘qituvchiga ko‘rinadi.
+              Oyna yashirilishi va «Orqaga» orqali chiqishlar qayd etiladi va
+              o‘qituvchiga ko‘rinadi.
             </li>
           </ul>
         </section>

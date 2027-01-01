@@ -37,6 +37,7 @@ export interface Attempt extends StudentScores {
 }
 
 export function TakeTest({
+  tracker,
   buffer,
   attempt,
   details,
@@ -44,6 +45,7 @@ export function TakeTest({
   onStopped,
   onFinish,
 }: {
+  tracker: ReturnType<typeof import("./leaveTracker").leaveTracker>;
   buffer: ReturnType<typeof pendingAnswers>;
   attempt: Attempt;
   details: string;
@@ -288,19 +290,53 @@ export function TakeTest({
     }
   }
 
+  const counter = useRef({
+    windowId: attempt.windowId,
+    value: 0,
+    exited: false,
+  });
+  const record = useCallback(
+    (kind: "hidden" | "exit") => {
+      if (
+        stopped ||
+        !active.current ||
+        closed.current ||
+        performance.now() >= end.current
+      )
+        return;
+      const windowId = headers.current["X-Attempt-Window"];
+      if (counter.current.windowId !== windowId)
+        counter.current = { windowId, value: 0, exited: false };
+      if (counter.current.exited) return;
+      counter.current.exited = kind === "exit";
+      tracker.record({
+        testId: attempt.testId,
+        attemptId: attempt.attemptId,
+        windowId,
+        sequence: ++counter.current.value,
+        kind,
+      });
+    },
+    [attempt.testId, attempt.attemptId, stopped, tracker],
+  );
   useEffect(() => {
     if (stopped) return;
-    function onHide() {
-      if (!document.hidden) return;
-      api(`/api/student/leave?testId=${attempt.testId}`, {
-        method: "POST",
-        headers: headers.current,
-        keepalive: true,
-      }).catch(() => {});
+    let hidden = document.hidden;
+    function change() {
+      if (!hidden && document.hidden) record("hidden");
+      hidden = document.hidden;
     }
-    document.addEventListener("visibilitychange", onHide);
-    return () => document.removeEventListener("visibilitychange", onHide);
-  }, [attempt.testId, headers, stopped]);
+    function hide() {
+      if (!hidden) record("hidden");
+      hidden = true;
+    }
+    document.addEventListener("visibilitychange", change);
+    window.addEventListener("pagehide", hide, true);
+    return () => {
+      document.removeEventListener("visibilitychange", change);
+      window.removeEventListener("pagehide", hide, true);
+    };
+  }, [record, stopped]);
 
   // Shu savolning eski tasdig‘ini kutmasdan eng yangi tanlovni yuboramiz.
   const save = useCallback(
@@ -475,7 +511,10 @@ export function TakeTest({
         Saqlangan javoblar — {summary.saved}. Tasdiqlanmagan tanlovlar —{" "}
         {summary.pending}.
       </p>
-      <p>Diqqat: boshqa oynaga o'tishlar o'qituvchiga ko'rinadi.</p>
+      <p>
+        Oyna yashirilishi va «Orqaga» orqali chiqishlar o‘qituvchiga ko‘rinadi.
+        Bu hisob bahoga ta’sir qilmaydi.
+      </p>
       <p>Qolgan vaqt: {time}</p>
       {left === 0 && (
         <p role="status">
@@ -616,7 +655,13 @@ export function TakeTest({
       )}
       {finishing && !finishError && <p role="status">Test yakunlanmoqda…</p>}
       {finishError && <p role="alert">{finishError}</p>}
-      <button disabled={unsaved || submission === "sending"} onClick={onExit}>
+      <button
+        disabled={unsaved || submission === "sending"}
+        onClick={() => {
+          if (!finishing) record("exit");
+          onExit();
+        }}
+      >
         Orqaga
       </button>
     </div>

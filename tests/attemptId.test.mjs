@@ -1,3 +1,4 @@
+import { leaveEvent } from "./quiz.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
@@ -119,41 +120,46 @@ async function current(t) {
   const questionId = first.questions[0].id;
   const send = (attemptId, method = "POST", query = "", body) =>
     req(id, body, method, query, attemptId);
-  const actions = (attemptId) => ({
-    put: () =>
-      saveAnswer(
-        send(attemptId, "PUT", "", { questionId, optionIds: ["b"] }),
-        env,
-        "a",
-      ),
-    finish: () => finishAttempt(send(attemptId, "PATCH"), env, "a"),
-    leave: () => recordLeave(send(attemptId), env, "a"),
-    sync: () => startAttempt(send(attemptId, "POST", "&sync=1"), env, "a"),
-    result: () => startAttempt(send(attemptId, "POST", "&result=1"), env, "a"),
-    resume: (device = "phone") => {
-      const request = send(attemptId, "POST", "&resume=1");
-      request.headers.set("X-Device", device);
-      return startAttempt(request, env, "a");
-    },
-    extra: (timeRevision = 0, minutes = 5) =>
-      addTime(
-        send(attemptId, "POST", "&studentId=a", { minutes, timeRevision }),
-        env,
-        "owner",
-      ),
-    details: () =>
-      studentAnswers(send(attemptId, "GET", "&studentId=a"), env, "owner"),
-    grant: () =>
-      handleResults(
-        send(attemptId, "POST", "&studentId=a", {
-          action: "grant",
-          type: "retake",
-          reason: "Tuzatish",
-        }),
-        env,
-        "owner",
-      ),
-  });
+  const actions = (attemptId) => {
+    let sequence = 0;
+    return {
+      put: () =>
+        saveAnswer(
+          send(attemptId, "PUT", "", { questionId, optionIds: ["b"] }),
+          env,
+          "a",
+        ),
+      finish: () => finishAttempt(send(attemptId, "PATCH"), env, "a"),
+      leave: () =>
+        recordLeave(leaveEvent(send(attemptId), ++sequence), env, "a"),
+      sync: () => startAttempt(send(attemptId, "POST", "&sync=1"), env, "a"),
+      result: () =>
+        startAttempt(send(attemptId, "POST", "&result=1"), env, "a"),
+      resume: (device = "phone") => {
+        const request = send(attemptId, "POST", "&resume=1");
+        request.headers.set("X-Device", device);
+        return startAttempt(request, env, "a");
+      },
+      extra: (timeRevision = 0, minutes = 5) =>
+        addTime(
+          send(attemptId, "POST", "&studentId=a", { minutes, timeRevision }),
+          env,
+          "owner",
+        ),
+      details: () =>
+        studentAnswers(send(attemptId, "GET", "&studentId=a"), env, "owner"),
+      grant: () =>
+        handleResults(
+          send(attemptId, "POST", "&studentId=a", {
+            action: "grant",
+            type: "retake",
+            reason: "Tuzatish",
+          }),
+          env,
+          "owner",
+        ),
+    };
+  };
   const firstActions = actions(first.attemptId);
   const replay = () => {
     const r = req(id);

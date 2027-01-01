@@ -255,7 +255,7 @@ export async function resultRows(
         : attemptId?.startsWith("legacy-") &&
           f.startedAt.stringValue === attempt?.startedAt?.timestampValue,
     );
-    const leaves = Number(flag?.leaves.integerValue ?? 0);
+    const leaves = Number(flag?.leaves?.integerValue ?? 0);
 
     const released =
       state === "submitted"
@@ -295,6 +295,7 @@ export async function resultRows(
       permissionHistory,
       canGrant,
       leaves,
+      exits: Number(flag?.exits?.integerValue ?? 0),
       removed: member.status === "removed",
     });
   }

@@ -72,6 +72,7 @@ interface Results {
     permissionRevision?: string;
     canGrant?: Permission["type"];
     leaves: number;
+    exits: number;
     removed: boolean;
   }[];
 }
@@ -543,7 +544,8 @@ export function TestResults({
                       ? " (avval e’lon qilingan)"
                       : " (e’lon qilingan)"
                     : " (e’lon qilinmagan)")}
-              {s.leaves > 0 && `, oynadan chiqdi: ${s.leaves} marta`}{" "}
+              {s.leaves > 0 && `, oyna yashirildi: ${s.leaves} marta`}
+              {s.exits > 0 && `, «Orqaga» orqali chiqdi: ${s.exits} marta`}{" "}
               {s.finalUnavailable ? (
                 <div role="status">
                   Yakuniy ballni tekshirib bo‘lmadi. Natijalarni yangilang.

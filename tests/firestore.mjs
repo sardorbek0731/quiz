@@ -390,7 +390,7 @@ export function mockFirestore(t) {
             };
             continue;
           }
-          assert.equal(fieldPath, "leaves");
+          assert.ok(fieldPath === "leaves" || fieldPath === "exits");
           merged[fieldPath] = {
             integerValue: String(
               Number(merged[fieldPath]?.integerValue ?? 0) +

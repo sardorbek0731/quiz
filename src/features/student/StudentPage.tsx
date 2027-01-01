@@ -17,6 +17,7 @@ import { watchStudentDashboard, type StudentGroup } from "./studentDashboard";
 import { StudentResult } from "./StudentResult";
 import { TakeTest, type Attempt } from "./TakeTest";
 import { testWindow } from "./testWindow";
+import { leaveTracker } from "./leaveTracker";
 import { answerStorage, pruneAnswers } from "./answerStorage";
 import { pendingAnswers } from "./pendingAnswers";
 import { ChangePassword } from "../auth/ChangePassword";
@@ -28,6 +29,8 @@ export function StudentPage() {
 
 function StudentSession({ uid }: { uid: string }) {
   const [access] = useState(() => testWindow(uid));
+  const [tracker] = useState(() => leaveTracker(uid));
+  useEffect(() => tracker.watch(), [tracker]);
   const [panel, setPanel] = useState(0);
   const [selected, setSelected] = useState<{
     data: (Attempt & { buffer: ReturnType<typeof pendingAnswers> }) | Result;
@@ -76,6 +79,7 @@ function StudentSession({ uid }: { uid: string }) {
       />
     ) : (
       <TakeTest
+        tracker={tracker}
         key={data.attemptId}
         buffer={data.buffer}
         attempt={data}

@@ -99,6 +99,7 @@ export async function reviewAttempt(
         minutes.length && minutes.every((n) => Number.isInteger(n) && n > 0)
           ? minutes.reduce((a, b) => a + b, 0)
           : null,
+      exits: sameFlag ? Number(flag.exits?.integerValue ?? 0) : null,
       leaves: sameFlag ? Number(flag.leaves?.integerValue) : null,
       permissionType: sheet.permissionType?.stringValue,
       permissionReason: permission?.reason?.stringValue,

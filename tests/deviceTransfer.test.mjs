@@ -1,3 +1,4 @@
+import { leaveEvent } from "./quiz.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
@@ -203,7 +204,11 @@ for (const operation of ["leave", "answer", "finish", "transfer"]) {
       });
       const pending = {
         leave: () =>
-          recordLeave(req(f.id, undefined, "POST", "", f.attemptId), env, "a"),
+          recordLeave(
+            leaveEvent(req(f.id, undefined, "POST", "", f.attemptId)),
+            env,
+            "a",
+          ),
         answer: () => f.answer(f.id),
         finish: () => f.finish(f.id),
         transfer: move,

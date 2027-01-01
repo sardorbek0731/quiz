@@ -57,7 +57,7 @@ const resultFields = {
   attemptHistory: historyGradeFields,
   permissions: permissionFields,
   permissionHistory: permissionFields,
-  attemptFlags: ["studentId", "startedAt", "attemptId", "leaves"],
+  attemptFlags: ["studentId", "startedAt", "attemptId", "leaves", "exits"],
 };
 
 const testFilter = (testId: string) => ({
