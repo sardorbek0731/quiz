@@ -43,6 +43,11 @@ async function group(
   const member = (uid) => "groups/" + groupId + "/members/" + uid;
   const current = (uid) => db.get("attempts/" + id + "_" + uid).fields;
   for (const uid of ids) {
+    db.put("users/" + uid, {
+      role: str("student"),
+      login: str("user_" + uid),
+      name: str("Name " + uid),
+    });
     db.put(member(uid), {
       name: str("Name " + uid),
       login: str(uid),
@@ -246,6 +251,7 @@ for (const policy of ["best", "latest"])
       assert.equal(first.pagination.more.length, 2);
       assert.equal(count("attemptHistory"), policy === "best" ? 100 : 0);
       assert.equal(count("attemptFlags"), 25);
+      assert.equal(count("users"), 25);
       assert.equal(count("attempts"), 53);
       const rows = [...first.students];
       for (const cursor of first.pagination.more) {
@@ -258,6 +264,7 @@ for (const policy of ["best", "latest"])
           policy === "best" ? 4 * next.students.length : 0,
         );
         assert.equal(count("attemptFlags"), next.students.length);
+        assert.equal(count("users"), next.students.length);
         assert.ok(
           calls.every(
             (c) =>
@@ -281,11 +288,13 @@ test("read-only continuation stays on the snapshot, validates scope and expires"
   f.db.snapshot(iso("11:01"));
   const last = f.ids.at(-1);
   f.current(last).score = int(0);
-  f.db.get(f.member(last)).fields.name = str("Changed");
+  f.db.get(f.member(last)).fields.name = str("Stale copy");
+  f.db.get("users/" + last).fields.name = str("Changed");
   f.at("11:05");
   const data = await ok(await page(f.id, cursor));
   assert.equal(data.students[0].score, 1);
   assert.equal(data.students[0].name, "Name " + last);
+  assert.equal((await f.review(f.id)).students.at(-1).name, "Changed");
   assert.equal((await page(f.id, cursor, "other")).status, 404);
   assert.equal((await page(f.id, cursor + "x")).status, 412);
   assert.equal((await page(f.id, cursor, "owner", "POST")).status, 400);
@@ -362,7 +371,11 @@ test("old numbering and archive-only former students survive pagination", async 
     studentId: str("former"),
     releasedAtArchive: { booleanValue: true },
   });
-  f.db.put("users/former", { name: str("Former") });
+  f.db.put("users/former", {
+    name: str("Former"),
+    login: str("former"),
+    role: str("student"),
+  });
   f.db.put(f.member("absent"), {
     name: str("New"),
     login: str("New"),
@@ -479,7 +492,7 @@ test("an unavailable archive count uses actual history, even for released latest
   assert.equal(last.students[0].finalResult.score, 1);
 });
 
-test("a page with only absent students requires just the two ownership checks", async (t) => {
+test("an absent-only page adds one bounded identity batch to the ownership checks", async (t) => {
   const f = await group(t, 25, 1, "latest", "manual");
   for (let i = 0; i < 25; i++) {
     f.db.put(f.member("u" + i), {
@@ -502,7 +515,15 @@ test("a page with only absent students requires just the two ownership checks", 
       (row) => row.state === "notStarted" && row.historyCount === 0,
     ),
   );
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
+  assert.equal(
+    calls.filter(
+      (c) =>
+        c.body.documents?.length === 25 &&
+        c.body.documents.every((p) => p.includes("/users/")),
+    ).length,
+    1,
+  );
   const groupId = f.db.get("tests/" + f.id).fields.groupId.stringValue;
   f.db.get("groups/" + groupId).fields.teacherId = str("other");
   assert.equal((await page(f.id, cursor)).status, 404);

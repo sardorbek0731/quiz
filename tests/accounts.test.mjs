@@ -58,6 +58,12 @@ test("admin sees the actual sign-in state across batches, including stale profil
   const s = users.find((u) => u.uid === "s"),
     teacher = users.find((u) => u.uid === "t");
   assert.equal(s.login, "logins");
+  assert.equal(s.identityMismatch, true);
+  f.accounts.get("s").email = "logins@student.quiz.local";
+  assert.equal(
+    (await (await f.list()).json()).find((u) => u.uid === "s").identityMismatch,
+    false,
+  );
   assert.equal(s.blocked, true);
   assert.equal(teacher.login, "t@example.com");
   assert.equal(teacher.blocked, false);

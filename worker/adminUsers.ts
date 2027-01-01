@@ -1,3 +1,8 @@
+import {
+  studentEmail,
+  normalizeIdentity,
+  validLogin,
+} from "../src/shared/identity.ts";
 import { getAccessToken, type ServiceEnv } from "./google";
 import { firestore, firestoreRows, orderedDocuments } from "./groups";
 import { issueReset } from "./passwordReset";
@@ -88,6 +93,7 @@ export async function handleUsers(
           role,
           blocked: document.fields.blocked?.booleanValue === true,
           needsSync: false,
+          identityMismatch: false,
           unavailable: true,
           validSince: "0",
         },
@@ -112,6 +118,11 @@ export async function handleUsers(
         user.needsSync = user.blocked !== (account.disabled === true);
         user.blocked = account.disabled === true;
         if (user.role === "teacher") user.login = account.email ?? "";
+        else
+          user.identityMismatch =
+            !validLogin(user.login) ||
+            !account.email ||
+            studentEmail(user.login) !== normalizeIdentity(account.email);
       }
     }
     return Response.json(users, {

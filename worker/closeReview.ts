@@ -1,3 +1,4 @@
+import { studentIdentity } from "./studentProfiles";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc, GradeFields } from "./grades";
@@ -82,10 +83,11 @@ export async function reviewClose(
 
   const group = "groups/" + f.groupId.stringValue;
   const member = (uid: string) => group + "/members/" + uid;
+  const profile = (uid: string) => "users/" + uid;
   const docs = await readUsageDocs(
     env,
-    [group, ...active.map((a) => member(a.uid))],
-    ["name", "teacherId"],
+    [group, ...active.flatMap((a) => [member(a.uid), profile(a.uid)])],
+    ["name", "teacherId", "status", "role", "login"],
     scope,
   );
   const g = docs.get(group);
@@ -102,7 +104,10 @@ export async function reviewClose(
       uid,
       deadline,
       reason,
-      name: docs.get(member(uid))?.name?.stringValue ?? uid,
+      name:
+        docs.get(member(uid))?.status?.stringValue === "approved"
+          ? (studentIdentity(docs.get(profile(uid)))?.name ?? uid)
+          : uid,
     })),
   };
 

@@ -53,6 +53,8 @@ interface Results {
     attemptId?: string;
     timeRevision?: number;
     name: string;
+    login?: string;
+    profileUnavailable?: boolean;
     state:
       | "notStarted"
       | "active"
@@ -529,7 +531,8 @@ export function TestResults({
         {data &&
           visible?.map((s) => (
             <li key={s.uid}>
-              {s.name}
+              {s.name} {s.login && `(${s.login})`}
+              {s.profileUnavailable && ` (profil tasdiqlanmadi · ${s.uid})`}
               {s.removed && " (guruhdan chiqarilgan)"}:{" "}
               {s.state === "submitted"
                 ? `Oxirgi urinish — ${s.score} / ${s.total}`

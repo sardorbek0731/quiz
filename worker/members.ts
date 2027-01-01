@@ -1,5 +1,11 @@
+import { studentProfiles, studentIdentity } from "./studentProfiles";
 import { getAccessToken, type ServiceEnv } from "./google";
-import { orderedDocuments, firestore, type DocumentRow } from "./groups";
+import {
+  orderedDocuments,
+  firestore,
+  firestoreRows,
+  type DocumentRow,
+} from "./groups";
 import { checkAccess, type Env } from "./auth";
 import type { GradeDoc } from "./grades";
 import { revokeGroupPermissions } from "./permissions";
@@ -21,7 +27,7 @@ export function membershipChange(
   action: "join" | "approve" | "remove",
 ) {
   const change =
-    action === "join" ? "appendMissingElements" : "removeAllFromArray";
+    action === "remove" ? "removeAllFromArray" : "appendMissingElements";
   return {
     update: {
       name: `${root}/users/${uid}`,
@@ -29,14 +35,12 @@ export function membershipChange(
     },
     updateMask: { fieldPaths: ["membershipRevision"] },
     currentDocument: { exists: true },
-    ...(action !== "approve" && {
-      updateTransforms: [
-        {
-          fieldPath: "groupIds",
-          [change]: { values: [{ stringValue: groupId }] },
-        },
-      ],
-    }),
+    updateTransforms: [
+      {
+        fieldPath: "groupIds",
+        [change]: { values: [{ stringValue: groupId }] },
+      },
+    ],
   };
 }
 
@@ -129,21 +133,16 @@ export async function handleMembers(
   const project = env.VITE_FIREBASE_PROJECT_ID;
   const root = `projects/${project}/databases/(default)/documents`;
 
-  async function read(path: string) {
-    const response = await firestore(env, "batchGet", {
-      documents: [`${root}/${path}`],
-      readTime,
-    });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const [row] = (await response.json()) as {
-      found?: GradeDoc;
-    }[];
-    return row.found;
-  }
-
-  // Guruh shu o'qituvchinikimi?
-  const group = await read(`groups/${groupId}`);
-  if (group?.fields.teacherId.stringValue !== teacherId)
+  const groupPath = root + "/groups/" + groupId;
+  const groupRows = await firestore(env, "batchGet", {
+    documents: [groupPath],
+    readTime,
+  })
+    .then(firestoreRows<DocumentRow & { readTime?: string }>)
+    .catch(() => []);
+  const group = orderedDocuments([groupPath], groupRows)?.[0];
+  if (!group) return fail("Guruhni tekshirib bo‘lmadi.", 503);
+  if (group.found?.fields.teacherId?.stringValue !== teacherId)
     return fail("Guruh topilmadi", 404);
 
   if (request.method === "GET") {
@@ -156,7 +155,9 @@ export async function handleMembers(
     const url = new URL(
       `https://firestore.googleapis.com/v1/${root}/groups/${groupId}/members?pageSize=300`,
     );
-    if (readTime) url.searchParams.set("readTime", readTime);
+    const snapshot = readTime ?? groupRows[0]?.readTime;
+    if (!snapshot) return fail("Guruhni tekshirib bo‘lmadi.", 503);
+    url.searchParams.set("readTime", snapshot);
     const headers = { Authorization: `Bearer ${await getAccessToken(env)}` };
     while (true) {
       const response = await fetch(url.href, { headers });
@@ -169,14 +170,43 @@ export async function handleMembers(
       if (!page.nextPageToken) break;
       url.searchParams.set("pageToken", page.nextPageToken);
     }
-    return Response.json(
-      documents.map((document) => ({
+    if (
+      documents.some(
+        (doc) =>
+          !doc.name ||
+          doc.name !== groupPath + "/members/" + doc.name.split("/").pop(),
+      )
+    )
+      return fail("A’zolik manzili mos emas.", 503);
+    const roster = documents
+      .filter((doc) => doc.fields?.status?.stringValue !== "removed")
+      .map((document) => ({
         revision: document.updateTime,
-        uid: document.name.split("/").pop(),
-        name: document.fields.name.stringValue,
-        login: document.fields.login.stringValue,
-        status: document.fields.status.stringValue,
+        uid: document.name.split("/").pop()!,
+        name: document.fields?.name?.stringValue ?? "",
+        status: document.fields?.status?.stringValue,
+      }));
+    if (
+      roster.some(
+        (m) =>
+          !m.uid || !m.revision || !["pending", "approved"].includes(m.status),
+      )
+    )
+      return fail("A’zolik ma’lumotlari to‘liq emas.", 503);
+    // The report loads identities only after it knows which page is visible.
+    if (readTime) return Response.json(roster);
+    const identity = await studentProfiles(
+      env,
+      roster.map((m) => m.uid),
+      snapshot,
+    ).catch(() => null);
+    if (!identity) return fail("O‘quvchi profillari to‘liq olinmadi.", 503);
+    return Response.json(
+      roster.map((m) => ({
+        ...m,
+        ...(identity(m.uid) ?? { profileUnavailable: true, login: "" }),
       })),
+      { headers: { "Cache-Control": "private, no-store" } },
     );
   }
 
@@ -186,6 +216,7 @@ export async function handleMembers(
     uid?: unknown;
     action?: unknown;
     revision?: unknown;
+    identity?: { name?: unknown; login?: unknown } | null;
   } | null;
   const uid = typeof body?.uid === "string" ? body.uid : "";
   const action = body?.action;
@@ -202,9 +233,8 @@ export async function handleMembers(
   if (typeof revision !== "string" || !revision) return stale();
   const member = `${root}/groups/${groupId}/members/${uid}`;
 
-  const documents = [member, root + "/groups/" + groupId];
   const profile = root + "/users/" + uid;
-  if (action === "requestReset") documents.push(profile);
+  const documents = [member, groupPath, profile];
   const membership = await firestore(env, "batchGet", {
     documents,
     newTransaction: { readWrite: {} },
@@ -230,13 +260,24 @@ export async function handleMembers(
     )
       return fail("O‘quvchi topilmadi.", 404);
     if (target.updateTime !== revision) return stale();
+    const user = get(profile);
+    const identity = studentIdentity(user?.fields);
+    if (body?.identity === null) {
+      if (identity || action !== "remove") return stale();
+    } else if (
+      body?.identity !== undefined &&
+      (!identity ||
+        body.identity.name !== identity.name ||
+        body.identity.login !== identity.login)
+    )
+      return stale();
     if (action === "requestReset") {
-      const user = get(profile);
       if (
         target.fields.status?.stringValue !== "approved" ||
         user?.fields.role?.stringValue !== "student" ||
         !user.fields.login?.stringValue ||
-        user.fields.login.stringValue !== target.fields.login?.stringValue
+        !identity ||
+        (!body?.identity && identity.login !== target.fields.login?.stringValue)
       )
         return fail("Tasdiqlangan o‘quvchi topilmadi.", 404);
       // One notification per student, even across multiple teachers.
@@ -266,18 +307,23 @@ export async function handleMembers(
     // Eski a’zolikdan qolgan ruxsatlar yangi arizaga o‘tmasin.
     // Takroriy tasdiqdan keyin berilgan yangi ruxsatlar saqlanadi.
     if (action === "approve") {
+      if (!identity) return fail("O‘quvchi profilini tekshirib bo‘lmadi.", 409);
       const status = target.fields.status?.stringValue;
       if (status === "approved") return Response.json({ ok: true });
       if (status !== "pending") return fail("Ariza topilmadi.", 404);
     }
     const change =
-      action === "approve"
+      action === "approve" && identity
         ? {
             update: {
               name: member,
-              fields: { status: { stringValue: "approved" } },
+              fields: {
+                status: { stringValue: "approved" },
+                name: { stringValue: identity.name },
+                login: { stringValue: identity.login },
+              },
             },
-            updateMask: { fieldPaths: ["status"] },
+            updateMask: { fieldPaths: ["status", "name", "login"] },
             currentDocument: { exists: true },
           }
         : { delete: member, currentDocument: { exists: true } };
@@ -292,7 +338,13 @@ export async function handleMembers(
     );
     const saved = await firestore(env, "commit", {
       transaction,
-      writes: [change, membershipChange(root, uid, groupId, action), ...revoke],
+      writes: [
+        change,
+        ...(user?.fields.role?.stringValue === "student"
+          ? [membershipChange(root, uid, groupId, action)]
+          : []),
+        ...revoke,
+      ],
     });
     committed = saved.ok;
     if (!committed)

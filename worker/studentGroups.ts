@@ -1,3 +1,4 @@
+import { studentIdentity } from "./studentProfiles";
 import type { ServiceEnv } from "./google";
 import {
   orderedDocuments,
@@ -92,14 +93,18 @@ async function read(env: Service, path: string) {
   const rows = await firestoreRows<{ found?: Doc; missing?: string }>(response);
   const [row] = orderedDocuments([path], rows) ?? [];
   if (!row) throw new Error("Ma’lumot to‘liq olinmadi");
-  return row.found?.fields;
+  return row.found;
 }
 
 export async function inviteGroup(env: Service, root: string, code: string) {
-  const id = (await read(env, root + "/codes/" + code))?.groupId?.stringValue;
+  const id = (await read(env, root + "/codes/" + code))?.fields.groupId
+    ?.stringValue;
   if (!id) return;
   const group = await read(env, root + "/groups/" + id);
-  if (group?.code?.stringValue === code && group.joinOpen?.booleanValue)
+  if (
+    group?.fields.code?.stringValue === code &&
+    group.fields.joinOpen?.booleanValue
+  )
     return id;
 }
 
@@ -191,8 +196,14 @@ export async function handleStudentGroups(
 
   const user = await read(env, root + "/users/" + uid);
   if (!user) return fail("Profil topilmadi", 404);
+  const identity = studentIdentity(user.fields);
+  if (!identity || !user.updateTime)
+    return fail(
+      "Profilni tekshirib bo‘lmadi. Administratorga murojaat qiling.",
+      409,
+    );
   const groupIds =
-    user?.groupIds?.arrayValue?.values?.map((v) => v.stringValue) ?? [];
+    user.fields.groupIds?.arrayValue?.values?.map((v) => v.stringValue) ?? [];
 
   const body = (await request.json().catch(() => null)) as {
     code?: unknown;
@@ -214,9 +225,9 @@ export async function handleStudentGroups(
     code,
     groupId,
     uid,
-    user.name?.stringValue ?? "",
-    user.login?.stringValue ?? "",
-    change,
+    identity.name,
+    identity.login,
+    { ...change, currentDocument: { updateTime: user.updateTime } },
   );
   if (!saved.ok) return saved;
 

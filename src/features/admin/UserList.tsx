@@ -11,6 +11,7 @@ interface User {
   revision: string;
   resetRequested: boolean;
   needsSync: boolean;
+  identityMismatch: boolean;
   unavailable: boolean;
 }
 
@@ -155,6 +156,9 @@ export function UserList() {
                 <li key={user.uid}>
                   {user.resetRequested && <strong>Tiklash so‘ralgan · </strong>}
                   {user.name} {user.login && `(${user.login})`}
+                  {user.identityMismatch && (
+                    <strong> · Login akkauntga mos emas ({user.uid})</strong>
+                  )}
                   {user.unavailable
                     ? ", akkaunt topilmadi"
                     : user.blocked && ", bloklangan"}{" "}
@@ -176,7 +180,11 @@ export function UserList() {
                   </button>
                   <button
                     disabled={
-                      busy || user.unavailable || user.blocked || !!loadError
+                      busy ||
+                      user.unavailable ||
+                      user.identityMismatch ||
+                      user.blocked ||
+                      !!loadError
                     }
                     onClick={() => change(user, "issueReset")}
                   >

@@ -125,17 +125,17 @@ export async function handleResults(
           })
         : [],
     ]);
+    const students = await resultRows(
+      env,
+      testDoc,
+      page,
+      members,
+      attempts,
+      slots,
+    );
+    if (!students) return fail("O‘quvchi profillari to‘liq olinmadi.", 503);
     return Response.json(
-      {
-        students: await resultRows(
-          env,
-          testDoc,
-          page,
-          members,
-          attempts,
-          slots,
-        ),
-      },
+      { students },
       { headers: { "Cache-Control": "private, no-store" } },
     );
   }
@@ -325,6 +325,7 @@ export async function handleResults(
       doc.name.slice((root + "/attempts/" + testId + "_").length),
     ),
   );
+  if (!students) return fail("O‘quvchi profillari to‘liq olinmadi.", 503);
   const pagination = summary
     ? await resultPagination(env, testDoc, snapshot, roster, attempted, slotIds)
     : undefined;

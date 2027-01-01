@@ -1,3 +1,4 @@
+import { studentProfiles } from "./studentProfiles";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore, orderedDocuments, firestoreRows } from "./groups";
@@ -33,38 +34,6 @@ function byStudent(rows: Fields[]) {
     else groups.set(uid, [row]);
   }
   return (uid: string) => groups.get(uid) ?? [];
-}
-
-async function readNames(
-  env: Database,
-  root: string,
-  members: Member[],
-  readTime: string,
-) {
-  const paths = new Map(
-    members
-      .filter((m) => m.status === "removed")
-      .map(({ uid }) => [root + "/users/" + uid, uid]),
-  );
-  const names = new Map<string, string>();
-  if (!paths.size) return names;
-  const response = await firestore(env, "batchGet", {
-    readTime,
-    documents: [...paths.keys()],
-    mask: { fieldPaths: ["name"] },
-  });
-  if (!response.ok) throw new Error("O‘quvchilar o‘qilmadi");
-  const rows = orderedDocuments(
-    [...paths.keys()],
-    await firestoreRows(response),
-  );
-  if (!rows) throw new Error("O‘quvchilar to‘liq olinmadi.");
-  for (const { found } of rows) {
-    const uid = found && paths.get(found.name);
-    const name = found?.fields.name?.stringValue;
-    if (uid && name) names.set(uid, name);
-  }
-  return names;
 }
 
 export function needsHistory(
@@ -170,8 +139,12 @@ export async function resultRows(
     )
     .map(fieldsOf);
   const legacy = current.some((f) => attemptIdOf(f).startsWith("legacy-"));
-  const [names, historyDocs, flagDocs] = await Promise.all([
-    readNames(env, root, members, readTime),
+  const [identity, historyDocs, flagDocs] = await Promise.all([
+    studentProfiles(
+      env,
+      members.map((m) => m.uid),
+      readTime,
+    ).catch(() => null),
     archives ?? pageHistory(env, root, testDoc, members, current, snapshot),
     testDocuments(
       env,
@@ -188,6 +161,7 @@ export async function resultRows(
         : undefined,
     ),
   ]);
+  if (!identity) return;
   const history = historyDocs
     .filter((doc) => isArchivedAttempt(doc, testDoc))
     .map(fieldsOf);
@@ -274,10 +248,17 @@ export async function resultRows(
       : undefined;
     const releaseUnavailable =
       snapshot.releaseUnavailable && released === false;
+    const profile = identity(member.uid);
     students.push({
       uid: member.uid,
       attemptId,
-      name: member.name ?? names.get(member.uid) ?? "Sobiq o'quvchi",
+      name:
+        profile?.name ??
+        (member.name ||
+          (member.status === "removed" ? "Sobiq o‘quvchi" : "O‘quvchi")),
+      ...(profile
+        ? member.status === "approved" && { login: profile.login }
+        : { profileUnavailable: true }),
       state,
       ...(!cancelled &&
         attempt?.status?.stringValue === "active" && {

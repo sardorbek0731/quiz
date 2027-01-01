@@ -171,7 +171,7 @@ for (const mode of ["afterAll", "afterClose", "manual"])
       await ok(await f.answer(f.id, "b"));
       f.at("11:00");
       f.db.snapshot(iso("11:00"));
-      const path = "groups/" + f.fields().groupId.stringValue + "/members/b";
+      const path = "users/b";
       const send = globalThis.fetch;
       let changed = false;
       t.mock.method(globalThis, "fetch", async (url, init) => {

@@ -10,8 +10,7 @@ export type ResultSnapshot = {
   numbered: boolean;
 };
 export type Member = { uid: string; name?: string; status: string };
-// Ism guruh ro‘yxatidan allaqachon olingan. Sobiq o‘quvchi nomini
-// faqat uning sahifasi ochilganda o‘qiymiz.
+// Eski a’zolikdagi ism faqat profil topilmasa ko‘rsatiladi.
 type Page = ResultSnapshot & {
   rows: [uid: string, name: string | null, hasAttempt: boolean][];
   hasSlots: boolean;

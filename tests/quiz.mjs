@@ -86,10 +86,13 @@ export async function setup(t, results, scorePolicy, analysisMode) {
   for (const uid of ["a", "b", "c"]) {
     db.put("groups/" + groupId + "/members/" + uid, {
       name: str(uid),
-      login: str(uid),
+      login: str("user_" + uid),
       status: str("approved"),
     });
     db.put("users/" + uid, {
+      role: str("student"),
+      name: str(uid),
+      login: str("user_" + uid),
       groupIds: { arrayValue: { values: [str(groupId)] } },
     });
   }

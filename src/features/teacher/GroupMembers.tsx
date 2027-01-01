@@ -6,6 +6,7 @@ interface Member {
   uid: string;
   name: string;
   login: string;
+  profileUnavailable?: boolean;
   status: "pending" | "approved";
 }
 
@@ -35,7 +36,10 @@ export function GroupMembers({
         }
       })
       .catch(() => {
-        if (active) setError("Ro'yxatni yuklab bo'lmadi");
+        if (active) {
+          setMembers(null);
+          setError("Ro‘yxatni yuklab bo‘lmadi");
+        }
       });
     return () => {
       active = false;
@@ -65,10 +69,15 @@ export function GroupMembers({
           uid: member.uid,
           action,
           revision: member.revision,
+          identity: member.profileUnavailable
+            ? null
+            : { name: member.name, login: member.login },
         }),
       });
       if (response.status === 409)
-        setMessage("A’zolik o‘zgardi. Yangilangan ro‘yxatni tekshiring.");
+        setMessage(
+          "Profil yoki a’zolik o‘zgardi. Yangilangan ro‘yxatni tekshiring.",
+        );
       else if (!response.ok) throw new Error();
       else if (action === "requestReset") {
         setMessage(
@@ -94,11 +103,15 @@ export function GroupMembers({
       <ul>
         {members?.map((member) => (
           <li key={member.uid}>
-            {member.name} ({member.login}){" "}
+            {member.name} (
+            {member.profileUnavailable
+              ? "Profil tasdiqlanmadi · " + member.uid
+              : member.login}
+            ){" "}
             {member.status === "pending" ? (
               <>
                 <button
-                  disabled={busy}
+                  disabled={busy || !!member.profileUnavailable}
                   onClick={() => change(member, "approve")}
                 >
                   Tasdiqlash
@@ -114,7 +127,7 @@ export function GroupMembers({
               <>
                 ✅{" "}
                 <button
-                  disabled={busy}
+                  disabled={busy || !!member.profileUnavailable}
                   onClick={() => change(member, "requestReset")}
                 >
                   Tiklashni so‘rash
