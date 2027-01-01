@@ -96,7 +96,7 @@ export async function createAccount(
     ? await created.json().catch(() => null)
     : null;
   const replay = result?.localId !== uid;
-  let needsPassword = false;
+  let recoveryId: string | undefined;
   if (replay) {
     // A timeout can follow a successful Auth write. Email alone is never proof.
     const lookup = await post(":lookup", { email: [email] });
@@ -112,15 +112,18 @@ export async function createAccount(
     if (
       data.users?.length !== 1 ||
       user.disabled ||
-      user.email?.toLowerCase() !== email ||
+      typeof user.email !== "string" ||
+      user.email.toLowerCase() !== email ||
       !user.localId ||
       !/^[a-f0-9]{96}$/.test(user.localId)
     )
       return invalid();
     uid = user.localId;
-    needsPassword = uid !== (await accountId(uid.slice(0, 32), key, account));
-    if (needsPassword && (inviteClosed || user.displayName !== name))
-      return invalid();
+    const retry = await accountId(uid.slice(0, 32), key, account);
+    if (uid !== retry) {
+      if (user.displayName !== name) return invalid();
+      recoveryId = retry;
+    }
   }
 
   const success = () =>
@@ -131,7 +134,15 @@ export async function createAccount(
   const path = root + "/users/" + uid;
   const decision = root + "/accountCreations/" + uid;
   const receipt = (state: string) => ({
-    update: { name: decision, fields: { state: { stringValue: state } } },
+    update: {
+      name: decision,
+      fields: {
+        state: { stringValue: state },
+        // A new browser may also lose the reply after proving ownership.
+        ...(state === "saved" &&
+          recoveryId && { recoveryId: { stringValue: recoveryId } }),
+      },
+    },
     currentDocument: { exists: false },
   });
   async function inspect() {
@@ -143,8 +154,14 @@ export async function createAccount(
     if (!docs) return "unknown";
     const profile = docs[0].found?.fields;
     const state = docs[1].found?.fields?.state?.stringValue;
-    if (state === "saved" && profile?.role?.stringValue === role)
+    if (state === "saved" && profile?.role?.stringValue === role) {
+      if (
+        recoveryId &&
+        docs[1].found?.fields.recoveryId?.stringValue !== recoveryId
+      )
+        return "other";
       return "saved";
+    }
     if (docs[0].missing && docs[1].missing) return "pending";
     if (docs[0].missing && state === "cancelled") return "cancelled";
     return "unknown";
@@ -157,9 +174,10 @@ export async function createAccount(
   };
   if (replay) {
     const state = await inspect();
-    if (state === "saved") return needsPassword ? invalid() : success();
+    if (state === "saved") return success();
+    if (state === "other" || (recoveryId && inviteClosed)) return invalid();
     if (state === "unknown") return uncertain();
-    if (needsPassword) {
+    if (recoveryId) {
       const verified = await confirmOwner(env, email, password, uid);
       if (verified === null) return uncertain();
       if (!verified) return invalid();
@@ -178,7 +196,12 @@ export async function createAccount(
     }).catch(() => null);
     if (cancelled?.ok) return cleanup();
   }
-  return (await inspect()) === "saved" ? success() : uncertain();
+  const state = await inspect();
+  return state === "saved"
+    ? success()
+    : state === "other"
+      ? invalid()
+      : uncertain();
 }
 
 // A lost browser session cannot establish ownership by email or name.
@@ -205,7 +228,8 @@ async function confirmOwner(
   if (!result) return null;
   return (
     result.localId === uid &&
-    result.email?.toLowerCase() === email &&
+    typeof result.email === "string" &&
+    result.email.toLowerCase() === email &&
     typeof result.idToken === "string" &&
     result.idToken.length > 0
   );

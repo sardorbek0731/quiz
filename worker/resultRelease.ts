@@ -156,43 +156,41 @@ async function gradingData(
     "/documents/tests/",
     "/documents/testContent/",
   );
+  const documents = [keyName, contentName, test.name];
+  const session = "member" in context ? env.attemptSession : undefined;
+  if ("member" in context) documents.push(context.member);
+  if (session) documents.push(session.path);
   const response = await firestore(env, "batchGet", {
     ...("transaction" in context
       ? context
       : { newTransaction: { readWrite: {} } }),
-    documents: [
-      keyName,
-      contentName,
-      test.name,
-      ...("member" in context ? [context.member] : []),
-      ...("member" in context && env.attemptSession
-        ? [env.attemptSession.path]
-        : []),
-    ],
+    documents,
   });
   if (!response.ok) throw new Error("Test kaliti o'qilmadi");
-  const rows = (await response.json()) as {
-    found?: Doc;
-    transaction?: string;
-  }[];
-  const current = rows.find((row) => row.found?.name === test.name)?.found;
-  const keys = gradingKey(
-    test.fields,
-    rows.find((row) => row.found?.name === keyName)?.found?.fields,
-    rows.find((row) => row.found?.name === contentName)?.found?.fields,
-  );
+  const rows = (await response.json().catch(() => null)) as
+    | {
+        found?: Doc;
+        transaction?: string;
+      }[]
+    | null;
+  // A partial stream is not evidence that a grading key is missing.
+  const checked = rows && orderedDocuments(documents, rows);
   return {
     transaction:
-      "transaction" in context ? context.transaction : rows[0]?.transaction,
-    profile:
-      env.attemptSession &&
-      rows.find((row) => row.found?.name === env.attemptSession?.path)?.found,
+      "transaction" in context ? context.transaction : rows?.[0]?.transaction,
+    profile: session && checked?.[4].found,
     unchanged:
-      current?.updateTime === test.updateTime &&
+      !!checked &&
+      checked[2].found?.updateTime === test.updateTime &&
       (!("member" in context) ||
-        rows.find((r) => r.found?.name === context.member)?.found?.fields.status
-          ?.stringValue === "approved"),
-    keys,
+        checked[3].found?.fields.status?.stringValue === "approved"),
+    keys: checked
+      ? gradingKey(
+          test.fields,
+          checked[0].found?.fields,
+          checked[1].found?.fields,
+        )
+      : undefined,
   };
 }
 

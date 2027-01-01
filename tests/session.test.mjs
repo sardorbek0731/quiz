@@ -188,7 +188,7 @@ test("profile changes recheck Auth, stale flags cannot block a valid session", a
   assert.equal(checks, 2);
   f.listeners[1].snapshot(stale, false);
   assert.equal(checks, 2);
-  assert.deepEqual(f.last(), { profile: stale });
+  assert.deepEqual(f.last(), { profile: student });
   f.source.check = async () => {
     f.monitor.reject("blocked");
     return false;
@@ -199,4 +199,56 @@ test("profile changes recheck Auth, stale flags cannot block a valid session", a
   f.monitor.resume();
   await f.monitor.retry();
   assert.equal(f.listeners.length, 2);
+});
+
+test("a malformed disabled flag cannot be interpreted as a confirmed block", async (t) => {
+  t.mock.method(globalThis, "fetch", () =>
+    Response.json({
+      users: [{ localId: "a", validSince: "1", disabled: "false" }],
+    }),
+  );
+  const r = await probe();
+  assert.equal(r.status, 503);
+  assert.equal(r.headers.get("X-Session-State"), null);
+});
+test("a profile with a broken display name cannot crash the active test", async (t) => {
+  const f = fixture(t);
+  await f.monitor.retry();
+  const { snapshot } = f.listeners[0];
+  snapshot(student, false);
+  snapshot({ ...student, name: { bad: true } }, false);
+  assert.equal(f.last().issue, "invalid");
+  assert.equal(typeof f.last().profile?.name, "string");
+  snapshot(student, false);
+  assert.deepEqual(f.last(), { profile: student });
+});
+
+test("a disabled record for a different UID is not a rejection of this session", async (t) => {
+  t.mock.method(globalThis, "fetch", (url) =>
+    Response.json({
+      users: [
+        url.includes("/projects/")
+          ? { localId: "b", disabled: true }
+          : { localId: "a" },
+      ],
+    }),
+  );
+  const r = await probe();
+  assert.equal(r.status, 503);
+  assert.equal(r.headers.get("X-Session-State"), null);
+});
+
+test("invalid access metadata prompts an Auth check without ending an active test", async (t) => {
+  const f = fixture(t);
+  await f.monitor.retry();
+  f.listeners[0].snapshot(student, false);
+  const invalid = {
+    ...student,
+    blocked: "false",
+    membershipRevision: { bad: true },
+  };
+  f.listeners[0].snapshot(invalid, false);
+  await Promise.resolve();
+  f.listeners[1].snapshot(invalid, false);
+  assert.deepEqual(f.last(), { profile: student, issue: "invalid" });
 });

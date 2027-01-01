@@ -45,7 +45,8 @@ async function fixture(t) {
     if (
       url.endsWith(":commit") &&
       controls.profileDown &&
-      JSON.parse(init.body).writes[0].update?.name === profile().name
+      JSON.parse(init.body).writes[0].update?.name === profile().name &&
+      JSON.parse(init.body).writes[0].update?.fields.blocked
     )
       throw Error("offline");
     if (
@@ -268,4 +269,132 @@ test("history refuses mixed account pages and reports storage errors", async (t)
   assert.equal((await load()).status, 503);
   down = true;
   assert.equal((await load()).status, 503);
+});
+
+for (const method of ["PUT", "PATCH"])
+  test(
+    "a changed role between authentication and the " +
+      method +
+      " transaction stops the write",
+    async (t) => {
+      const f = await fixture(t);
+      const before = f.attempt().updateTime;
+      const send = globalThis.fetch;
+      t.mock.method(globalThis, "fetch", (url, init) => {
+        if (url.endsWith(":batchGet") && JSON.parse(init.body).newTransaction)
+          f.db.put("users/a", {
+            ...f.profile().fields,
+            role: { stringValue: "teacher" },
+          });
+        return send(url, init);
+      });
+      const result = await f.request(method);
+      assert.equal(result.status, 401);
+      assert.equal(result.headers.get("X-Session-State"), "expired");
+      assert.equal(f.attempt().updateTime, before);
+    },
+  );
+test("an interrupted batch at submission cannot mark the attempt for review", async (t) => {
+  const f = await fixture(t);
+  const before = f.attempt().updateTime;
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const res = await send(url, init);
+    if (url.endsWith(":batchGet") && JSON.parse(init.body).newTransaction) {
+      const rows = await res.json();
+      return Response.json(
+        rows.filter((row) => !row.found?.name.includes("/testKeys/")),
+      );
+    }
+    return res;
+  });
+  assert.equal((await f.request("PATCH")).status, 503);
+  assert.equal(f.attempt().updateTime, before);
+});
+
+test("two administrators acting on the same revision initiate a single block", async (t) => {
+  const f = await fixture(t);
+  const revision = f.profile().updateTime;
+  const change = (actor) =>
+    handleUsers(
+      req("", { uid: "a", action: "block", revision, validSince: "1" }),
+      env,
+      actor,
+    );
+  const replies = await Promise.all([change("first"), change("second")]);
+  assert.equal(f.controls.updates, 1);
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409]);
+  const page = await history();
+  assert.equal(page.events.length, 1);
+  assert.equal(page.events[0].confirmed, true);
+});
+
+test("an interrupted claim expires and a lost acknowledgement never duplicates a block", async (t) => {
+  const f = await fixture(t);
+  const send = globalThis.fetch;
+  let lose = true;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const r = await send(url, init);
+    if (lose && url.endsWith(":commit")) {
+      lose = false;
+      throw Error("lost claim confirmation");
+    }
+    return r;
+  });
+  assert.equal((await f.update("block")).status, 503);
+  assert.equal((await f.update("block")).status, 409);
+  assert.equal(f.controls.updates, 0);
+  f.at("10:06");
+  await ok(await f.update("block"));
+  assert.equal(f.controls.updates, 1);
+  assert.deepEqual(
+    (await history()).events.map((e) => e.confirmed),
+    [true, false],
+  );
+});
+test("a concurrent membership update survives a block and does not create another event", async (t) => {
+  const f = await fixture(t);
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/accounts:update"))
+      f.db.put("users/a", {
+        ...f.profile().fields,
+        membershipRevision: { stringValue: "new" },
+      });
+    return send(url, init);
+  });
+  await ok(await f.update("block"));
+  assert.equal(f.profile().fields.membershipRevision.stringValue, "new");
+  assert.equal(f.profile().fields.blocked.booleanValue, true);
+  assert.equal((await history()).events.length, 1);
+});
+
+test("a slow claim advances the cutoff through the actual block second", async (t) => {
+  const f = await fixture(t);
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const r = await send(url, init);
+    if (
+      url.endsWith(":commit") &&
+      JSON.parse(init.body).writes[0].update?.fields.accessPendingUntil
+        ?.integerValue > 0
+    )
+      f.at("10:05", 2500);
+    return r;
+  });
+  await ok(await f.update("block"));
+  assert.equal(Number(f.account.validSince), f.seconds() + 1);
+});
+test("a lost final profile reply needs no second history write", async (t) => {
+  const f = await fixture(t);
+  const send = globalThis.fetch;
+  let commits = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const r = await send(url, init);
+    if (url.endsWith(":commit") && ++commits === 2) throw Error("lost reply");
+    return r;
+  });
+  await ok(await f.update("block"));
+  assert.equal(commits, 2);
+  assert.equal((await history()).events[0].confirmed, true);
 });

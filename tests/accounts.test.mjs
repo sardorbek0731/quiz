@@ -284,3 +284,64 @@ test("repairing an outdated profile uses current Auth state without changing acc
   f.accounts.delete("s");
   assert.equal((await f.update("s", "unblock")).status, 404);
 });
+
+test("admin can resync an outdated session cutoff even if both block flags match", async (t) => {
+  const f = fixture(t);
+  f.accounts.get("t").validSince = "100";
+  f.db.put("users/t", {
+    ...f.db.get("users/t").fields,
+    blocked: { booleanValue: false },
+    sessionFloor: { integerValue: "42" },
+  });
+  const teacher = async () =>
+    (await (await f.list()).json()).find((u) => u.uid === "t");
+  assert.equal((await teacher()).needsSync, true);
+  assert.ok((await f.update("t", "sync")).ok);
+  assert.equal(f.db.get("users/t").fields.sessionFloor.integerValue, "100");
+  assert.equal((await teacher()).needsSync, false);
+});
+test("a block from an outdated profile must not change Auth", async (t) => {
+  const f = fixture(t);
+  const revision = f.db.get("users/t").updateTime;
+  f.db.put("users/t", {
+    ...f.db.get("users/t").fields,
+    name: { stringValue: "Other" },
+  });
+  const r = await handleUsers(
+    req("", { uid: "t", action: "block", revision, validSince: "0" }),
+    env,
+    "admin",
+  );
+  assert.equal(r.status, 409);
+  assert.equal(f.accounts.get("t").disabled, false);
+});
+
+test("a mixed or duplicate Auth batch cannot be displayed as a consistent account list", async (t) => {
+  const f = fixture(t);
+  const send = globalThis.fetch;
+  let users = [f.accounts.get("s"), f.accounts.get("s")];
+  t.mock.method(globalThis, "fetch", (url, init) =>
+    url.endsWith("/accounts:lookup")
+      ? Response.json({ users })
+      : send(url, init),
+  );
+  assert.equal((await f.list()).status, 503);
+  users = [f.accounts.get("admin")];
+  assert.equal((await f.list()).status, 503);
+});
+
+test("a missing profile cutoff is only overdue after a revocation, not at creation", async (t) => {
+  const f = fixture(t);
+  const account = f.accounts.get("t");
+  account.validSince = "100";
+  account.createdAt = "100010";
+  f.db.put("users/t", {
+    ...f.db.get("users/t").fields,
+    blocked: { booleanValue: false },
+  });
+  const teacher = async () =>
+    (await (await f.list()).json()).find((u) => u.uid === "t");
+  assert.equal((await teacher()).needsSync, false);
+  account.validSince = "101";
+  assert.equal((await teacher()).needsSync, true);
+});

@@ -89,10 +89,8 @@ export function UserList() {
           uid: user.uid,
           action,
           validSince: user.validSince,
-          ...(action === "issueReset" && {
-            login: user.login,
-            revision: user.revision,
-          }),
+          revision: user.revision,
+          ...(action === "issueReset" && { login: user.login }),
         }),
       });
       const data = await response.json();

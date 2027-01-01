@@ -94,9 +94,10 @@ export function monitorSession(source: Source) {
           clearTimeout(timer);
           delay = 1000;
           const data = value as Partial<Profile> | undefined;
+          const role = data?.role;
           if (
             !data ||
-            !["admin", "teacher", "student"].includes(data.role ?? "")
+            (role !== "admin" && role !== "teacher" && role !== "student")
           ) {
             profile = null;
             source.show({
@@ -107,22 +108,48 @@ export function monitorSession(source: Source) {
           }
           // A profile change prompts a fresh Firebase check. Never lock a
           // user out on the strength of a stale Firestore copy alone.
-          const { sessionFloor, blocked } = data as Profile & {
-            sessionFloor?: number;
-            blocked?: boolean;
+          const { sessionFloor, blocked } = data as {
+            sessionFloor?: unknown;
+            blocked?: unknown;
           };
-          const stamp = JSON.stringify([sessionFloor, blocked]);
+          const validAccess =
+            (sessionFloor === undefined ||
+              (Number.isSafeInteger(sessionFloor) &&
+                Number(sessionFloor) >= 0)) &&
+            (blocked === undefined || typeof blocked === "boolean");
+          const stamp = validAccess
+            ? JSON.stringify([sessionFloor, blocked])
+            : "invalid";
           const changed =
             accessStamp === undefined
-              ? blocked === true
+              ? blocked === true || !validAccess
               : stamp !== accessStamp;
           accessStamp = stamp;
           if (changed) {
             void retry();
             return;
           }
-          profile = data as Profile;
-          source.show({ profile });
+          // An invalid display field must not unmount an ongoing attempt.
+          const name = typeof data.name === "string" ? data.name.trim() : "";
+          const validName = name.length > 0 && name.length <= 60;
+          const validRevision =
+            data.membershipRevision === undefined ||
+            typeof data.membershipRevision === "string";
+          profile = {
+            role,
+            name: validName ? name : "Ism aniqlanmadi",
+            ...(validRevision &&
+              data.membershipRevision && {
+                membershipRevision: data.membershipRevision,
+              }),
+          };
+          if (
+            !validAccess ||
+            !validRevision ||
+            (!validName && role !== "admin")
+          )
+            source.show({ profile, issue: "invalid" });
+          else source.show({ profile });
         },
         (error) => {
           if (version === generation) interrupted(error);

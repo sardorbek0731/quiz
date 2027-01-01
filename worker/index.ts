@@ -123,7 +123,11 @@ async function route(
       });
       if (!success) return tooMany();
     }
-    return handleStudentGroups(request, env, student.uid);
+    return handleStudentGroups(
+      request,
+      { ...env, attemptSession: student.attemptSession },
+      student.uid,
+    );
   }
 
   if (pathname === "/api/teacher/questions") {

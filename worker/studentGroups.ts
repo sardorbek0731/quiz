@@ -8,7 +8,7 @@ import {
 } from "./groups";
 import { membershipChange } from "./members";
 import type { GradeDoc as Doc } from "./grades";
-import type { Env } from "./auth";
+import { checkAccess, type Env } from "./auth";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -196,6 +196,7 @@ export async function handleStudentGroups(
 
   const user = await read(env, root + "/users/" + uid);
   if (!user) return fail("Profil topilmadi", 404);
+  checkAccess(env.attemptSession, user);
   const identity = studentIdentity(user.fields);
   if (!identity || !user.updateTime)
     return fail(

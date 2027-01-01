@@ -5,7 +5,13 @@ import {
   validLogin,
 } from "../src/shared/identity.ts";
 import { getAccessToken, type ServiceEnv } from "./google";
-import { firestore, firestoreRows, orderedDocuments } from "./groups";
+import {
+  firestore,
+  firestoreRows,
+  orderedDocuments,
+  writeConflict,
+} from "./groups";
+import { firstWriteTime } from "./releaseRounds";
 import { issueReset } from "./passwordReset";
 import type { Env } from "./auth";
 
@@ -21,11 +27,14 @@ type Doc = {
   >;
 };
 
+const authTimeout = 10000;
+
 type Identity = {
   localId: string;
   disabled?: boolean;
   email?: string;
   validSince?: string;
+  createdAt?: string;
 };
 async function identities(response: Response) {
   if (!response.ok) return;
@@ -38,7 +47,9 @@ async function identities(response: Response) {
     !Array.isArray(users) ||
     users.some(
       (user) =>
-        !user?.localId ||
+        typeof user?.localId !== "string" ||
+        !user.localId ||
+        (user.email !== undefined && typeof user.email !== "string") ||
         (user.disabled !== undefined && typeof user.disabled !== "boolean") ||
         (user.validSince !== undefined &&
           (typeof user.validSince !== "string" ||
@@ -69,6 +80,7 @@ export async function handleUsers(
           "Content-Type": "application/json",
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(authTimeout),
       },
     );
   }
@@ -82,44 +94,55 @@ export async function handleUsers(
     if (!response.ok) throw new Error("Firestore o'qilmadi");
     const rows = await firestoreRows<{ document?: Doc }>(response);
 
-    const users = rows.flatMap(({ document }) => {
+    const profiles = rows.flatMap(({ document }) => {
       const role = document?.fields.role?.stringValue;
       if (!document || (role !== "teacher" && role !== "student")) return [];
       return [
         {
-          revision: document.updateTime,
-          resetRequested:
-            Number(document.fields.resetRequestedAt?.integerValue) >
-            Date.now() - 86400000,
-          uid: document.name.split("/").pop()!,
-          name: document.fields.name?.stringValue ?? "",
-          login: document.fields.login?.stringValue ?? "",
-          role,
-          blocked: document.fields.blocked?.booleanValue === true,
-          needsSync: false,
-          identityMismatch: false,
-          unavailable: true,
-          validSince: "0",
+          floor: document.fields.sessionFloor?.integerValue,
+          user: {
+            revision: document.updateTime,
+            resetRequested:
+              Number(document.fields.resetRequestedAt?.integerValue) >
+              Date.now() - 86400000,
+            uid: document.name.split("/").pop()!,
+            name: document.fields.name?.stringValue ?? "",
+            login: document.fields.login?.stringValue ?? "",
+            role,
+            blocked: document.fields.blocked?.booleanValue === true,
+            needsSync: false,
+            identityMismatch: false,
+            unavailable: true,
+            validSince: "0",
+          },
         },
       ];
     });
 
     // Kirish holatini Auth belgilaydi. Profildagi nusxa yangilanmay qolgan bo‘lishi mumkin.
-    for (let i = 0; i < users.length; i += 100) {
-      const batch = users.slice(i, i + 100);
-      const lookup = await identity("lookup", {
-        localId: batch.map((u) => u.uid),
-      });
-      if (!lookup.ok) return fail("Akkauntlarni tekshirib bo‘lmadi.", 503);
-      const data = await identities(lookup);
-      if (!data) return fail("Akkauntlarni tekshirib bo‘lmadi.", 503);
+    for (let i = 0; i < profiles.length; i += 100) {
+      const batch = profiles.slice(i, i + 100);
+      const localId = batch.map(({ user }) => user.uid);
+      const data = await identity("lookup", { localId })
+        .then(identities)
+        .catch(() => undefined);
+      const expected = new Set(localId);
+      if (!data || data.some((account) => !expected.delete(account.localId)))
+        return fail("Akkauntlarni tekshirib bo‘lmadi.", 503);
       const accounts = new Map(data.map((a) => [a.localId, a]));
-      for (const user of batch) {
+      for (const { user, floor } of batch) {
         const account = accounts.get(user.uid);
         if (!account) continue;
         user.unavailable = false;
         user.validSince = account.validSince ?? "0";
-        user.needsSync = user.blocked !== (account.disabled === true);
+        // Profiles created before the first revocation have no mirrored cutoff.
+        const baseline =
+          floor === undefined
+            ? Math.floor(Number(account.createdAt) / 1000)
+            : Number(floor);
+        user.needsSync =
+          user.blocked !== (account.disabled === true) ||
+          baseline < Number(user.validSince);
         user.blocked = account.disabled === true;
         if (user.role === "teacher") user.login = account.email ?? "";
         else
@@ -129,9 +152,12 @@ export async function handleUsers(
             studentEmail(user.login) !== normalizeIdentity(account.email);
       }
     }
-    return Response.json(users, {
-      headers: { "Cache-Control": "private, no-store" },
-    });
+    return Response.json(
+      profiles.map(({ user }) => user),
+      {
+        headers: { "Cache-Control": "private, no-store" },
+      },
+    );
   }
   if (request.method !== "POST") return fail("Ruxsat etilmagan amal", 405);
 
@@ -168,15 +194,26 @@ export async function handleUsers(
     return fail("Foydalanuvchi topilmadi", 404);
   }
 
+  const pendingUntil = Number(
+    row.found?.fields.accessPendingUntil?.integerValue ?? 0,
+  );
+  if (action !== "sync" && pendingUntil > Date.now())
+    return fail(
+      "Akkaunt holati yangilanmoqda. Biroz kutib ro‘yxatni yangilang.",
+      409,
+    );
   if (action === "issueReset") {
     if (!authenticatedAt || Math.abs(Date.now() / 1000 - authenticatedAt) > 300)
       return fail(
         "Kodni olish uchun administrator hisobiga qayta kiring.",
         403,
       );
-    if (!row.found?.updateTime || row.found.updateTime !== body?.revision)
-      return fail("Profil o‘zgardi. Ro‘yxatni yangilang.", 409);
   }
+  if (
+    (action === "issueReset" || body?.revision !== undefined) &&
+    (!row.found?.updateTime || row.found.updateTime !== body?.revision)
+  )
+    return fail("Profil o‘zgardi. Ro‘yxatni yangilang.", 409);
 
   const uncertain = () =>
     fail("Amal tasdiqlanmadi. Ro‘yxatni yangilab tekshiring.", 503);
@@ -203,6 +240,8 @@ export async function handleUsers(
   const blocked =
     action === "sync" ? account.disabled === true : action === "block";
   const changing = (account.disabled === true) !== blocked;
+  let current = row.found;
+  const until = Date.now() + 3 * authTimeout;
   const event = accountEvent(
     path,
     actor,
@@ -215,20 +254,43 @@ export async function handleUsers(
         : "syncEnabled",
   );
   if (changing) {
+    if (!row.found?.updateTime) return uncertain();
     if (
       body?.validSince !== undefined &&
       body.validSince !== (account.validSince ?? "0")
     )
       return fail("Akkaunt o‘zgardi. Yangilangan holatni tekshiring.", 409);
+    // Claim this profile revision and record the intent atomically. If the
+    // worker stops mid-request, a later administrator can retry after expiry.
+    const claim = (until: number, updateTime: string) => ({
+      update: {
+        name: path,
+        fields: { accessPendingUntil: { integerValue: String(until) } },
+      },
+      updateMask: { fieldPaths: ["accessPendingUntil"] },
+      currentDocument: { updateTime },
+    });
+    const reservation = claim(until, row.found.updateTime);
+    const started = await firestore(env, "commit", {
+      writes: [reservation, event.start],
+    }).catch(() => null);
+    if (!started?.ok)
+      return started && (await writeConflict(started))
+        ? fail("Profil o‘zgardi. Ro‘yxatni yangilang.", 409)
+        : uncertain();
+    const revision = await firstWriteTime(started);
+    // Leave enough time for both bounded Auth requests.
+    if (!revision || Date.now() + 2 * authTimeout >= until) return uncertain();
+    current = {
+      ...row.found,
+      updateTime: revision,
+      fields: { ...row.found.fields, ...reservation.update.fields },
+    };
     // Auth uses whole seconds. Invalidate even a sign-in in the block second.
     const floor = Math.max(
       Number(account.validSince ?? 0),
       Math.floor(Date.now() / 1000) + (blocked ? 1 : 0),
     );
-    const started = await firestore(env, "commit", {
-      writes: [event.start],
-    }).catch(() => null);
-    if (!started?.ok) return uncertain();
     await identity("update", {
       localId: uid,
       disableUser: blocked,
@@ -240,15 +302,19 @@ export async function handleUsers(
       !account ||
       (account.disabled === true) !== blocked ||
       Number(account.validSince ?? 0) < floor
-    )
+    ) {
+      await firestore(env, "commit", { writes: [claim(0, revision)] }).catch(
+        () => null,
+      );
       return uncertain();
+    }
   }
 
   // Auth is authoritative. The profile is a notification and a transaction
   // fence for requests that passed authentication before the change.
   const since = account.validSince ?? "0";
-  let current = row.found;
   const synced = () =>
+    (!changing || current?.fields.accessPendingUntil?.integerValue === "0") &&
     current?.fields.blocked?.booleanValue === blocked &&
     current?.fields.sessionFloor?.integerValue === since;
   for (
@@ -256,10 +322,12 @@ export async function handleUsers(
     i < 2 && current?.updateTime && current.fields.role?.stringValue === role;
     i++
   ) {
-    if (synced()) {
-      if (!changing) return Response.json({ ok: true, blocked });
-      break;
-    }
+    if (synced()) return Response.json({ ok: true, blocked });
+    if (
+      changing &&
+      Number(current.fields.accessPendingUntil?.integerValue) !== until
+    )
+      return uncertain();
     if (Number(current.fields.sessionFloor?.integerValue ?? 0) > Number(since))
       break;
     const saved = await firestore(env, "commit", {
@@ -270,9 +338,16 @@ export async function handleUsers(
             fields: {
               blocked: { booleanValue: blocked },
               sessionFloor: { integerValue: since },
+              ...(changing && { accessPendingUntil: { integerValue: "0" } }),
             },
           },
-          updateMask: { fieldPaths: ["blocked", "sessionFloor"] },
+          updateMask: {
+            fieldPaths: [
+              "blocked",
+              "sessionFloor",
+              ...(changing ? ["accessPendingUntil"] : []),
+            ],
+          },
           currentDocument: { updateTime: current.updateTime },
         },
         changing ? event.complete : event.instant,
@@ -288,13 +363,13 @@ export async function handleUsers(
     )
       return uncertain();
   }
+  if (synced()) return Response.json({ ok: true, blocked });
   if (changing) {
     const logged = await firestore(env, "commit", {
       writes: [event.complete],
     }).catch(() => null);
     if (!logged?.ok) return uncertain();
   }
-  if (synced()) return Response.json({ ok: true, blocked });
   return Response.json({
     ok: true,
     blocked,

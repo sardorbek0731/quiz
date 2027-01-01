@@ -401,3 +401,64 @@ test("recovery requires a current invitation and can use a rotated code", async 
     "pending",
   );
 });
+
+for (const role of ["student", "teacher"])
+  test(
+    role +
+      " recovery survives a second lost reply without repeating the profile write",
+    async (t) => {
+      const f = enrollment(t, true, "offline", (identity) =>
+        Response.json({ ...identity, idToken: "session" }),
+      );
+      const submit = (requestId) =>
+        role === "student"
+          ? f.apply({ requestId })
+          : createTeacher(
+              req("", {
+                name: "Ali",
+                email: "teacher@example.com",
+                password: "local-test",
+                requestId,
+              }),
+              env,
+            );
+      assert.equal((await submit(f.requestId)).status, 503);
+      const retry = crypto.randomUUID();
+      assert.equal((await submit(retry)).status, 201);
+      if (role === "student")
+        f.db.put(f.path, {
+          ...f.db.get(f.path).fields,
+          joinOpen: { booleanValue: false },
+        });
+      assert.equal((await submit(retry)).status, 201);
+      assert.equal((await submit(crypto.randomUUID())).status, 400);
+      assert.equal((await submit(f.requestId)).status, 201);
+      assert.ok(
+        !JSON.stringify(f.db.get("accountCreations/" + f.uid())).includes(
+          retry,
+        ),
+      );
+      assert.deepEqual(f.stats(), [1, 0, 2]);
+    },
+  );
+
+test("a stale session cannot enroll after its revocation reaches the profile", async (t) => {
+  const f = enrollment(t, false);
+  const user = f.db.get("users/a");
+  f.db.put("users/a", {
+    ...user.fields,
+    sessionFloor: { integerValue: "101" },
+  });
+  await assert.rejects(
+    handleStudentGroups(
+      req("", { code: "ABC234" }),
+      {
+        ...env,
+        attemptSession: { path: user.name, role: "student", time: 100 },
+      },
+      "a",
+    ),
+    { reason: "expired" },
+  );
+  assert.equal(f.db.get(f.path + "/members/a"), undefined);
+});

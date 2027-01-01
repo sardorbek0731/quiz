@@ -7,7 +7,8 @@ import {
 } from "./groups";
 import { getAccessToken, type ServiceEnv } from "./google";
 
-type AttemptSession = { path: string; time: number };
+type Role = "admin" | "teacher" | "student";
+type AttemptSession = { path: string; time: number; role: Role };
 export interface Env {
   attemptSession?: AttemptSession;
   VITE_FIREBASE_API_KEY: string;
@@ -47,9 +48,16 @@ async function json<T>(response: Response): Promise<T> {
   return value as T;
 }
 
-async function account(response: Response) {
+async function account(response: Response, expectedUid?: string) {
   const { users } = await json<{ users?: Account[] }>(response);
-  if (!Array.isArray(users) || users.length !== 1 || !users[0]?.localId)
+  if (
+    !Array.isArray(users) ||
+    users.length !== 1 ||
+    typeof users[0]?.localId !== "string" ||
+    !users[0].localId ||
+    (expectedUid !== undefined && users[0].localId !== expectedUid) ||
+    (users[0].disabled !== undefined && typeof users[0].disabled !== "boolean")
+  )
     throw new AuthUnavailable();
   if (users[0].disabled) throw new SessionRejected("blocked");
   return users[0];
@@ -125,8 +133,7 @@ export async function session(request: Request, env: Service) {
       },
     );
     if (!admin.ok) throw new AuthUnavailable();
-    user = await account(admin);
-    if (user.localId !== uid) throw new AuthUnavailable();
+    user = await account(admin, uid);
   }
   if (
     typeof user.validSince !== "string" ||
@@ -160,9 +167,13 @@ export async function syncSession(request: Request, env: Service) {
       .then(firestoreRows<DocumentRow>)
       .catch(() => []);
     const doc = orderedDocuments([path], rows)?.[0].found;
-    if (!doc?.updateTime || !doc.fields?.role?.stringValue)
+    const role = doc?.fields?.role?.stringValue;
+    if (
+      !doc?.updateTime ||
+      (role !== "admin" && role !== "teacher" && role !== "student")
+    )
       throw new AuthUnavailable();
-    checkAccess({ path, time: user.time }, doc);
+    checkAccess({ path, time: user.time, role }, doc);
     const floor = Number(doc.fields.sessionFloor?.integerValue ?? 0);
     if (floor >= user.validSince) return new Response(null, { status: 204 });
     const saved = await firestore(env, "commit", {
@@ -183,11 +194,7 @@ export async function syncSession(request: Request, env: Service) {
   throw new AuthUnavailable();
 }
 
-export async function getUser(
-  request: Request,
-  env: Service,
-  role: "admin" | "teacher" | "student",
-) {
+export async function getUser(request: Request, env: Service, role: Role) {
   const current = await session(request, env);
   if (!current) return null;
   const { uid, token } = current;
@@ -210,6 +217,7 @@ export async function getUser(
   const attemptSession = {
     path: `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${uid}`,
     time: current.time,
+    role,
   };
   checkAccess(attemptSession, {
     name: attemptSession.path,
@@ -221,10 +229,19 @@ export async function getUser(
 // Recheck the same profile inside each student write transaction.
 export function checkAccess(
   session: AttemptSession | undefined,
-  doc?: { name: string; fields: { sessionFloor?: { integerValue?: string } } },
+  doc?: {
+    name: string;
+    fields: {
+      role?: { stringValue?: string };
+      sessionFloor?: { integerValue?: string };
+    };
+  },
 ) {
   if (!session) return;
   if (doc?.name !== session.path || !doc.fields) throw new AuthUnavailable();
+  const role = doc.fields.role?.stringValue;
+  if (!role) throw new AuthUnavailable();
+  if (role !== session.role) throw new SessionRejected("expired");
   const floor = doc.fields.sessionFloor;
   if (!floor) return;
   if (!/^\d+$/.test(floor.integerValue ?? "")) throw new AuthUnavailable();
