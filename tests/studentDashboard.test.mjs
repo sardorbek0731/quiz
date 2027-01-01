@@ -35,7 +35,12 @@ async function fixture(t) {
     joinOpen: { booleanValue: true },
   });
   f.db.put("codes/ABC234", { groupId: str(group) });
-  const join = () => handleStudentGroups(req("", { code: "ABC234" }), env, "a");
+  const join = () =>
+    handleStudentGroups(
+      req("", { code: "ABC234", requestId: crypto.randomUUID() }),
+      env,
+      "a",
+    );
   return { ...f, id, group, member, profile, revision, change, join };
 }
 
@@ -56,7 +61,7 @@ test("removal, joining and approval notify the profile in the same commit, inclu
   const joined = await ok(await f.join());
   assert.equal(joined.membershipRevision, f.revision());
   assert.notEqual(joined.membershipRevision, removed.membershipRevision);
-  assert.equal((await f.join()).status, 400);
+  assert.equal((await f.join()).status, 200);
   assert.equal(joined.membershipRevision, f.revision());
   const pending = await dashboard(removed.memberships);
   assert.equal(pending.unchanged, true);

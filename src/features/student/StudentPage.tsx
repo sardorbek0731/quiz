@@ -9,6 +9,7 @@ import { signOut } from "firebase/auth";
 import { flushSync } from "react-dom";
 import type { Result } from "../../shared/scorePolicy";
 import { groupLabels } from "../../shared/testIdentity";
+import { creationRequest } from "../../shared/creationRequest";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
@@ -117,7 +118,7 @@ function Dashboard({
   access: ReturnType<typeof testWindow>;
   onStart: (data: Attempt | Result, details: string) => void;
 }) {
-  const { profile } = useAuth();
+  const { profile, user } = useAuth();
   const [groups, setGroups] = useState<StudentGroup[] | null>(null);
   const [tests, setTests] = useState<StudentTest[] | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -163,23 +164,36 @@ function Dashboard({
     dashboard.current?.changed(profile?.membershipRevision);
   }, [profile?.membershipRevision]);
 
-  const [error, formAction, pending] = useActionState(
+  const [message, formAction, pending] = useActionState(
     async (_error: string, formData: FormData) => {
       try {
+        if (!user || auth.currentUser !== user) return "Tizimga qayta kiring.";
+        const code = String(formData.get("code") ?? "")
+          .trim()
+          .toUpperCase();
+        if (!/^[A-Z2-9]{6}$/.test(code)) return "Guruh kodi noto‘g‘ri.";
+        const action = creationRequest("join:" + user.uid + ":" + code, true);
         const response = await api("/api/student/groups", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: formData.get("code") }),
+          body: JSON.stringify({ code, requestId: action.requestId }),
+          signal: AbortSignal.timeout(15000),
         });
         if (!response.ok) {
           const data = (await response.json()) as { error: string };
+          if (response.status === 409 || response.status === 400)
+            action.finish();
           return data.error;
         }
-        const { membershipRevision } = await response.json();
+        const { status, membershipRevision } = await response.json();
+        if (status !== "approved" && status !== "pending") throw Error();
+        action.finish();
         dashboard.current?.changed(membershipRevision);
-        return "";
+        return status === "approved"
+          ? "Siz guruhga a’zosiz."
+          : "Ariza qabul qilingan. O‘qituvchi tasdig‘i kutilmoqda.";
       } catch {
-        return "Server bilan bog'lanib bo'lmadi";
+        return "Ariza tasdiqlanmadi. Shu kod bilan qayta urining.";
       }
     },
     "",
@@ -196,7 +210,7 @@ function Dashboard({
           {pending ? "Kutilmoqda..." : "Guruhga yozilish"}
         </button>
       </form>
-      {error && <p>{error}</p>}
+      {message && <p role="status">{message}</p>}
 
       <h2>Guruhlarim</h2>
       <button onClick={() => dashboard.current?.refresh()}>Yangilash</button>

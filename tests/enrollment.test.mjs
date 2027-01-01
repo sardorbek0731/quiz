@@ -486,7 +486,7 @@ test("a stale session cannot enroll after its revocation reaches the profile", a
   });
   await assert.rejects(
     handleStudentGroups(
-      req("", { code: "ABC234" }),
+      req("", { code: "ABC234", requestId: crypto.randomUUID() }),
       {
         ...env,
         attemptSession: { path: user.name, role: "student", time: 100 },
@@ -708,4 +708,121 @@ test("collision retries are bounded and retired codes remain reserved", async (t
     (await f.create("Other", "owner", crypto.randomUUID())).status,
     503,
   );
+});
+
+test("parallel applications to one group share a single pending membership", async (t) => {
+  const f = enrollment(t, false);
+  const replies = await Promise.all([
+    f.apply(),
+    f.apply(),
+    f.apply({ requestId: crypto.randomUUID() }),
+  ]);
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 200, 201]);
+  const data = await Promise.all(replies.map((r) => r.json()));
+  assert.equal(new Set(data.map((d) => d.membershipRevision)).size, 1);
+  assert.deepEqual(f.db.get("users/a").fields.groupIds.arrayValue.values, [
+    { stringValue: f.id },
+  ]);
+});
+test("simultaneous applications to different teachers keep both memberships", async (t) => {
+  const f = enrollment(t, false);
+  const second = await (
+    await createGroup(
+      req("", { name: "Other", requestId: crypto.randomUUID() }),
+      env,
+      "other",
+    )
+  ).json();
+  const replies = await Promise.all([
+    f.apply(),
+    f.apply({ code: second.code, requestId: crypto.randomUUID() }),
+  ]);
+  assert.ok(replies.every((r) => r.status === 201));
+  assert.deepEqual(
+    f.db
+      .get("users/a")
+      .fields.groupIds.arrayValue.values.map((v) => v.stringValue)
+      .sort(),
+    [f.id, second.id].sort(),
+  );
+});
+test("a lost reply survives code rotation but cannot recreate a rejected application", async (t) => {
+  const f = enrollment(t, false, "lost");
+  const result = await f.apply();
+  assert.equal(result.status, 200);
+  const member = f.path + "/members/a";
+  f.db.put(f.path, {
+    ...f.db.get(f.path).fields,
+    code: { stringValue: "XYZ234" },
+    joinOpen: { booleanValue: false },
+  });
+  assert.equal((await f.apply()).status, 200);
+  const { firestore } = await import("../worker/groups.ts");
+  await firestore(env, "commit", {
+    writes: [{ delete: f.db.get(member).name }],
+  }).catch(() => null);
+  assert.equal((await f.apply()).status, 409);
+  assert.equal(f.db.get(member), undefined);
+});
+test("retrying after approval returns the decision and after removal needs a new key", async (t) => {
+  const f = enrollment(t, false);
+  f.db.put(f.path, {
+    ...f.db.get(f.path).fields,
+    teacherId: { stringValue: "owner" },
+  });
+  const { handleMembers } = await import("../worker/members.ts");
+  const path = f.path + "/members/a";
+  const change = (action) =>
+    handleMembers(
+      req(
+        "",
+        { uid: "a", action, revision: f.db.get(path).updateTime },
+        "POST",
+        "&groupId=" + f.id,
+      ),
+      env,
+      "owner",
+    );
+  assert.equal((await f.apply()).status, 201);
+  assert.ok((await change("approve")).ok);
+  const before = f.db.get(path).updateTime;
+  assert.equal((await (await f.apply()).json()).status, "approved");
+  assert.equal(f.db.get(path).updateTime, before);
+  assert.ok((await change("remove")).ok);
+  assert.equal((await f.apply()).status, 409);
+  assert.equal((await f.apply({ requestId: crypto.randomUUID() })).status, 201);
+  assert.equal((await f.apply()).status, 409);
+});
+test("an orphaned group index grants no access and permits a fresh application", async (t) => {
+  const f = enrollment(t, false);
+  f.db.put("users/a", {
+    ...f.db.get("users/a").fields,
+    groupIds: { arrayValue: { values: [{ stringValue: f.id }] } },
+  });
+  assert.equal((await f.apply()).status, 201);
+  assert.equal(
+    f.db.get(f.path + "/members/a").fields.status.stringValue,
+    "pending",
+  );
+  assert.equal(f.db.get("users/a").fields.groupIds.arrayValue.values.length, 1);
+});
+test("an approved membership repairs a missing index without touching its revision", async (t) => {
+  const f = enrollment(t, false);
+  const path = f.path + "/members/a";
+  f.db.put(path, { status: { stringValue: "approved" } });
+  const before = f.db.get(path).updateTime;
+  const r = await f.apply();
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).status, "approved");
+  assert.equal(f.db.get(path).updateTime, before);
+  assert.equal(
+    f.db.get("users/a").fields.groupIds.arrayValue.values[0].stringValue,
+    f.id,
+  );
+});
+test("unconfirmed write without evidence returns a retryable failure", async (t) => {
+  const f = enrollment(t, false, "offline");
+  assert.equal((await f.apply()).status, 503);
+  assert.equal(f.db.get(f.path + "/members/a"), undefined);
+  assert.equal((await f.apply()).status, 201);
 });

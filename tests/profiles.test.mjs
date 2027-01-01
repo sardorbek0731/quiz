@@ -98,7 +98,12 @@ test("a profile edit during enrollment forces a clean retry", async (t) => {
     }
     return send(url, init);
   });
-  const join = () => handleStudentGroups(req("", { code: "ABC234" }), env, "a");
+  const join = () =>
+    handleStudentGroups(
+      req("", { code: "ABC234", requestId: crypto.randomUUID() }),
+      env,
+      "a",
+    );
   assert.equal((await join()).status, 409);
   assert.equal(f.db.get(f.member), undefined);
   await ok(await join());
