@@ -34,7 +34,7 @@ const { createTeacher } = await import("../worker/users.ts");
 const { registerStudent } = await import("../worker/students.ts");
 const { handleStudentGroups } = await import("../worker/studentGroups.ts");
 
-function enrollment(t, registration, change) {
+function enrollment(t, registration, change, proof) {
   const db = mockFirestore(t);
   const id = crypto.randomUUID(),
     path = "groups/" + id,
@@ -58,10 +58,14 @@ function enrollment(t, registration, change) {
     if (url.endsWith("/accounts")) {
       if (identity) return Response.json({}, { status: 400 });
       created++;
-      const { localId, email } = JSON.parse(init.body);
-      identity = { localId, email };
+      const { localId, email, displayName } = JSON.parse(init.body);
+      identity = { localId, email, displayName };
       if (change === "lostAuth") throw new Error("lost Auth reply");
       return Response.json(identity);
+    }
+    if (url.includes("/accounts:signInWithPassword?")) {
+      if (!proof) return Response.json({}, { status: 400 });
+      return proof(identity, JSON.parse(init.body));
     }
     if (url.endsWith(":lookup")) {
       return Response.json({ users: identity ? [identity] : [] });
@@ -286,9 +290,15 @@ test("retry keys survive reload and are cleared after confirmation", async (t) =
   const reload = await import("../src/shared/creationRequest.ts?reload");
   const retry = reload.creationRequest("student:ali1");
   assert.equal(retry.requestId, first.requestId);
-  assert.notEqual(reload.creationRequest("teacher:ali1").requestId, first.requestId);
+  assert.notEqual(
+    reload.creationRequest("teacher:ali1").requestId,
+    first.requestId,
+  );
   retry.finish();
-  assert.notEqual(reload.creationRequest("student:ali1").requestId, first.requestId);
+  assert.notEqual(
+    reload.creationRequest("student:ali1").requestId,
+    first.requestId,
+  );
 });
 
 test("a retry never replaces a teacher's original password", async (t) => {
@@ -307,4 +317,87 @@ test("a retry never replaces a teacher's original password", async (t) => {
   const retry = await submit("different");
   assert.deepEqual(await retry.json(), { uid: f.uid(), resumed: true });
   assert.deepEqual(f.stats(), [1, 0, 2]);
+});
+
+for (const role of ["teacher", "student"]) {
+  test(
+    role + " can recover after closing the browser only with Firebase proof",
+    async (t) => {
+      let calls = 0;
+      const f = enrollment(t, true, "offline", (identity, body) => {
+        calls++;
+        if (body.password !== "local-test")
+          return Response.json({}, { status: 400 });
+        return Response.json({ ...identity, idToken: "session" });
+      });
+      const submit = (requestId, password = "local-test", name = "Ali") =>
+        role === "student"
+          ? f.apply({ requestId, password, name })
+          : createTeacher(
+              req("", {
+                name,
+                email: "teacher@example.com",
+                password,
+                requestId,
+              }),
+              env,
+            );
+      assert.equal((await submit(f.requestId)).status, 503);
+      const retry = crypto.randomUUID();
+      assert.equal((await submit(retry, "local-test", "Other")).status, 400);
+      assert.equal(calls, 0);
+      assert.equal((await submit(retry, "wrong-password")).status, 400);
+      assert.equal(f.db.get("users/" + f.uid()), undefined);
+      const recovered = await submit(retry);
+      assert.equal(recovered.status, 201);
+      assert.doesNotMatch(await recovered.text(), /session|local-test/);
+      assert.equal(f.db.get("users/" + f.uid()).fields.role.stringValue, role);
+      assert.equal((await submit(crypto.randomUUID())).status, 400);
+      assert.equal(calls, 2);
+      assert.deepEqual(f.stats(), [1, 0, 2]);
+    },
+  );
+}
+for (const [mode, status] of [
+  ["wrong uid", 400],
+  ["wrong email", 400],
+  ["missing token", 400],
+  ["outage", 503],
+]) {
+  test("incomplete registration stays untouched on " + mode, async (t) => {
+    const f = enrollment(t, true, "offline", (identity) => {
+      if (mode === "outage") throw new Error("offline");
+      return Response.json({
+        localId: mode === "wrong uid" ? "different" : identity.localId,
+        email: mode === "wrong email" ? "other@example.com" : identity.email,
+        idToken: mode === "missing token" ? undefined : "session",
+      });
+    });
+    assert.equal((await f.apply()).status, 503);
+    assert.equal(
+      (await f.apply({ requestId: crypto.randomUUID() })).status,
+      status,
+    );
+    assert.equal(f.db.get("users/" + f.uid()), undefined);
+    assert.deepEqual(f.stats(), [1, 0, 1]);
+  });
+}
+test("recovery requires a current invitation and can use a rotated code", async (t) => {
+  const f = enrollment(t, true, "offline", (identity) =>
+    Response.json({ ...identity, idToken: "session" }),
+  );
+  assert.equal((await f.apply()).status, 503);
+  const requestId = crypto.randomUUID();
+  f.db.put(f.path, {
+    ...f.db.get(f.path).fields,
+    code: { stringValue: "NEW234" },
+  });
+  f.db.put("codes/NEW234", { groupId: { stringValue: f.id } });
+  assert.equal((await f.apply({ requestId })).status, 400);
+  assert.deepEqual(f.stats(), [1, 0, 1]);
+  assert.equal((await f.apply({ requestId, code: "NEW234" })).status, 201);
+  assert.equal(
+    f.db.get(f.path + "/members/" + f.uid()).fields.status.stringValue,
+    "pending",
+  );
 });

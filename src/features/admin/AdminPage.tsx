@@ -1,3 +1,4 @@
+import { normalizeIdentity, validTeacherEmail } from "../../shared/identity";
 import { creationRequest } from "../../shared/creationRequest";
 import { useActionState, useState } from "react";
 import { UserList } from "./UserList";
@@ -8,7 +9,10 @@ import { ChangePassword } from "../auth/ChangePassword";
 
 async function createTeacher(_message: string, formData: FormData) {
   try {
-    const creation = creationRequest("teacher:" + formData.get("email"));
+    const email = normalizeIdentity(String(formData.get("email")));
+    if (!validTeacherEmail(email))
+      return "O‘qituvchi uchun haqiqiy email kiriting.";
+    const creation = creationRequest("teacher:" + email);
     formData.set("requestId", creation.requestId);
     const response = await api("/api/admin/teachers", {
       method: "POST",
@@ -26,7 +30,7 @@ async function createTeacher(_message: string, formData: FormData) {
     const data = (await response.json()) as { error?: string };
     return data.error ?? "Xatolik yuz berdi";
   } catch {
-    return "Natija tasdiqlanmadi. Shu oynada dastlabki ma’lumotlar bilan qayta urining.";
+    return "Natija tasdiqlanmadi. Dastlabki ma’lumotlar bilan qayta urining.";
   }
 }
 
@@ -47,7 +51,7 @@ export function AdminPage() {
 
       <form action={formAction}>
         <h2>Yangi o'qituvchi</h2>
-        <input name="name" placeholder="Ism" required />
+        <input name="name" maxLength={60} placeholder="Ism" required />
         <input name="email" type="email" placeholder="Email" required />
         <input
           name="password"

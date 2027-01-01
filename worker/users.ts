@@ -1,3 +1,7 @@
+import {
+  normalizeIdentity,
+  validTeacherEmail,
+} from "../src/shared/identity.ts";
 import { getAccessToken, type ServiceEnv } from "./google";
 import { firestore, firestoreRows, orderedDocuments } from "./groups";
 import type { Env } from "./auth";
@@ -15,10 +19,15 @@ type Account = {
   code?: string;
 };
 
-type Identity = { localId?: string; email?: string; disabled?: boolean };
+type Identity = {
+  localId?: string;
+  email?: string;
+  displayName?: string;
+  disabled?: boolean;
+};
 
-// A fresh salt prevents reusing a deleted UID. Only the original request can
-// resume an incomplete creation. Neither the password nor the retry key is stored.
+// A fresh salt prevents reusing a deleted UID. A matching request can resume
+// without a second sign-in. Neither the password nor the retry key is stored.
 async function accountId(salt: string, key: string, account: Account) {
   const { role, email, name, code } = account;
   const input = JSON.stringify([salt, key, role, email, name, code]);
@@ -46,7 +55,7 @@ export async function createAccount(
     return fail("So‘rov identifikatori noto‘g‘ri.");
   const uncertain = () =>
     fail(
-      "Natija tasdiqlanmadi. Shu oynada dastlabki ma’lumotlar bilan qayta urining.",
+      "Natija tasdiqlanmadi. Dastlabki ma’lumotlar bilan qayta urining.",
       503,
     );
   const invalid = () =>
@@ -54,7 +63,7 @@ export async function createAccount(
       inviteClosed
         ? "Guruh kodi noto‘g‘ri yoki yozilish yopiq"
         : role === "student"
-          ? "Login band yoki noto‘g‘ri."
+          ? "Login band yoki ma’lumotlar mos emas. Avval ro‘yxatdan o‘tgan bo‘lsangiz, tizimga kiring."
           : "Email band yoki noto‘g‘ri.",
     );
   if (inviteClosed && !requestId) return invalid();
@@ -87,6 +96,7 @@ export async function createAccount(
     ? await created.json().catch(() => null)
     : null;
   const replay = result?.localId !== uid;
+  let needsPassword = false;
   if (replay) {
     // A timeout can follow a successful Auth write. Email alone is never proof.
     const lookup = await post(":lookup", { email: [email] });
@@ -104,12 +114,13 @@ export async function createAccount(
       user.disabled ||
       user.email?.toLowerCase() !== email ||
       !user.localId ||
-      !/^[a-f0-9]{96}$/.test(user.localId) ||
-      user.localId !==
-        (await accountId(user.localId.slice(0, 32), key, account))
+      !/^[a-f0-9]{96}$/.test(user.localId)
     )
       return invalid();
     uid = user.localId;
+    needsPassword = uid !== (await accountId(uid.slice(0, 32), key, account));
+    if (needsPassword && (inviteClosed || user.displayName !== name))
+      return invalid();
   }
 
   const success = () =>
@@ -146,9 +157,14 @@ export async function createAccount(
   };
   if (replay) {
     const state = await inspect();
-    if (state === "saved") return success();
+    if (state === "saved") return needsPassword ? invalid() : success();
+    if (state === "unknown") return uncertain();
+    if (needsPassword) {
+      const verified = await confirmOwner(env, email, password, uid);
+      if (verified === null) return uncertain();
+      if (!verified) return invalid();
+    }
     if (state === "cancelled") return cleanup();
-    if (state !== "pending") return uncertain();
   }
   const saved = inviteClosed
     ? null
@@ -165,6 +181,36 @@ export async function createAccount(
   return (await inspect()) === "saved" ? success() : uncertain();
 }
 
+// A lost browser session cannot establish ownership by email or name.
+// Verify only unfinished creations and never return or persist Firebase tokens.
+async function confirmOwner(
+  env: Env,
+  email: string,
+  password: string,
+  uid: string,
+) {
+  const response = await fetch(
+    "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" +
+      encodeURIComponent(env.VITE_FIREBASE_API_KEY),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password, returnSecureToken: true }),
+    },
+  ).catch(() => null);
+  if (!response?.ok) return response?.status === 400 ? false : null;
+  const result = (await response.json().catch(() => null)) as
+    | (Identity & { idToken?: string })
+    | null;
+  if (!result) return null;
+  return (
+    result.localId === uid &&
+    result.email?.toLowerCase() === email &&
+    typeof result.idToken === "string" &&
+    result.idToken.length > 0
+  );
+}
+
 export async function createTeacher(request: Request, env: Env & ServiceEnv) {
   const body = (await request.json().catch(() => null)) as {
     name?: unknown;
@@ -174,14 +220,16 @@ export async function createTeacher(request: Request, env: Env & ServiceEnv) {
   } | null;
 
   const name = (typeof body?.name === "string" ? body.name : "").trim();
-  const email = (typeof body?.email === "string" ? body.email : "")
-    .trim()
-    .toLowerCase();
+  const email = normalizeIdentity(
+    typeof body?.email === "string" ? body.email : "",
+  );
   const password = typeof body?.password === "string" ? body.password : "";
 
-  if (!name || !email || password.length < 8) {
+  if (!validTeacherEmail(email))
+    return fail("O‘qituvchi uchun haqiqiy email kiriting.");
+  if (!name || name.length > 60 || password.length < 8) {
     return Response.json(
-      { error: "Ism, email va kamida 8 belgili parol kerak" },
+      { error: "1–60 belgili ism va kamida 8 belgili parol kerak" },
       { status: 400 },
     );
   }

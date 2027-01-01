@@ -31,16 +31,19 @@ import { studentAnalysis } from "./studentAnalysis";
 import { runGrading } from "./grading";
 import { resumeRegrading } from "./regrading";
 
+type RateLimit = {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+};
 type Limits = {
-  JOIN_LIMIT: {
-    limit(options: { key: string }): Promise<{ success: boolean }>;
-  };
+  JOIN_LIMIT: RateLimit;
+  REGISTER_IP: RateLimit;
+  REGISTER_LOGIN: RateLimit;
 };
 
 const tooMany = () =>
   Response.json(
     { error: "Urinishlar juda ko'p, 1 daqiqadan keyin qayta urinib ko'ring" },
-    { status: 429 },
+    { status: 429, headers: { "Retry-After": "60" } },
   );
 
 async function route(
@@ -72,9 +75,14 @@ async function route(
 
   if (pathname === "/api/register" && request.method === "POST") {
     const ip = request.headers.get("CF-Connecting-IP") ?? "local";
-    const { success } = await env.JOIN_LIMIT.limit({ key: `register:${ip}` });
+    const { success } = await env.REGISTER_IP.limit({ key: ip });
     if (!success) return tooMany();
-    return registerStudent(request, env);
+    const check = async (limit: RateLimit, key: string) =>
+      (await limit.limit({ key })).success ? undefined : tooMany();
+    return registerStudent(request, env, {
+      login: (login) => check(env.REGISTER_LOGIN, ip + ":" + login),
+      invalidInvite: () => check(env.JOIN_LIMIT, "invalid:" + ip),
+    });
   }
 
   if (pathname === "/api/teacher/members") {

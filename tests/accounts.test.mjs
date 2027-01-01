@@ -125,3 +125,139 @@ test("invalid account fields cannot be silently converted into names and passwor
   }
   assert.equal(fetchMock.mock.callCount(), 0);
 });
+
+test("login normalization, legacy email compatibility and safe error messages", async () => {
+  const { signInAddress, loginError } = await import(
+    "../src/shared/identity.ts"
+  );
+  assert.equal(signInAddress("  Ali.01 "), "ali.01@student.quiz.local");
+  assert.equal(signInAddress(" Teacher@Example.COM "), "teacher@example.com");
+  assert.equal(
+    signInAddress("a_b@student.quiz.local"),
+    "a_b@student.quiz.local",
+  );
+  for (const value of ["", "abc", "ali a", "a".repeat(31)])
+    assert.equal(signInAddress(value), null);
+  const message = (code) => loginError({ code: "auth/" + code });
+  assert.equal(message("user-not-found"), message("wrong-password"));
+  assert.equal(
+    new Set(
+      [
+        "network-request-failed",
+        "user-disabled",
+        "invalid-credential",
+        "too-many-requests",
+      ].map(message),
+    ).size,
+    4,
+  );
+});
+
+test("teacher creation rejects reserved domain, invalid email and long names before Auth", async (t) => {
+  const { createTeacher } = await import("../worker/users.ts");
+  const send = t.mock.method(globalThis, "fetch", () => {
+    throw new Error("unexpected fetch");
+  });
+  for (const values of [
+    { email: " ALI@STUDENT.QUIZ.LOCAL " },
+    { email: "ali@bad email.com" },
+    { email: "a@@b.com" },
+    { name: "a".repeat(61) },
+  ]) {
+    assert.equal(
+      (
+        await createTeacher(
+          req("", {
+            name: "Ali",
+            email: "a@example.com",
+            password: "password",
+            ...values,
+          }),
+          env,
+        )
+      ).status,
+      400,
+    );
+  }
+  assert.equal(send.mock.callCount(), 0);
+});
+
+test("100 students sharing an IP can register while repeated login and invalid invite attempts remain limited", async (t) => {
+  const { readFile } = await import("node:fs/promises");
+  const { ratelimits } = JSON.parse(
+    await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"),
+  );
+  const limits = Object.fromEntries(
+    ratelimits.map(({ name, simple }) => {
+      const counts = new Map();
+      return [
+        name,
+        {
+          async limit({ key }) {
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+            return { success: counts.get(key) <= simple.limit };
+          },
+        },
+      ];
+    }),
+  );
+  const db = mockFirestore(t);
+  const id = crypto.randomUUID();
+  db.put("codes/ABC234", { groupId: { stringValue: id } });
+  db.put("groups/" + id, {
+    code: { stringValue: "ABC234" },
+    joinOpen: { booleanValue: true },
+  });
+  const send = globalThis.fetch;
+  const users = new Map();
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/accounts")) {
+      const { localId, email, displayName } = JSON.parse(init.body);
+      if (users.has(email)) return Response.json({}, { status: 400 });
+      users.set(email, { localId, email, displayName });
+      return Response.json({ localId });
+    }
+    if (url.endsWith(":lookup")) {
+      const user = users.get(JSON.parse(init.body).email[0]);
+      return Response.json({ users: user ? [user] : [] });
+    }
+    return send(url, init);
+  });
+  const apply = (login, ip = "school", code = "ABC234") =>
+    worker.fetch(
+      new Request("https://quiz.invalid/api/register", {
+        method: "POST",
+        headers: { "CF-Connecting-IP": ip },
+        body: JSON.stringify({
+          name: "Ali",
+          login,
+          code,
+          password: "local-test",
+          requestId: crypto.randomUUID(),
+        }),
+      }),
+      { ...env, ...limits },
+    );
+  const batch = await Promise.all(
+    Array.from({ length: 100 }, (_, i) => apply("user" + i)),
+  );
+  assert.ok(batch.every((r) => r.status === 201));
+  assert.equal(users.size, 100);
+  for (const { localId } of users.values())
+    assert.equal(
+      db.get("groups/" + id + "/members/" + localId).fields.status.stringValue,
+      "pending",
+    );
+  for (let i = 0; i < 5; i++)
+    assert.equal((await apply(" USER0 ")).status, 400);
+  const limited = await apply("user0");
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("Retry-After"), "60");
+  assert.equal((await apply("nextuser")).status, 201);
+  for (let i = 0; i < 40; i++)
+    assert.equal((await apply("other" + i, "school2", "XYZ234")).status, 400);
+  assert.equal((await apply("other40", "school2", "XYZ234")).status, 429);
+  assert.equal((await apply("other41", "school2")).status, 201);
+  for (let i = 0; i < 13; i++) await apply("bad" + i, "school", "XYZ234");
+  assert.equal((await apply("finaluser")).status, 429);
+});

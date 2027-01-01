@@ -1,31 +1,49 @@
+import { signInAddress, loginError } from "../../shared/identity";
 import { useActionState } from "react";
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { auth } from "../../shared/firebase";
 import { Link } from "react-router";
 
-async function login(_error: string, formData: FormData) {
+async function login(
+  _state: { error: string; value: string },
+  formData: FormData,
+) {
   const value = String(formData.get("email")).trim();
-  const email = value.includes("@")
-    ? value
-    : `${value.toLowerCase()}@student.quiz.local`;
+  const email = signInAddress(value);
+  if (!email) return { value, error: "Login yoki emailni tekshiring." };
   const password = String(formData.get("password"));
 
   try {
     await signInWithEmailAndPassword(auth, email, password);
-    return "";
-  } catch {
-    return "Kirib bo'lmadi. Login yoki email, parol va internetni tekshiring.";
+    return { value: "", error: "" };
+  } catch (error) {
+    return { value, error: loginError(error) };
   }
 }
 
 export function LoginPage() {
-  const [error, formAction, pending] = useActionState(login, "");
+  const [{ error, value }, formAction, pending] = useActionState(login, {
+    error: "",
+    value: "",
+  });
 
   return (
     <form action={formAction}>
       <h1>Kirish</h1>
-      <input name="email" placeholder="Email yoki login" required />
-      <input name="password" type="password" placeholder="Parol" required />
+      <input
+        name="email"
+        defaultValue={value}
+        autoComplete="username"
+        placeholder="Email yoki login"
+        required
+      />
+      <input
+        name="password"
+        type="password"
+        autoComplete="current-password"
+        placeholder="Parol"
+        required
+      />
       <button disabled={pending}>{pending ? "Kutilmoqda..." : "Kirish"}</button>
       {error && <p>{error}</p>}
       <Link to="/register">Ro'yxatdan o'tish</Link>

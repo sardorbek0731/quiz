@@ -1,3 +1,9 @@
+import {
+  loginError,
+  normalizeIdentity,
+  studentEmail,
+  validLogin,
+} from "../../shared/identity";
 import { creationRequest } from "../../shared/creationRequest";
 import { useActionState } from "react";
 import { signInWithEmailAndPassword } from "firebase/auth";
@@ -9,7 +15,13 @@ async function register(_state: unknown, formData: FormData) {
     string,
     string
   >;
-  const login = values.login.trim().toLowerCase();
+  const login = normalizeIdentity(values.login);
+  if (!validLogin(login))
+    return {
+      error:
+        "Login 4–30 belgidan iborat bo‘lsin. Lotin harflari, raqam, nuqta va _ mumkin.",
+      values,
+    };
 
   try {
     const creation = creationRequest("student:" + login);
@@ -29,20 +41,19 @@ async function register(_state: unknown, formData: FormData) {
     }
   } catch {
     return {
-      error: "Natija tasdiqlanmadi. Shu oynada dastlabki ma’lumotlar bilan qayta urining.",
+      error: "Natija tasdiqlanmadi. Dastlabki ma’lumotlar bilan qayta urining.",
       values,
     };
   }
   try {
-    await signInWithEmailAndPassword(
-      auth,
-      `${login}@student.quiz.local`,
-      password,
-    );
+    await signInWithEmailAndPassword(auth, studentEmail(login), password);
     return { error: "", values };
-  } catch {
+  } catch (error) {
     return {
-      error: "Akkaunt ochildi. Login va dastlabki parol bilan tizimga kiring.",
+      error:
+        "Akkaunt ochildi. " +
+        loginError(error) +
+        " Dastlabki parol bilan kirish sahifasidan urining.",
       values,
     };
   }
@@ -66,6 +77,7 @@ export function RegisterPage() {
       />
       <input
         name="login"
+        autoComplete="username"
         placeholder="Login (ali.valiyev)"
         defaultValue={state.values.login}
         required
