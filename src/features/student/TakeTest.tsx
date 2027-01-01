@@ -10,6 +10,7 @@ const connectionError = "Server bilan bog'lanib bo'lmadi";
 
 export interface Attempt extends StudentScores {
   testId: string;
+  windowId: string;
   title: string;
   remaining: number;
   answers: Record<string, string[]>;
@@ -26,11 +27,13 @@ export function TakeTest({
   attempt,
   details,
   onExit,
+  onStopped,
   onFinish,
 }: {
   attempt: Attempt;
   details: string;
   onExit: () => void;
+  onStopped: () => void;
   onFinish: (result: Result) => void;
 }) {
   const [left, setLeft] = useState(attempt.remaining);
@@ -43,11 +46,13 @@ export function TakeTest({
   const [finishError, setFinishError] = useState("");
   const [cancelled, setCancelled] = useState(false);
   const [moved, setMoved] = useState(false);
+  const [otherWindow, setOtherWindow] = useState(false);
   const [stale, setStale] = useState(false);
-  const stopped = stale || moved || cancelled;
+  const stopped = stale || moved || cancelled || otherWindow;
   const hasConflict = Object.keys(conflicts).length > 0;
   const unsaved = saving > 0 || waiting.length > 0 || hasConflict;
   useEffect(() => {
+    if (otherWindow) return;
     if (stopped || !unsaved) {
       buffer.clear();
       return;
@@ -58,7 +63,11 @@ export function TakeTest({
     }
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [buffer, stopped, unsaved]);
+  }, [buffer, stopped, unsaved, otherWindow]);
+  const [headers] = useState(() => ({
+    "X-Attempt-Id": attempt.attemptId,
+    "X-Attempt-Window": attempt.windowId,
+  }));
   const [requests] = useState(() => attemptRequests(api));
   const active = useRef(true);
   useEffect(() => {
@@ -82,12 +91,13 @@ export function TakeTest({
         {
           method: "POST",
           headers: {
-            "X-Attempt-Id": attempt.attemptId,
+            ...headers,
             ...(known && { "X-Attempt-Version": known }),
           },
         },
       );
       if (response.status === 412) return setStale(true);
+      if (data.code === "WINDOW_CHANGED") return setOtherWindow(true);
       if (response.status === 409) return setMoved(true);
       if (response.status === 404) return setCancelled(true);
       if (data.code === "GRADE_REVIEW") return setFinishError(data.error);
@@ -126,7 +136,7 @@ export function TakeTest({
         setView(current);
       }
     },
-    [attempt, buffer, onFinish],
+    [attempt, buffer, headers, onFinish],
   );
 
   async function finish() {
@@ -140,12 +150,13 @@ export function TakeTest({
             method: "PATCH",
             headers: {
               "Content-Type": "application/json",
-              "X-Attempt-Id": attempt.attemptId,
+              ...headers,
             },
             body: JSON.stringify({ answerRevisions: view.answerRevisions }),
           },
         );
         if (response.status === 412) return setStale(true);
+        if (data.code === "WINDOW_CHANGED") return setOtherWindow(true);
         if (response.status === 404) return setCancelled(true);
         if (data.code === "GRADE_REVIEW") return setFinishError(data.error);
         if (response.status === 409) {
@@ -176,13 +187,13 @@ export function TakeTest({
       if (!document.hidden) return;
       api(`/api/student/leave?testId=${attempt.testId}`, {
         method: "POST",
-        headers: { "X-Attempt-Id": attempt.attemptId },
+        headers,
         keepalive: true,
       }).catch(() => {});
     }
     document.addEventListener("visibilitychange", onHide);
     return () => document.removeEventListener("visibilitychange", onHide);
-  }, [attempt.testId, attempt.attemptId, stopped]);
+  }, [attempt.testId, headers, stopped]);
 
   // Shu savolning eski tasdig‘ini kutmasdan eng yangi tanlovni yuboramiz.
   const save = useCallback(
@@ -209,7 +220,7 @@ export function TakeTest({
                   method: "PUT",
                   headers: {
                     "Content-Type": "application/json",
-                    "X-Attempt-Id": attempt.attemptId,
+                    ...headers,
                   },
                   body: JSON.stringify(change),
                 },
@@ -219,6 +230,7 @@ export function TakeTest({
                 },
               );
               if (response.status === 412) return setStale(true);
+              if (data.code === "WINDOW_CHANGED") return setOtherWindow(true);
               if (response.status === 404) return setCancelled(true);
               if (response.status === 409) {
                 if (data.code !== "ANSWER_CHANGED") return setMoved(true);
@@ -248,12 +260,13 @@ export function TakeTest({
           setSaving((n) => n - 1);
         });
     },
-    [attempt.testId, attempt.attemptId, buffer, requests, sync],
+    [attempt.testId, buffer, headers, requests, sync],
   );
 
   useEffect(() => {
     if (stopped) {
       requests.cancel();
+      onStopped();
       return;
     }
     end.current = performance.now() + attempt.remaining;
@@ -271,7 +284,7 @@ export function TakeTest({
           return true;
         }),
     });
-  }, [attempt.remaining, buffer, requests, save, sync, stopped]);
+  }, [attempt.remaining, buffer, requests, save, sync, stopped, onStopped]);
 
   function choose(questionId: string, optionIds: string[]) {
     buffer.choose(questionId, optionIds);
@@ -297,10 +310,14 @@ export function TakeTest({
     );
   }
 
-  if (moved) {
+  if (moved || otherWindow) {
     return (
       <div>
-        <p>Bu test boshqa qurilmada ochilgan.</p>
+        <p role="alert">
+          {otherWindow
+            ? "Bu test boshqa oynada ochilgan. O‘sha oynada davom eting."
+            : "Bu test boshqa qurilmada ochilgan."}
+        </p>
         <button onClick={onExit}>Orqaga</button>
       </div>
     );

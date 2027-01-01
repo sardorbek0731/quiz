@@ -1,5 +1,6 @@
 import { attemptRequests, type ReadAttempt } from "./attemptRequests.ts";
 import type { StartPreview } from "./startPreview";
+import type { StudentTest } from "./StudentTests";
 import type { Attempt } from "./TakeTest";
 import type { Result } from "../../shared/scorePolicy";
 
@@ -8,13 +9,13 @@ type StartResult =
   | { data: Attempt | Result }
   | { error: string; uncertain?: boolean };
 
-function validStart(data: Attempt | Result, preview: StartPreview) {
-  if (
-    data?.testId !== preview.testId ||
-    !data.attemptId ||
-    data.attemptId === preview.previousAttemptId
-  )
-    return false;
+function validEntry(
+  data: Attempt | Result,
+  testId: string,
+  windowId?: string,
+  questionCount?: number,
+) {
+  if (data?.testId !== testId || !data.attemptId) return false;
   if ("finished" in data)
     return (
       data.finished === true &&
@@ -22,12 +23,12 @@ function validStart(data: Attempt | Result, preview: StartPreview) {
       (data.score === null || Number.isFinite(data.score))
     );
   return (
+    data.windowId === windowId &&
     Number.isFinite(data.remaining) &&
     data.remaining > 0 &&
     Array.isArray(data.questions) &&
     data.questions.length > 0 &&
-    (preview.questionCount === undefined ||
-      data.questions.length === preview.questionCount) &&
+    (questionCount === undefined || data.questions.length === questionCount) &&
     !!data.answers &&
     !!data.answerRevisions
   );
@@ -59,13 +60,61 @@ export function studentEntry(send: Parameters<typeof attemptRequests>[0]) {
     return request((read) => read(path, { method: "POST", headers }), timeout);
   }
 
+  async function resume(
+    test: StudentTest,
+    windowId: string,
+  ): Promise<StartResult | undefined> {
+    const { id, attemptId, windowId: previous, questionCount } = test;
+    if (!attemptId)
+      return { error: "Test holati o‘zgardi. Testlarni yangilang." };
+    const reply = await request(async (read) => {
+      const open = (prior?: string) =>
+        read(`/api/student/attempt?testId=${id}&resume=1`, {
+          method: "POST",
+          headers: {
+            "X-Attempt-Id": attemptId,
+            "X-Attempt-Window": windowId,
+            ...(prior && { "X-Previous-Window": prior }),
+          },
+        });
+      const first = await open(previous);
+      // Boshqa oyna ro‘yxat yuklangandan keyin ochilib, yopilgan bo‘lishi
+      // mumkin. Server faqat shu qurilma uchun yangilangan ID qaytaradi.
+      if (
+        first.response.status === 409 &&
+        first.data?.code === "WINDOW_CHANGED" &&
+        first.data.currentWindow &&
+        first.data.currentWindow !== previous
+      )
+        return open(first.data.currentWindow);
+      return first;
+    });
+    if (!reply) return;
+    const { response, data } = reply;
+    if (
+      response.ok &&
+      validEntry(data, id, windowId, questionCount) &&
+      data.attemptId === attemptId
+    )
+      return { data };
+    return {
+      error:
+        data?.error ||
+        "Test oynasini tasdiqlab bo‘lmadi. Ro‘yxatdan qayta oching.",
+    };
+  }
+
   async function confirm(
     preview: StartPreview,
     onCheck: () => void,
+    windowId?: string,
   ): Promise<StartResult | undefined> {
     const path = "/api/student/attempt?testId=" + preview.testId;
     const requestId = crypto.randomUUID();
-    const headers = { "X-Start-Request": requestId };
+    const headers = {
+      "X-Start-Request": requestId,
+      ...(windowId && { "X-Attempt-Window": windowId }),
+    };
     // Tiklash so‘rovi boshlash huquqini yubormaydi. Birinchi so‘rov yetib
     // bormagan bo‘lsa, kechikib yangi urinish ochilmaydi.
     async function recover(read: ReadAttempt) {
@@ -97,7 +146,8 @@ export function studentEntry(send: Parameters<typeof attemptRequests>[0]) {
       if (response.ok) {
         if (
           response.headers.get("X-Start-Request") === requestId &&
-          validStart(data, preview)
+          validEntry(data, preview.testId, windowId, preview.questionCount) &&
+          data.attemptId !== preview.previousAttemptId
         )
           return { data };
         continue;
@@ -118,5 +168,5 @@ export function studentEntry(send: Parameters<typeof attemptRequests>[0]) {
     };
   }
 
-  return { post, confirm, cancel: requests.cancel };
+  return { post, resume, confirm, cancel: requests.cancel };
 }

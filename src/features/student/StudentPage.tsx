@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { signOut } from "firebase/auth";
+import { flushSync } from "react-dom";
 import type { Result } from "../../shared/scorePolicy";
 import { groupLabels } from "../../shared/testIdentity";
 import { api } from "../../shared/api";
@@ -15,18 +16,42 @@ import { StudentTests, type StudentTest } from "./StudentTests";
 import { watchStudentDashboard, type StudentGroup } from "./studentDashboard";
 import { StudentResult } from "./StudentResult";
 import { TakeTest, type Attempt } from "./TakeTest";
+import { testWindow } from "./testWindow";
 import { ChangePassword } from "../auth/ChangePassword";
 
 export function StudentPage() {
   const { user } = useAuth();
-  return <StudentSession key={user?.uid} />;
+  return user && <StudentSession key={user.uid} uid={user.uid} />;
 }
 
-function StudentSession() {
+function StudentSession({ uid }: { uid: string }) {
+  const [access] = useState(() => testWindow(uid));
+  const [panel, setPanel] = useState(0);
   const [selected, setSelected] = useState<{
     data: Attempt | Result;
     details: string;
   } | null>(null);
+  useEffect(() => {
+    function hide(event: PageTransitionEvent) {
+      if (!access.held()) return;
+      access.release();
+      // Keshdan qaytganda eski taymer va yuborish navbati ishga tushmasin.
+      // Tasdiqlanmagan tanlovlar oynaning sessiyasida qoladi.
+      if (event.persisted)
+        flushSync(() => {
+          setSelected(null);
+          setPanel((n) => n + 1);
+        });
+    }
+    window.addEventListener("pagehide", hide);
+    return () => {
+      window.removeEventListener("pagehide", hide);
+      access.release();
+    };
+  }, [access]);
+  useEffect(() => {
+    if (!selected || "finished" in selected.data) access.release();
+  }, [access, selected]);
   // Profil yangilanganda TakeTest taymeri qayta boshlanmasin.
   const finish = useCallback((result: Result) => {
     setSelected((current) =>
@@ -53,19 +78,26 @@ function StudentSession() {
         attempt={data}
         details={details}
         onExit={() => setSelected(null)}
+        onStopped={access.release}
         onFinish={finish}
       />
     );
   }
 
   return (
-    <Dashboard onStart={(data, details) => setSelected({ data, details })} />
+    <Dashboard
+      key={panel}
+      access={access}
+      onStart={(data, details) => setSelected({ data, details })}
+    />
   );
 }
 
 function Dashboard({
+  access,
   onStart,
 }: {
+  access: ReturnType<typeof testWindow>;
   onStart: (data: Attempt | Result, details: string) => void;
 }) {
   const { profile } = useAuth();
@@ -163,6 +195,7 @@ function Dashboard({
       </ul>
 
       <StudentTests
+        access={access}
         groupIds={groupIds}
         tests={tests}
         setTests={setTests}

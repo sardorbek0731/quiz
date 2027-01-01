@@ -42,7 +42,9 @@ import {
   attemptIdOf,
   isCurrentAttempt,
   matchesAttempt,
+  matchesWindow,
   staleAttempt,
+  windowChanged,
 } from "./attemptId";
 import {
   answersClosed,
@@ -339,6 +341,7 @@ const syncFields = [
   "testId",
   "attemptId",
   "deviceId",
+  "windowId",
   ...attemptTimingFields,
   "workClosures",
   "duration",
@@ -358,6 +361,12 @@ export async function startAttempt(
   const params = new URL(request.url).searchParams;
   const requestId = request.headers.get("X-Start-Request");
   const checking = params.has("checkStart");
+  const windowId = request.headers.get("X-Attempt-Window");
+  if (
+    windowId !== null &&
+    (!validChangeId(windowId) || !request.headers.get("X-Device"))
+  )
+    return staleAttempt();
   if (requestId !== null || checking) {
     // Tasdiqlashda versiya majburiy. Tiklashda esa uni umuman qabul qilmaymiz.
     const hasRevision = request.headers.has("X-Start-Revision");
@@ -441,6 +450,7 @@ async function openAttempt(
   )
     return staleAttempt();
   const device = request.headers.get("X-Device") ?? "";
+  const windowId = request.headers.get("X-Attempt-Window");
   const replay =
     requestId !== null &&
     existing?.fields.startRequestId?.stringValue === requestId;
@@ -455,6 +465,7 @@ async function openAttempt(
       return staleAttempt();
     if (existing.fields.deviceId?.stringValue !== device)
       return fail("Test boshqa qurilmada ochilgan", 409);
+    if (!matchesWindow(request, existing.fields)) return windowChanged();
     if (
       existing.fields.status?.stringValue !== "active" ||
       !(attemptDeadline(test, existing.fields) > Date.now())
@@ -467,6 +478,20 @@ async function openAttempt(
   let attempt = creating && !replay ? undefined : existing?.fields;
   if (!creating && (!attempt || !matchesAttempt(request, attempt)))
     return staleAttempt();
+
+  // Oynani faqat ro‘yxatdan davom ettirish almashtiradi. Kechikkan
+  // so‘rov yangiroq oynani egallamasligi uchun oldingi ID ham mos bo‘lsin.
+  const switching = !creating && attempt && !matchesWindow(request, attempt);
+  if (switching && attempt) {
+    if (syncing && attempt.deviceId?.stringValue !== device)
+      return fail("Test boshqa qurilmada ochilgan", 409);
+    if (syncing || !params.has("resume") || !windowId) return windowChanged();
+    const previous = attempt.windowId?.stringValue;
+    if (request.headers.get("X-Previous-Window") !== (previous ?? null))
+      return windowChanged(
+        attempt.deviceId?.stringValue === device ? previous : undefined,
+      );
+  }
 
   const needContent = !preview && !syncing;
   const content = needContent
@@ -592,6 +617,7 @@ async function openAttempt(
         startRevision: text(revision),
       }),
       deviceId: text(device),
+      ...(windowId && { windowId: text(windowId) }),
       testId: text(testId),
       studentId: text(uid),
       teacherId: test.teacherId,
@@ -619,7 +645,8 @@ async function openAttempt(
   }
 
   const attemptId = attemptIdOf(attempt);
-  const remaining = attemptDeadline(test, attempt) - Date.now();
+  const deadline = attemptDeadline(test, attempt);
+  let remaining = deadline - Date.now();
   if (attempt.status.stringValue !== "active" || remaining <= 0) {
     if (replay) return fail("Urinish vaqti tugadi. Natijani tekshiring.", 409);
     return finishAttempt(request, env, uid, "expired", attemptId);
@@ -629,26 +656,36 @@ async function openAttempt(
   if (
     !creating &&
     existing &&
-    (attempt.deviceId?.stringValue !== device || !attempt.attemptId)
+    (switching ||
+      attempt.deviceId?.stringValue !== device ||
+      !attempt.attemptId)
   ) {
     if (params.has("sync") && attempt.deviceId?.stringValue !== device) {
       return fail("Test boshqa qurilmada ochilgan", 409);
     }
+    const fields = {
+      deviceId: text(device),
+      attemptId: text(attemptId),
+      ...(windowId && { windowId: text(windowId) }),
+    };
     const moved = await studentCommit(env, testDoc, uid, [
       {
-        update: {
-          name: path,
-          fields: { deviceId: text(device), attemptId: text(attemptId) },
-        },
-        updateMask: { fieldPaths: ["deviceId", "attemptId"] },
+        update: { name: path, fields },
+        updateMask: { fieldPaths: Object.keys(fields) },
         currentDocument: { updateTime: existing.updateTime },
       },
     ]);
     if (moved.status === 404) return fail("Test topilmadi", 404);
     if (!moved.ok)
-      return moved.status === 409 || moved.status === 400
+      return moved.status === 409 ||
+        moved.status === 400 ||
+        moved.status === 412
         ? staleAttempt()
         : fail("Testni ochib bo'lmadi", 500);
+    // Oynani almashtirishga ketgan vaqtni urinishga qo‘shmaymiz.
+    remaining = deadline - Date.now();
+    if (remaining <= 0)
+      return finishAttempt(request, env, uid, "expired", attemptId);
   }
 
   const clock = { testId, attemptId, remaining };
@@ -673,6 +710,7 @@ async function openAttempt(
   const byId = new Map(questions.map((q) => [q.id.stringValue!, q]));
   return Response.json({
     ...snapshot,
+    windowId: windowId ?? undefined,
     attemptNumber: attemptNumberOf(attempt),
     scorePolicy: scorePolicyOf(test),
     ...(await studentScores(
@@ -779,6 +817,7 @@ async function writeAnswer(
   ) {
     return fail("Test boshqa qurilmada ochilgan", 409);
   }
+  if (!matchesWindow(request, attempt)) return windowChanged();
 
   const item = list(attempt.order).find(
     (v) => v.mapValue!.fields!.id.stringValue === questionId,
@@ -957,6 +996,10 @@ export async function finishAttempt(
     const now = Date.now();
     const device = attempt.fields.deviceId?.stringValue;
     const due = gradingDue(test, attempt.fields, now);
+    if (reason === "manual" && !matchesWindow(request, attempt.fields))
+      return device && device !== request.headers.get("X-Device")
+        ? fail("Test boshqa qurilmada ochilgan", 409)
+        : windowChanged();
     if (!due) {
       if (reason === "result" && !answersClosed(test, attempt.fields, now))
         return fail(

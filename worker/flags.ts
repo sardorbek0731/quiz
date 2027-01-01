@@ -1,4 +1,10 @@
-import { attemptIdOf, matchesAttempt, staleAttempt } from "./attemptId";
+import {
+  attemptIdOf,
+  matchesAttempt,
+  matchesWindow,
+  staleAttempt,
+  windowChanged,
+} from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { firestore } from "./groups";
 import { studentCommit } from "./members";
@@ -24,6 +30,7 @@ export async function recordLeave(
     mask: {
       fieldPaths: [
         "attemptId",
+        "windowId",
         "testId",
         "studentId",
         "startedAt",
@@ -40,6 +47,7 @@ export async function recordLeave(
   const attempt = rows.find((row) => row.found?.name === attemptPath)?.found
     ?.fields;
   if (!attempt || !matchesAttempt(request, attempt)) return staleAttempt();
+  if (!matchesWindow(request, attempt)) return windowChanged();
   if (attempt.status.stringValue !== "active") return fail("Faol urinish yo'q");
 
   const startedAt = attempt.startedAt.timestampValue!;

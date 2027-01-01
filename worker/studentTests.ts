@@ -218,6 +218,8 @@ async function testsForGroups(
         timingMode:
           permission || attempt?.permissionId ? "full" : test.timingMode,
         attemptId: attempt ? attemptIdOf(attempt) : undefined,
+        windowId:
+          state === "resume" ? attempt?.windowId?.stringValue : undefined,
       };
     }),
   );

@@ -71,6 +71,20 @@ export function historyAttemptId(doc: GradeDoc) {
 export const matchesAttempt = (request: Request, fields: GradeFields) =>
   request.headers.get("X-Attempt-Id") === attemptIdOf(fields);
 
+export const matchesWindow = (request: Request, fields: GradeFields) =>
+  request.headers.get("X-Attempt-Window") ===
+  (fields.windowId?.stringValue ?? null);
+
+export const windowChanged = (currentWindow?: string) =>
+  Response.json(
+    {
+      code: "WINDOW_CHANGED",
+      currentWindow,
+      error: "Test boshqa oynada ochilgan. Testlar ro‘yxatini yangilang.",
+    },
+    { status: 409 },
+  );
+
 export const staleAttempt = () =>
   Response.json(
     {

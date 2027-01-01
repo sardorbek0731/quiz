@@ -23,6 +23,7 @@ import { kindLabels, type TestKind } from "../../shared/testKind";
 import { StartDialog } from "./StartDialog";
 import { matchesPreview, type StartPreview } from "./startPreview";
 import { studentEntry } from "./studentEntry";
+import type { testWindow } from "./testWindow";
 
 const noticeLabels = {
   result: "Yangi natija",
@@ -37,6 +38,7 @@ export interface StudentTest {
   testKind: TestKind;
   id: string;
   attemptId?: string;
+  windowId?: string;
   title: string;
   groupName: string;
   groupId: string;
@@ -102,6 +104,7 @@ async function readStartPreview(
 }
 
 export function StudentTests({
+  access,
   groupIds,
   tests,
   setTests,
@@ -109,6 +112,7 @@ export function StudentTests({
   onRefresh,
   onStart,
 }: {
+  access: ReturnType<typeof testWindow>;
   groupIds: string[];
   tests: StudentTest[] | null;
   setTests: Dispatch<SetStateAction<StudentTest[] | null>>;
@@ -150,21 +154,12 @@ export function StudentTests({
         : "Test tekshirilmoqda…",
     );
     setError("");
+    let windowId: string | undefined;
+    let keep = false;
     try {
       const details = identify(test.id, test);
       const path = `/api/student/attempt?testId=${test.id}`;
-      if (typeof action === "object") {
-        const result = await entry.confirm(action, () =>
-          setProgress("Test boshlanganini tekshiryapmiz…"),
-        );
-        if (!result) return;
-        if ("data" in result) return onStart(result.data, details);
-        if (result.uncertain) setUncertain(test.id);
-        setError(result.error);
-        refresh();
-        return;
-      }
-      if (test.state === "open" && action !== "result") {
+      if (test.state === "open" && !action) {
         const info = await readStartPreview(entry, path, test);
         if (!info) return;
         if ("error" in info) {
@@ -176,26 +171,57 @@ export function StudentTests({
         setReview(info);
         return;
       }
-      if (!test.attemptId) {
-        setError("Test holati o‘zgardi. Testlarni yangilang.");
+      if (action === "result" || test.state === "done") {
+        if (!test.attemptId) {
+          setError("Test holati o‘zgardi. Testlarni yangilang.");
+          refresh();
+          return;
+        }
+        const response = await api(path + "&result=1", {
+          method: "POST",
+          headers: { "X-Attempt-Id": test.attemptId },
+        });
+        const data = await response.json();
+        if (
+          response.ok &&
+          data.finished &&
+          data.testId === test.id &&
+          data.attemptId === test.attemptId
+        )
+          return onStart(data, details);
+        setError(data.error || "Natija mos kelmadi. Ro‘yxatni yangilang.");
         refresh();
         return;
       }
-      const query =
-        action === "result" || test.state === "done"
-          ? "&result=1"
-          : "&resume=1";
-      const response = await api(path + query, {
-        method: "POST",
-        headers: { "X-Attempt-Id": test.attemptId },
-      });
-      const data = await response.json();
-      if (response.ok && data.testId === test.id) return onStart(data, details);
-      setError(data.error || "Test mos kelmadi. Ro‘yxatni yangilang.");
+      const acquired = await access.acquire(test.id);
+      if (!acquired) return;
+      if ("error" in acquired) {
+        setError(acquired.error);
+        if (test.state === "open") refresh();
+        return;
+      }
+      windowId = acquired.id;
+      const result =
+        typeof action === "object"
+          ? await entry.confirm(
+              action,
+              () => setProgress("Test boshlanganini tekshiryapmiz…"),
+              windowId,
+            )
+          : await entry.resume(test, windowId);
+      if (!result || !access.owns(windowId)) return;
+      if ("data" in result) {
+        keep = !("finished" in result.data);
+        return onStart(result.data, details);
+      }
+      if (result.uncertain) setUncertain(test.id);
+      setError(result.error);
       refresh();
     } catch {
       setError("Server bilan bog'lanib bo'lmadi");
+      if (windowId) refresh();
     } finally {
+      if (windowId && !keep && access.owns(windowId)) access.release();
       pending.current = false;
       setProgress("");
     }
