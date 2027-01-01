@@ -9,7 +9,11 @@ const { createGroup, updateGroup, listGroups } = await import(
 test("a stale teacher page cannot rotate a new code or reopen enrollment", async (t) => {
   const db = mockFirestore(t);
   const { id, code } = await (
-    await createGroup(req("", { name: "Sinf" }), env, "owner")
+    await createGroup(
+      req("", { name: "Sinf", requestId: crypto.randomUUID() }),
+      env,
+      "owner",
+    )
   ).json();
   const change = (expectedCode, expectedOpen, patch) =>
     updateGroup(
@@ -294,6 +298,22 @@ test("retry keys survive reload and are cleared after confirmation", async (t) =
     reload.creationRequest("teacher:ali1").requestId,
     first.requestId,
   );
+  const group = initial.creationRequest("group:Owner:Sinf", true);
+  const resumed = reload.creationRequest("group:Owner:Sinf", true);
+  assert.equal(resumed.requestId, group.requestId);
+  assert.notEqual(
+    reload.creationRequest("group:owner:Sinf", true).requestId,
+    group.requestId,
+  );
+  assert.notEqual(
+    reload.creationRequest("group:Owner:sinf", true).requestId,
+    group.requestId,
+  );
+  resumed.finish();
+  assert.notEqual(
+    reload.creationRequest("group:Owner:Sinf", true).requestId,
+    group.requestId,
+  );
   retry.finish();
   assert.notEqual(
     reload.creationRequest("student:ali1").requestId,
@@ -461,4 +481,92 @@ test("a stale session cannot enroll after its revocation reaches the profile", a
     { reason: "expired" },
   );
   assert.equal(f.db.get(f.path + "/members/a"), undefined);
+});
+
+function creation(t) {
+  const db = mockFirestore(t),
+    requestId = crypto.randomUUID();
+  const create = (name = "Sinf", owner = "owner", key = requestId) =>
+    createGroup(req("", { name, requestId: key }), env, owner);
+  const list = async () => (await listGroups(env, "owner")).json();
+  return { db, requestId, create, list };
+}
+test("parallel group creation and repeated confirmation resolve one receipt scoped to the owner", async (t) => {
+  const f = creation(t);
+  const replies = await Promise.all([f.create(), f.create(" Sinf ")]);
+  const [a, b] = await Promise.all(replies.map((r) => r.json()));
+  assert.ok(a.id);
+  assert.equal(a.id, b.id);
+  assert.equal(a.code, b.code);
+  assert.equal((await f.create("Other")).status, 409);
+  assert.notEqual((await (await f.create("Sinf", "second")).json()).id, a.id);
+  assert.equal((await f.list()).length, 1);
+  assert.equal(
+    (await f.create("Sinf", "owner", crypto.randomUUID())).status,
+    201,
+  );
+  assert.equal((await f.list()).length, 2);
+});
+test("replaying a creation after code rotation and closure returns live settings", async (t) => {
+  const f = creation(t);
+  const { id, code } = await (await f.create()).json();
+  const rotate = await updateGroup(
+    req(id, { expectedCode: code, expectedOpen: true, newCode: true }, "PATCH"),
+    env,
+    "owner",
+  );
+  const next = (await rotate.json()).code;
+  assert.ok(
+    (
+      await updateGroup(
+        req(
+          id,
+          { expectedCode: next, expectedOpen: true, joinOpen: false },
+          "PATCH",
+        ),
+        env,
+        "owner",
+      )
+    ).ok,
+  );
+  assert.deepEqual(await (await f.create()).json(), {
+    id,
+    name: "Sinf",
+    code: next,
+    joinOpen: false,
+    resumed: true,
+  });
+  assert.equal(f.db.get("codes/" + code), undefined);
+});
+for (const lost of ["before", "after", "both"])
+  test("interrupted group creation: " + lost, async (t) => {
+    const f = creation(t),
+      send = globalThis.fetch;
+    const mock = t.mock.method(globalThis, "fetch", async (url, init) => {
+      if (lost === "before") throw Error("offline");
+      const response = await send(url, init);
+      if (lost === "both" || url.endsWith(":commit")) throw Error("reply lost");
+      return response;
+    });
+    const first = await f.create();
+    assert.equal(first.status, lost === "after" ? 201 : 503);
+    mock.mock.restore();
+    const retry = await (await f.create()).json();
+    assert.equal((await f.list()).length, 1);
+    assert.equal(
+      f.db.get("codes/" + retry.code).fields.groupId.stringValue,
+      retry.id,
+    );
+  });
+test("invalid keys cannot create groups and a code conflict cannot overwrite another group", async (t) => {
+  const f = creation(t);
+  for (const key of [null, 123, "bad", false])
+    assert.equal((await f.create("Sinf", "owner", key)).status, 400);
+  f.db.put("codes/AAAAAA", { groupId: { stringValue: "other" } });
+  let i = 0;
+  t.mock.method(crypto, "getRandomValues", (bytes) => bytes.fill(i++));
+  const group = await (await f.create()).json();
+  assert.equal(group.code, "BBBBBB");
+  assert.equal(f.db.get("codes/AAAAAA").fields.groupId.stringValue, "other");
+  assert.equal((await f.list()).length, 1);
 });

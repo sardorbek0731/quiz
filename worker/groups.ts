@@ -79,6 +79,7 @@ export async function createGroup(
 ) {
   const body = (await request.json().catch(() => null)) as {
     name?: unknown;
+    requestId?: unknown;
   } | null;
   const name = (typeof body?.name === "string" ? body.name : "").trim();
   if (!name || name.length > 60) {
@@ -88,42 +89,107 @@ export async function createGroup(
     );
   }
 
-  const id = crypto.randomUUID();
-  const code = newCode();
-  const root = rootOf(env);
-
-  // Guruh va kod birga yoziladi; kod band bo'lsa, ikkalasi ham yozilmaydi
-  const response = await firestore(env, "commit", {
-    writes: [
-      {
-        update: {
-          name: `${root}/groups/${id}`,
-          fields: {
-            name: { stringValue: name },
-            teacherId: { stringValue: teacherId },
-            code: { stringValue: code },
-            joinOpen: { booleanValue: true },
-          },
-        },
-        currentDocument: { exists: false },
-      },
-      {
-        update: {
-          name: `${root}/codes/${code}`,
-          fields: { groupId: { stringValue: id } },
-        },
-        currentDocument: { exists: false },
-      },
-    ],
-  });
-  if (!response.ok) {
+  const requestId = body?.requestId;
+  const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+  if (typeof requestId !== "string" || !uuid.test(requestId))
     return Response.json(
-      { error: "Guruh yaratilmadi, qayta urinib ko'ring" },
-      { status: 500 },
+      { error: "Yaratish so‘rovi aniqlanmadi. Sahifani yangilang." },
+      { status: 400 },
     );
+  const root = rootOf(env);
+  const receipt = root + "/groupCreations/" + teacherId + "_" + requestId;
+  const id = crypto.randomUUID();
+  const uncertain = () =>
+    Response.json(
+      {
+        error: "Guruh yaratilgani tasdiqlanmadi. Shu nom bilan qayta urining.",
+      },
+      { status: 503 },
+    );
+  async function read(path: string) {
+    const rows = await firestore(env, "batchGet", { documents: [path] })
+      .then(firestoreRows<DocumentRow>)
+      .catch(() => []);
+    return orderedDocuments([path], rows)?.[0];
   }
 
-  return Response.json({ id, name, code, joinOpen: true }, { status: 201 });
+  // A retry competes for the same receipt, even when its first commit is still in flight.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const code = newCode();
+    const saved = await firestore(env, "commit", {
+      writes: [
+        {
+          update: {
+            name: receipt,
+            fields: {
+              groupId: { stringValue: id },
+              name: { stringValue: name },
+            },
+          },
+          currentDocument: { exists: false },
+        },
+        {
+          update: {
+            name: root + "/groups/" + id,
+            fields: {
+              name: { stringValue: name },
+              teacherId: { stringValue: teacherId },
+              code: { stringValue: code },
+              joinOpen: { booleanValue: true },
+            },
+          },
+          currentDocument: { exists: false },
+        },
+        {
+          update: {
+            name: root + "/codes/" + code,
+            fields: { groupId: { stringValue: id } },
+          },
+          currentDocument: { exists: false },
+        },
+      ],
+    }).catch(() => null);
+    if (saved?.ok)
+      return Response.json({ id, name, code, joinOpen: true }, { status: 201 });
+
+    const outcome = await read(receipt);
+    if (outcome?.missing && saved && (await writeConflict(saved))) continue;
+    const fields = outcome?.found?.fields;
+    const original = fields?.groupId?.stringValue;
+    if (!original || !uuid.test(original) || !fields.name?.stringValue)
+      return uncertain();
+    if (fields.name.stringValue !== name)
+      return Response.json(
+        { error: "Bu so‘rov boshqa guruh uchun ishlatilgan." },
+        { status: 409 },
+      );
+    // Enrollment and code may have changed since the original confirmation.
+    const group = await read(root + "/groups/" + original);
+    if (group?.missing)
+      return Response.json(
+        { error: "Avval yaratilgan guruh endi mavjud emas." },
+        { status: 409 },
+      );
+    const current = group?.found?.fields;
+    if (
+      current?.teacherId?.stringValue !== teacherId ||
+      !current.name?.stringValue ||
+      !current.code?.stringValue ||
+      typeof current.joinOpen?.booleanValue !== "boolean"
+    )
+      return uncertain();
+    return Response.json(
+      {
+        id: original,
+        name: current.name.stringValue,
+        code: current.code.stringValue,
+        joinOpen: current.joinOpen.booleanValue,
+        resumed: true,
+      },
+      { status: 201 },
+    );
+  }
+  return uncertain();
 }
 
 export async function listGroups(env: Env & ServiceEnv, teacherId: string) {

@@ -1,8 +1,9 @@
 // Keep only a random retry key across reloads. Never persist form credentials.
 const pending = new Map<string, string>();
 
-export function creationRequest(identity: string) {
-  const slot = "quiz:create:" + identity.trim().toLowerCase();
+export function creationRequest(identity: string, exact = false) {
+  const slot =
+    "quiz:create:" + (exact ? identity : identity.trim().toLowerCase());
   let requestId = pending.get(slot);
   try {
     requestId ??= sessionStorage.getItem(slot) ?? crypto.randomUUID();

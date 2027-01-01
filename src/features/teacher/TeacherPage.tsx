@@ -1,6 +1,7 @@
 import { useActionState, useEffect, useRef, useState } from "react";
 import { signOut } from "firebase/auth";
 import { groupLabels } from "../../shared/testIdentity";
+import { creationRequest } from "../../shared/creationRequest";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
 import { useAuth } from "../auth/authContext";
@@ -17,7 +18,7 @@ interface Group {
 }
 
 export function TeacherPage() {
-  const { profile } = useAuth();
+  const { profile, user } = useAuth();
   const [groups, setGroups] = useState<Group[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const changes = useRef(0);
@@ -44,29 +45,56 @@ export function TeacherPage() {
     };
   }, [version]);
 
-  const [error, formAction, pending] = useActionState(
-    async (_error: string, formData: FormData) => {
+  const [result, formAction, pending] = useActionState(
+    async (
+      _previous: { name: string; message: string },
+      formData: FormData,
+    ) => {
+      const name = String(formData.get("name") ?? "").trim();
+      if (!user || auth.currentUser !== user)
+        return { name, message: "Tizimga qayta kiring." };
+      const creation = creationRequest("group:" + user.uid + ":" + name, true);
       try {
         const response = await api("/api/teacher/groups", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: formData.get("name") }),
+          body: JSON.stringify({ name, requestId: creation.requestId }),
         });
         const data = await response.json();
-        if (!response.ok) return String(data.error);
-
+        if (!response.ok) {
+          if (response.status === 409) creation.finish();
+          return { name, message: data.error || "Guruh yaratilmadi." };
+        }
+        if (
+          !data.id ||
+          !data.code ||
+          !data.name ||
+          typeof data.joinOpen !== "boolean"
+        )
+          throw Error();
+        creation.finish();
         changes.current++;
         setGroups((current) =>
           current?.some((g) => g.id === data.id)
             ? current
             : [...(current ?? []), data as Group],
         );
-        return "";
+        if (data.resumed) setVersion((v) => v + 1);
+        return {
+          name: "",
+          message: data.resumed
+            ? "Avval yaratilgan guruh topildi. Yangi nusxa ochilmadi."
+            : "",
+        };
       } catch {
-        return "Server bilan bog'lanib bo'lmadi";
+        return {
+          name,
+          message:
+            "Guruh yaratilgani tasdiqlanmadi. Shu nom bilan qayta urining.",
+        };
       }
     },
-    "",
+    { name: "", message: "" },
   );
 
   const [updateError, setUpdateError] = useState("");
@@ -119,12 +147,19 @@ export function TeacherPage() {
       <p>{profile?.name}</p>
 
       <form action={formAction}>
-        <input name="name" placeholder="Guruh nomi" maxLength={60} required />
+        <input
+          name="name"
+          defaultValue={result.name}
+          readOnly={pending}
+          placeholder="Guruh nomi"
+          maxLength={60}
+          required
+        />
         <button disabled={pending || !groups}>
           {pending ? "Yaratilmoqda..." : "Guruh yaratish"}
         </button>
       </form>
-      {error && <p>{error}</p>}
+      {result.message && <p role="status">{result.message}</p>}
 
       <h2>Guruhlarim</h2>
       <button disabled={pending} onClick={() => setVersion((v) => v + 1)}>
