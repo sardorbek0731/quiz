@@ -713,6 +713,12 @@ test("removal leaves other groups, used grants and other students untouched", as
   f.db.get("tests/" + other).fields.groupId = {
     stringValue: crypto.randomUUID(),
   };
+  assert.equal((await remove(f, group, "a")).status, 409);
+  assert.equal(
+    f.db.get("permissions/" + second + "_a").fields.status.stringValue,
+    "available",
+  );
+  await ok(await f.finish(f.id));
   await ok(await remove(f, group, "a"));
   const slot = (id, uid) =>
     f.db.get("permissions/" + id + "_" + uid).fields.status.stringValue;

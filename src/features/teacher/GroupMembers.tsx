@@ -83,7 +83,7 @@ export function GroupMembers({
           ") — " +
           (action === "reject"
             ? "ariza rad etilsinmi?"
-            : "guruhdan chiqarilsinmi?"),
+            : "guruhdan chiqarilsinmi? Guruh testlariga kirish yopiladi va ishlatilmagan ruxsatlar bekor qilinadi. Avvalgi natijalar saqlanadi."),
       )
     )
       return;
@@ -103,11 +103,14 @@ export function GroupMembers({
             : { name: member.name, login: member.login },
         }),
       });
-      if (response.status === 409)
+      if (response.status === 409) {
+        const data = await response.json();
         setMessage(
-          "Profil yoki a’zolik o‘zgardi. Yangilangan ro‘yxatni tekshiring.",
+          data.code === "ACTIVE_ATTEMPT"
+            ? data.error
+            : "Profil yoki a’zolik o‘zgardi. Yangilangan ro‘yxatni tekshiring.",
         );
-      else if (!response.ok) throw new Error();
+      } else if (!response.ok) throw new Error();
       else if (action === "requestReset") {
         setMessage(
           "So‘rov administratorga yuborildi. O‘quvchi administratorga shaxsan murojaat qilsin.",

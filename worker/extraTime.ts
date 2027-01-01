@@ -132,7 +132,8 @@ export async function addTime(
       transaction,
     }).catch(() => null);
     if (!members) return fail("A’zolikni tekshirib bo‘lmadi.", 503);
-    const approved = members.get(member)?.status?.stringValue === "approved";
+    if (members.get(member)?.status?.stringValue !== "approved")
+      return fail("O‘quvchi guruh a’zosi emas. Hisobotni yangilang.", 409);
 
     const current = attemptDeadline(test, attempt.fields);
     const field =
@@ -163,7 +164,7 @@ export async function addTime(
           updateMask: { fieldPaths: [...Object.keys(changes), "nextGradeAt"] },
           currentDocument: { updateTime: attempt.updateTime },
         },
-        ...(approved ? [scheduleChange(`${root}/${member}`)] : []),
+        scheduleChange(`${root}/${member}`),
         {
           update: {
             name: auditName,

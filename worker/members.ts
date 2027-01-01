@@ -1,4 +1,7 @@
-import { digest } from "./questionUsage";
+import { isId } from "./draft";
+import { attemptTimingFields, gradingTime } from "./timing";
+import { isCurrentAttempt } from "./attemptId";
+import { digest, readUsageDocs } from "./questionUsage";
 import { accountEvent, historyPage } from "./accountHistory";
 import { studentProfiles, studentIdentity } from "./studentProfiles";
 import { getAccessToken, type ServiceEnv } from "./google";
@@ -121,6 +124,97 @@ export async function studentCommit(
   } finally {
     if (!committed) await firestore(env, "rollback", { transaction });
   }
+}
+
+// Include legacy attempts without a group field. Read only timing and ownership
+// data, in the same transaction that removes membership and unused grants.
+async function removalBlocked(
+  env: Env & ServiceEnv,
+  root: string,
+  groupId: string,
+  teacherId: string,
+  uid: string,
+  transaction: string,
+) {
+  const fields = [
+    "studentId",
+    "teacherId",
+    "testId",
+    "status",
+    "attemptId",
+    ...attemptTimingFields,
+  ];
+  const response = await firestore(env, "runQuery", {
+    transaction,
+    structuredQuery: {
+      from: [{ collectionId: "attempts" }],
+      select: { fields: fields.map((fieldPath) => ({ fieldPath })) },
+      where: {
+        compositeFilter: {
+          op: "AND",
+          filters: [
+            ["studentId", uid],
+            ["status", "active"],
+          ].map(([fieldPath, stringValue]) => ({
+            fieldFilter: {
+              field: { fieldPath },
+              op: "EQUAL",
+              value: { stringValue },
+            },
+          })),
+        },
+      },
+    },
+  });
+  const rows = await firestoreRows<{ document?: GradeDoc }>(response);
+  const attempts = rows.flatMap(({ document }) => {
+    if (!document) return [];
+    const id = document.fields.testId?.stringValue;
+    if (
+      !id ||
+      !isId(id) ||
+      document.name !== root + "/attempts/" + id + "_" + uid ||
+      document.fields.studentId?.stringValue !== uid ||
+      document.fields.status?.stringValue !== "active"
+    )
+      throw Error();
+    return [{ document, path: "tests/" + id }];
+  });
+  const tests = await readUsageDocs(
+    env,
+    attempts.map((a) => a.path),
+    [
+      "teacherId",
+      "groupId",
+      "status",
+      "duration",
+      "timingMode",
+      "closesAt",
+      "closedThrough",
+      "earlierClosings",
+      "workClosures",
+    ],
+    { transaction },
+  );
+  const now = Date.now();
+  return attempts.some(({ document, path }) => {
+    const test = tests.get(path);
+    if (!test?.groupId?.stringValue) throw Error();
+    if (
+      test.groupId.stringValue !== groupId ||
+      test.status?.stringValue === "cancelled"
+    )
+      return false;
+    if (
+      test.teacherId?.stringValue !== teacherId ||
+      test.status?.stringValue !== "published" ||
+      !isCurrentAttempt(document, { name: root + "/" + path, fields: test })
+    )
+      throw Error();
+    const end = gradingTime(test, document.fields);
+    if (!Number.isFinite(end)) throw Error();
+    return now < end;
+  });
 }
 
 export async function handleMembers(
@@ -366,6 +460,18 @@ export async function handleMembers(
       if (status === "approved") return Response.json({ ok: true });
       if (status !== "pending") return fail("Ariza topilmadi.", 404);
     }
+    if (
+      action === "remove" &&
+      (await removalBlocked(env, root, groupId, teacherId, uid, transaction))
+    )
+      return Response.json(
+        {
+          code: "ACTIVE_ATTEMPT",
+          error:
+            "O‘quvchi shu guruhda test ishlayapti yoki oxirgi javoblari saqlanmoqda. Urinish yakunlangach qayta urinib ko‘ring.",
+        },
+        { status: 409 },
+      );
     const change =
       action === "approve" && identity
         ? {

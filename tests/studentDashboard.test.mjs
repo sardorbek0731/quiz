@@ -106,7 +106,10 @@ test("a failed approval cannot change either the profile revision or access to t
   assert.ok(commit.writes.some((w) => w.update?.fields.membershipRevision));
   rejected.mock.restore();
   const history = await ok(await decisions(f));
-  assert.deepEqual(history.events.map((event) => event.action), ["remove"]);
+  assert.deepEqual(
+    history.events.map((event) => event.action),
+    ["remove"],
+  );
   assert.equal(f.revision(), joined.membershipRevision);
   assert.equal(f.db.get(f.member).fields.status.stringValue, "pending");
   assert.deepEqual((await dashboard()).tests, []);
@@ -771,4 +774,68 @@ test("parallel opposite decisions write one outcome and history pages do not ove
     new Set([...page.events, ...rest.events].map((e) => e.id)).size,
     11,
   );
+});
+
+test("removal protects unfinished work and retains the submitted grade through rejoining", async (t) => {
+  const f = await fixture(t);
+  const previous = f.db.get(f.member).updateTime;
+  await ok(await f.start(f.id));
+  await ok(await f.answer(f.id));
+  assert.equal((await f.change("remove", previous)).status, 409);
+  const blocked = await f.change("remove");
+  assert.equal(blocked.status, 409);
+  assert.equal((await blocked.json()).code, "ACTIVE_ATTEMPT");
+  assert.deepEqual((await ok(await decisions(f))).events, []);
+  await ok(await f.finish(f.id));
+  const path = "attempts/" + f.id + "_a";
+  const submitted = structuredClone(f.db.get(path));
+  assert.equal(submitted.fields.status.stringValue, "submitted");
+  await ok(await f.change("remove"));
+  assert.equal((await f.start(f.id)).status, 404);
+  await ok(await f.join());
+  await ok(await f.change("approve"));
+  assert.deepEqual(f.db.get(path), submitted);
+});
+test("removal waits through the last-answer buffer but does not depend on the grading queue", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.start(f.id));
+  f.at("10:40", 5000);
+  assert.equal((await f.change("remove")).status, 409);
+  f.at("10:40", 5001);
+  await ok(await f.change("remove"));
+  const attempt = f.db.get("attempts/" + f.id + "_a");
+  const before = attempt.updateTime;
+  assert.equal((await f.extra(f.id, 10)).status, 409);
+  await ok(await f.join());
+  assert.equal((await f.extra(f.id, 10)).status, 409);
+  assert.equal(f.db.get("attempts/" + f.id + "_a").updateTime, before);
+});
+test("starting after the removal query invalidates its commit", async (t) => {
+  const f = await fixture(t);
+  const send = globalThis.fetch;
+  let raced = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (
+      !raced &&
+      url.endsWith(":commit") &&
+      JSON.parse(init.body).writes.some((w) => w.delete)
+    ) {
+      raced = true;
+      await ok(await f.start(f.id));
+    }
+    return send(url, init);
+  });
+  assert.equal((await f.change("remove")).status, 409);
+  assert.ok(raced);
+  assert.ok(f.db.get(f.member));
+  await ok(await f.answer(f.id));
+});
+test("cancelled and unrelated attempts do not prevent removal", async (t) => {
+  const f = await fixture(t);
+  const other = await f.make("full");
+  await ok(await f.start(f.id));
+  await ok(await f.start(other));
+  f.db.get("tests/" + other).fields.groupId = str(crypto.randomUUID());
+  f.db.get("tests/" + f.id).fields.status = str("cancelled");
+  await ok(await f.change("remove"));
 });

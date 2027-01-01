@@ -1,5 +1,5 @@
 import type { ServiceEnv } from "./google";
-import { orderedDocuments, firestore } from "./groups";
+import { orderedDocuments, firestore, scheduleChange } from "./groups";
 import { memberPath, studentCommit } from "./members";
 import { checkAccess, type Env } from "./auth";
 import { usablePermission } from "./permissions";
@@ -337,6 +337,8 @@ async function createAttempt(
           : { exists: false },
       },
       attemptChange(root, testId),
+      // A removal that saw no attempts must conflict with a concurrent first start.
+      scheduleChange(memberName),
     );
     const result = await firestore(env, "commit", { transaction, writes });
     committed = result.ok;
