@@ -1,3 +1,4 @@
+import { AccountHistory } from "./AccountHistory";
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
 
@@ -190,6 +191,7 @@ export function UserList() {
                   >
                     Tiklash kodini olish
                   </button>
+                  <AccountHistory key={version} uid={user.uid} />
                 </li>
               ))}
             </ul>

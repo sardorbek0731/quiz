@@ -20,7 +20,7 @@ async function fixture(t) {
   const send = globalThis.fetch;
   const controls = { updates: 0 };
   const update = (action, validSince) =>
-    handleUsers(req("", { uid: "a", action, validSince }), env);
+    handleUsers(req("", { uid: "a", action, validSince }), env, "admin");
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.includes("/accounts:lookup"))
       return Response.json({ users: [account] });
@@ -182,4 +182,90 @@ test("a student blocked after preview cannot consume a new attempt", async (t) =
   assert.equal(response.status, 401);
   assert.equal(f.account.disabled, true);
   assert.equal(f.db.get("attempts/" + id + "_a"), undefined);
+});
+
+const history = async (cursor = "") =>
+  ok(
+    await handleUsers(
+      req("", undefined, "GET", "&history=a&cursor=" + cursor),
+      env,
+      "admin",
+    ),
+  );
+test("only confirmed Auth transitions count, even on retry or failed profile sync", async (t) => {
+  const f = await fixture(t);
+  f.controls.reject = true;
+  assert.equal((await f.update("block")).status, 503);
+  f.at("10:06");
+  f.controls.reject = false;
+  f.controls.profileDown = true;
+  assert.ok((await ok(await f.update("block"))).warning);
+  f.controls.profileDown = false;
+  f.at("10:07");
+  await ok(await f.update("sync"));
+  await ok(await f.update("block"));
+  f.at("10:08");
+  await ok(await f.update("unblock"));
+  assert.deepEqual(
+    (await history()).events.map((e) => [e.action, e.confirmed]),
+    [
+      ["unblock", true],
+      ["syncBlocked", true],
+      ["block", true],
+      ["block", false],
+    ],
+  );
+});
+test("history is read ten at a time without repeating events", async (t) => {
+  const f = await fixture(t);
+  for (let i = 0; i < 12; i++)
+    await ok(await f.update(i % 2 ? "unblock" : "block"));
+  const first = await history();
+  assert.equal(first.events.length, 10);
+  const second = await history(first.next);
+  assert.equal(second.events.length, 2);
+  assert.equal(
+    new Set([...first.events, ...second.events].map((e) => e.id)).size,
+    12,
+  );
+  assert.equal(second.next, undefined);
+});
+test("audit storage outage prevents an untracked Auth write", async (t) => {
+  const f = await fixture(t);
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, init) =>
+    url.endsWith(":commit")
+      ? Response.json({}, { status: 503 })
+      : send(url, init),
+  );
+  assert.equal((await f.update("block")).status, 503);
+  assert.equal(f.controls.updates, 0);
+});
+
+test("history refuses mixed account pages and reports storage errors", async (t) => {
+  await fixture(t);
+  const send = globalThis.fetch;
+  let down = false;
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (!url.includes("/accountHistory/")) return send(url, init);
+    if (down) throw Error("offline");
+    return Response.json({
+      documents: [
+        {
+          name: "projects/demo/databases/(default)/documents/accountHistory/b/events/1",
+          fields: {
+            actor: { stringValue: "admin" },
+            action: { stringValue: "block" },
+            confirmed: { booleanValue: true },
+            at: { timestampValue: new Date().toISOString() },
+          },
+        },
+      ],
+    });
+  });
+  const load = () =>
+    handleUsers(req("", undefined, "GET", "&history=a"), env, "admin");
+  assert.equal((await load()).status, 503);
+  down = true;
+  assert.equal((await load()).status, 503);
 });

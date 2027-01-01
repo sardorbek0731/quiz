@@ -23,8 +23,9 @@ function fixture(t) {
   add("s", "student", true);
   add("t", "teacher");
   const send = globalThis.fetch;
-  const list = () => handleUsers(req("", undefined, "GET"), env);
-  const update = (uid, action) => handleUsers(req("", { uid, action }), env);
+  const list = () => handleUsers(req("", undefined, "GET"), env, "admin");
+  const update = (uid, action) =>
+    handleUsers(req("", { uid, action }), env, "admin");
   const pages = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.endsWith("/accounts:lookup")) {

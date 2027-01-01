@@ -283,3 +283,58 @@ test("the owner selects the password only after Firebase verifies the matching l
     /Avval yangi parol/,
   );
 });
+
+test("history is admin-only, scopes by UID and omits recovery credentials", async (t) => {
+  const f = fixture(t);
+  const history = (uid, actor = "admin") =>
+    worker.fetch(
+      new Request("https://quiz.invalid/api/admin/users?history=" + uid, {
+        headers: { Authorization: bearer(actor, 1800000000) },
+      }),
+      env,
+    );
+  await ok(await f.request());
+  await ok(await f.request(1));
+  f.advance(1000);
+  await ok(await f.issue());
+  assert.equal((await history("student", "teacher")).status, 401);
+  assert.equal((await history("student", "student")).status, 401);
+  assert.equal((await history("../student")).status, 400);
+  assert.deepEqual((await ok(await history("teacher"))).events, []);
+  const r = await history("student");
+  assert.match(r.headers.get("cache-control"), /no-store/);
+  const { events } = await ok(r);
+  assert.deepEqual(
+    events.map((e) => [e.actor, e.action, e.confirmed]),
+    [
+      ["admin", "issueReset", true],
+      ["teacher", "requestReset", true],
+    ],
+  );
+  for (const e of events) {
+    const fields = f.db.get("accountHistory/student/events/" + e.id).fields;
+    assert.deepEqual(Object.keys(fields).sort(), [
+      "action",
+      "actor",
+      "at",
+      "confirmed",
+    ]);
+    assert.doesNotMatch(JSON.stringify(fields), /secret-test-code|ali1|@/);
+  }
+});
+test("losing the reset reply never records a confirmed code", async (t) => {
+  const f = fixture(t);
+  f.control.lost = true;
+  assert.equal((await f.issue()).status, 503);
+  const response = await worker.fetch(
+    new Request("https://quiz.invalid/api/admin/users?history=student", {
+      headers: { Authorization: bearer("admin", 1800000000) },
+    }),
+    env,
+  );
+  const { events } = await ok(response);
+  assert.deepEqual(
+    events.map((e) => [e.action, e.confirmed]),
+    [["issueReset", false]],
+  );
+});

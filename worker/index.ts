@@ -291,7 +291,7 @@ async function route(
     if (!admin) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
-    return handleUsers(request, env, admin.attemptSession.time);
+    return handleUsers(request, env, admin.uid, admin.attemptSession.time);
   }
 
   if (pathname === "/api/teacher/key") {

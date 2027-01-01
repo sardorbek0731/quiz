@@ -64,7 +64,7 @@ export function mockFirestore(t) {
 
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(new URL(url).host, "firestore.googleapis.com");
-    if (new URL(url).pathname.endsWith("/members")) {
+    if (/\/(members|events)$/.test(new URL(url).pathname)) {
       const params = new URL(url).searchParams;
       const start = Number(params.get("pageToken") ?? 0);
       const end = start + Number(params.get("pageSize"));
@@ -74,7 +74,15 @@ export function mockFirestore(t) {
         .filter(([path]) => path.startsWith(prefix))
         .map(([, doc]) => doc);
       return Response.json({
-        documents: members.slice(start, end),
+        documents: (params.has("orderBy")
+          ? members.sort(
+              (a, b) =>
+                b.fields.at.timestampValue.localeCompare(
+                  a.fields.at.timestampValue,
+                ) || b.name.localeCompare(a.name),
+            )
+          : members
+        ).slice(start, end),
         nextPageToken: end < members.length ? String(end) : undefined,
       });
     }

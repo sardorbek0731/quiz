@@ -1,3 +1,4 @@
+import { accountEvent } from "./accountHistory";
 import {
   normalizeIdentity,
   studentEmail,
@@ -22,6 +23,7 @@ export async function issueReset(
   account: Account,
   login: unknown,
   lookup: () => Promise<Account | null | undefined>,
+  actor: string,
 ) {
   const stale = () => fail("Akkaunt o‘zgardi. Ro‘yxatni yangilang.", 409);
   const unavailable = () =>
@@ -42,6 +44,7 @@ export async function issueReset(
   if (Number(profile.fields.resetAttemptAt?.integerValue) > now - 60000)
     return fail("Yangi kod uchun bir daqiqa kuting.", 429);
   // Reserve once per profile version. Never store the action code or password.
+  const event = accountEvent(profile.name, actor, "issueReset");
   const mark = (field: string, value: number, updateTime: string) =>
     firestore(env, "commit", {
       writes: [
@@ -53,6 +56,7 @@ export async function issueReset(
           updateMask: { fieldPaths: [field] },
           currentDocument: { updateTime },
         },
+        field === "resetAttemptAt" ? event.start : event.complete,
       ],
     }).catch(() => null);
   const claim = await mark("resetAttemptAt", now, profile.updateTime);

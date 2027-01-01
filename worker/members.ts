@@ -1,3 +1,4 @@
+import { accountEvent } from "./accountHistory";
 import { studentProfiles, studentIdentity } from "./studentProfiles";
 import { getAccessToken, type ServiceEnv } from "./google";
 import {
@@ -295,6 +296,7 @@ export async function handleMembers(
             updateMask: { fieldPaths: ["resetRequestedAt"] },
             currentDocument: { exists: true },
           },
+          accountEvent(profile, teacherId, "requestReset").instant,
         ],
       });
       committed = saved.ok;

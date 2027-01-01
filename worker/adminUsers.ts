@@ -1,3 +1,4 @@
+import { accountEvent, accountHistory } from "./accountHistory";
 import {
   studentEmail,
   normalizeIdentity,
@@ -52,6 +53,7 @@ async function identities(response: Response) {
 export async function handleUsers(
   request: Request,
   env: Env & ServiceEnv,
+  actor: string,
   authenticatedAt?: number,
 ) {
   const project = env.VITE_FIREBASE_PROJECT_ID;
@@ -72,6 +74,8 @@ export async function handleUsers(
   }
 
   if (request.method === "GET") {
+    const params = new URL(request.url).searchParams;
+    if (params.has("history")) return accountHistory(env, params);
     const response = await firestore(env, "runQuery", {
       structuredQuery: { from: [{ collectionId: "users" }] },
     });
@@ -194,11 +198,23 @@ export async function handleUsers(
   if (action === "issueReset") {
     if (!row.found || !body || body.validSince !== (account.validSince ?? "0"))
       return fail("Akkaunt o‘zgardi. Ro‘yxatni yangilang.", 409);
-    return issueReset(env, row.found, account, body.login, lookup);
+    return issueReset(env, row.found, account, body.login, lookup, actor);
   }
   const blocked =
     action === "sync" ? account.disabled === true : action === "block";
-  if ((account.disabled === true) !== blocked) {
+  const changing = (account.disabled === true) !== blocked;
+  const event = accountEvent(
+    path,
+    actor,
+    changing
+      ? blocked
+        ? "block"
+        : "unblock"
+      : blocked
+        ? "syncBlocked"
+        : "syncEnabled",
+  );
+  if (changing) {
     if (
       body?.validSince !== undefined &&
       body.validSince !== (account.validSince ?? "0")
@@ -209,6 +225,10 @@ export async function handleUsers(
       Number(account.validSince ?? 0),
       Math.floor(Date.now() / 1000) + (blocked ? 1 : 0),
     );
+    const started = await firestore(env, "commit", {
+      writes: [event.start],
+    }).catch(() => null);
+    if (!started?.ok) return uncertain();
     await identity("update", {
       localId: uid,
       disableUser: blocked,
@@ -228,16 +248,18 @@ export async function handleUsers(
   // fence for requests that passed authentication before the change.
   const since = account.validSince ?? "0";
   let current = row.found;
+  const synced = () =>
+    current?.fields.blocked?.booleanValue === blocked &&
+    current?.fields.sessionFloor?.integerValue === since;
   for (
     let i = 0;
     i < 2 && current?.updateTime && current.fields.role?.stringValue === role;
     i++
   ) {
-    if (
-      current.fields.blocked?.booleanValue === blocked &&
-      current.fields.sessionFloor?.integerValue === since
-    )
-      return Response.json({ ok: true, blocked });
+    if (synced()) {
+      if (!changing) return Response.json({ ok: true, blocked });
+      break;
+    }
     if (Number(current.fields.sessionFloor?.integerValue ?? 0) > Number(since))
       break;
     const saved = await firestore(env, "commit", {
@@ -253,6 +275,7 @@ export async function handleUsers(
           updateMask: { fieldPaths: ["blocked", "sessionFloor"] },
           currentDocument: { updateTime: current.updateTime },
         },
+        changing ? event.complete : event.instant,
       ],
     }).catch(() => null);
     if (saved?.ok) return Response.json({ ok: true, blocked });
@@ -265,6 +288,13 @@ export async function handleUsers(
     )
       return uncertain();
   }
+  if (changing) {
+    const logged = await firestore(env, "commit", {
+      writes: [event.complete],
+    }).catch(() => null);
+    if (!logged?.ok) return uncertain();
+  }
+  if (synced()) return Response.json({ ok: true, blocked });
   return Response.json({
     ok: true,
     blocked,
