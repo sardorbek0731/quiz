@@ -1,5 +1,5 @@
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, firestoreRows, writeConflict } from "./groups";
 import { membershipChange, orderedStudentRows } from "./members";
 import type { GradeDoc as Doc } from "./grades";
 import type { Env } from "./auth";
@@ -81,6 +81,92 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
   };
 }
 
+type Service = Env & ServiceEnv;
+async function read(env: Service, path: string) {
+  const response = await firestore(env, "batchGet", { documents: [path] });
+  const rows = await firestoreRows<{ found?: Doc; missing?: string }>(response);
+  const [row] = orderedStudentRows([path], rows) ?? [];
+  if (!row) throw new Error("Ma’lumot to‘liq olinmadi");
+  return row.found?.fields;
+}
+
+export async function inviteGroup(env: Service, root: string, code: string) {
+  const id = (await read(env, root + "/codes/" + code))?.groupId?.stringValue;
+  if (!id) return;
+  const group = await read(env, root + "/groups/" + id);
+  if (group?.code?.stringValue === code && group.joinOpen?.booleanValue)
+    return id;
+}
+
+// Akkaunt ochilishini kutayotganda guruhni qulflamaymiz. Ariza yoziladigan
+// tranzaksiyada kod va yozilish holati yana tekshiriladi.
+export async function saveApplication(
+  env: Service,
+  root: string,
+  code: string,
+  groupId: string,
+  uid: string,
+  name: string,
+  login: string,
+  profile: unknown,
+) {
+  const path = root + "/groups/" + groupId;
+  const documents = [root + "/codes/" + code, path];
+  const rows = await firestore(env, "batchGet", {
+    documents,
+    newTransaction: { readWrite: {} },
+  })
+    .then(
+      firestoreRows<{ found?: Doc; missing?: string; transaction?: string }>,
+    )
+    .catch(() => []);
+  const transaction = rows[0]?.transaction;
+  const conflict = () =>
+    fail(
+      "Guruh yoki ariza o‘zgardi. Kodni tekshirib, qayta urinib ko‘ring.",
+      409,
+    );
+  if (!transaction) return fail("Guruhni tekshirib bo‘lmadi.", 503);
+  let committed = false;
+  try {
+    const checked = orderedStudentRows(documents, rows);
+    if (!checked) return fail("Guruhni tekshirib bo‘lmadi.", 503);
+    const group = checked[1].found?.fields;
+    if (
+      checked[0].found?.fields.groupId?.stringValue !== groupId ||
+      group?.code?.stringValue !== code ||
+      !group.joinOpen?.booleanValue
+    )
+      return conflict();
+    const saved = await firestore(env, "commit", {
+      transaction,
+      writes: [
+        profile,
+        {
+          update: {
+            name: path + "/members/" + uid,
+            fields: {
+              name: text(name),
+              login: text(login),
+              status: text("pending"),
+            },
+          },
+          currentDocument: { exists: false },
+        },
+      ],
+    });
+    committed = saved.ok;
+    if (!committed)
+      return (await writeConflict(saved))
+        ? conflict()
+        : fail("Ariza saqlanmadi.", 503);
+    return saved;
+  } finally {
+    if (!committed)
+      await firestore(env, "rollback", { transaction }).catch(() => {});
+  }
+}
+
 export async function handleStudentGroups(
   request: Request,
   env: Env & ServiceEnv,
@@ -96,15 +182,8 @@ export async function handleStudentGroups(
 
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
-  async function read(path: string) {
-    const response = await firestore(env, "batchGet", {
-      documents: [`${root}/${path}`],
-    });
-    const [row] = await firestoreRows<{ found?: Doc }>(response);
-    return row.found?.fields;
-  }
-
-  const user = await read(`users/${uid}`);
+  const user = await read(env, root + "/users/" + uid);
+  if (!user) return fail("Profil topilmadi", 404);
   const groupIds =
     user?.groupIds?.arrayValue?.values?.map((v) => v.stringValue) ?? [];
 
@@ -116,31 +195,23 @@ export async function handleStudentGroups(
     .toUpperCase();
   if (!/^[A-Z2-9]{6}$/.test(code)) return fail("Guruh kodi noto'g'ri");
 
-  const groupId = (await read(`codes/${code}`))?.groupId?.stringValue;
-  if (!groupId) return fail("Guruh kodi noto'g'ri");
-  const group = await read(`groups/${groupId}`);
-  if (!group?.joinOpen?.booleanValue) return fail("Bu guruhga yozilish yopiq");
+  const groupId = await inviteGroup(env, root, code);
+  if (!groupId) return fail("Guruh kodi noto‘g‘ri yoki yozilish yopiq");
   if (groupIds.includes(groupId))
     return fail("Siz bu guruhga allaqachon yozilgansiz");
 
   const change = membershipChange(root, uid, groupId, "join");
-  const saved = await firestore(env, "commit", {
-    writes: [
-      {
-        update: {
-          name: `${root}/groups/${groupId}/members/${uid}`,
-          fields: {
-            name: text(user?.name?.stringValue ?? ""),
-            login: text(user?.login?.stringValue ?? ""),
-            status: text("pending"),
-          },
-        },
-        currentDocument: { exists: false },
-      },
-      change,
-    ],
-  });
-  if (!saved.ok) return fail("Saqlanmadi, qayta urinib ko'ring", 500);
+  const saved = await saveApplication(
+    env,
+    root,
+    code,
+    groupId,
+    uid,
+    user.name?.stringValue ?? "",
+    user.login?.stringValue ?? "",
+    change,
+  );
+  if (!saved.ok) return saved;
 
   return Response.json(
     {

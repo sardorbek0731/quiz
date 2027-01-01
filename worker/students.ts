@@ -1,5 +1,6 @@
-import { getAccessToken, type ServiceEnv } from "./google";
-import { firestore } from "./groups";
+import { createAccount } from "./users";
+import { type ServiceEnv } from "./google";
+import { inviteGroup, saveApplication } from "./studentGroups";
 import type { Env } from "./auth";
 
 const fail = (error: string, status = 400) =>
@@ -30,50 +31,14 @@ export async function registerStudent(request: Request, env: Env & ServiceEnv) {
   const project = env.VITE_FIREBASE_PROJECT_ID;
   const root = `projects/${project}/databases/(default)/documents`;
 
-  async function read(path: string) {
-    const response = await firestore(env, "batchGet", {
-      documents: [`${root}/${path}`],
-    });
-    if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const [row] = (await response.json()) as {
-      found?: {
-        fields: Record<
-          string,
-          { stringValue?: string; booleanValue?: boolean }
-        >;
-      };
-    }[];
-    return row.found?.fields;
-  }
+  const groupId = await inviteGroup(env, root, code);
+  if (!groupId) return fail("Guruh kodi noto‘g‘ri yoki yozilish yopiq");
 
-  // 1. Kod va guruhni tekshirish
-  const groupId = (await read(`codes/${code}`))?.groupId?.stringValue;
-  if (!groupId) return fail("Guruh kodi noto'g'ri");
-  const group = await read(`groups/${groupId}`);
-  if (!group?.joinOpen?.booleanValue) return fail("Bu guruhga yozilish yopiq");
-
-  // 2. Akkaunt ochish
-  const headers = {
-    Authorization: `Bearer ${await getAccessToken(env)}`,
-    "Content-Type": "application/json",
-  };
-  const accounts = `https://identitytoolkit.googleapis.com/v1/projects/${project}/accounts`;
-  const created = await fetch(accounts, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      email: `${login}@student.quiz.local`,
-      password,
-      displayName: name,
-    }),
-  });
-  if (!created.ok) return fail("Bu login band, boshqasini tanlang");
-  const { localId } = (await created.json()) as { localId: string };
-
-  // 3. Profil va ariza birga yoziladi
-  const saved = await firestore(env, "commit", {
-    writes: [
-      {
+  return createAccount(
+    env,
+    { name, email: `${login}@student.quiz.local`, password, role: "student" },
+    (localId) =>
+      saveApplication(env, root, code, groupId, localId, name, login, {
         update: {
           name: `${root}/users/${localId}`,
           fields: {
@@ -83,28 +48,7 @@ export async function registerStudent(request: Request, env: Env & ServiceEnv) {
             groupIds: { arrayValue: { values: [text(groupId)] } },
           },
         },
-      },
-      {
-        update: {
-          name: `${root}/groups/${groupId}/members/${localId}`,
-          fields: {
-            name: text(name),
-            login: text(login),
-            status: text("pending"),
-          },
-        },
-      },
-    ],
-  });
-
-  if (!saved.ok) {
-    await fetch(`${accounts}:delete`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ localId }),
-    });
-    return fail("Saqlanmadi, qayta urinib ko'ring", 500);
-  }
-
-  return Response.json({ ok: true }, { status: 201 });
+        currentDocument: { exists: false },
+      }),
+  );
 }

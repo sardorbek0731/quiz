@@ -4,27 +4,40 @@ import { Link } from "react-router";
 import { auth } from "../../shared/firebase";
 
 async function register(_state: unknown, formData: FormData) {
-  const values = Object.fromEntries(formData) as Record<string, string>;
+  const { password, ...values } = Object.fromEntries(formData) as Record<
+    string,
+    string
+  >;
   const login = values.login.trim().toLowerCase();
 
   try {
     const response = await fetch("/api/register", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(values),
+      body: JSON.stringify({ ...values, password }),
     });
     if (!response.ok) {
       const data = (await response.json()) as { error: string };
       return { error: data.error, values };
     }
+  } catch {
+    return {
+      error: "Ro‘yxatdan o‘tish tasdiqlanmadi. Login bilan kirib ko‘ring.",
+      values,
+    };
+  }
+  try {
     await signInWithEmailAndPassword(
       auth,
       `${login}@student.quiz.local`,
-      values.password,
+      password,
     );
     return { error: "", values };
   } catch {
-    return { error: "Server bilan bog'lanib bo'lmadi", values };
+    return {
+      error: "Akkaunt ochildi. Login va parol bilan tizimga kiring.",
+      values,
+    };
   }
 }
 
