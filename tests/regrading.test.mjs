@@ -1241,3 +1241,18 @@ test("an interrupted attempt stream cannot produce a partial regrading preview",
   assert.equal(f.db.get("regradeJobs/" + f.id), undefined);
   assert.equal((await f.preview()).phase, "ready");
 });
+
+test("only activated corrections invalidate the student dashboard", async (t) => {
+  const { listStudentTests } = await import("../worker/studentTests.ts");
+  const f = await prepare(t);
+  await ok(await acknowledge(f, 1));
+  const panel = (knownMemberships) =>
+    listStudentTests(env, "a", true, { knownMemberships }).then(ok);
+  const first = await panel(null);
+  const job = await f.preview();
+  assert.equal((await panel(first.memberships)).unchanged, true);
+  await f.run(job);
+  assert.deepEqual((await panel(first.memberships)).tests[0].notices, [
+    "grade",
+  ]);
+});

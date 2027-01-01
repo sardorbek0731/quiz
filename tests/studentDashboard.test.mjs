@@ -631,3 +631,25 @@ test("a decision on a previous application cannot approve or delete the new one"
   assert.equal((await f.change("remove", revision)).status, 409);
   assert.equal(f.db.get(f.member).fields.status.stringValue, "approved");
 });
+
+for (const mode of ["manual", "afterClose", "afterAll"]) {
+  test(
+    "a submitted " +
+      mode +
+      " result becomes visible to an already open dashboard",
+    async (t) => {
+      const f = await setup(t, mode);
+      const id = await f.make("fixed");
+      f.at("10:10");
+      await ok(await f.start(id));
+      await ok(await f.finish(id));
+      const first = await dashboard();
+      assert.equal(first.tests[0].notices, undefined);
+      assert.equal((await dashboard(first.memberships)).unchanged, true);
+      f.at("11:01");
+      if (mode === "manual") await ok(await f.release(id));
+      const next = await dashboard(first.memberships);
+      assert.deepEqual(next.tests?.[0].notices, ["result"]);
+    },
+  );
+}

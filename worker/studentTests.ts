@@ -188,6 +188,18 @@ async function testsForGroups(
         if (window === "open") next = Date.parse(test.closesAt);
       }
 
+      // Topshirilgan testda ham natija ochilishi uchun vaqt chegarasi bor.
+      // Ruxsat muddati undan kechroq tugashi mumkin.
+      if (
+        attempt?.status?.stringValue === "submitted" &&
+        !isReleased(fields, attempt, now, false) &&
+        ["afterClose", "afterAll"].includes(
+          fields.results?.stringValue ?? "afterClose",
+        )
+      ) {
+        const close = Date.parse(test.closesAt);
+        if (close > now) next = Math.min(next ?? Infinity, close);
+      }
       const notices =
         attempt && views && readTime
           ? await resultNotices(

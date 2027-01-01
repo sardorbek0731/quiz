@@ -607,3 +607,18 @@ test("a running regrade blocks opening, completed regrades invalidate older requ
   assert.equal((await f.view()).analysis.version, 3);
   assert.equal((await f.retake(id, "b")).status, 409);
 });
+
+test("opening analysis refreshes an existing dashboard even after the deadline", async (t) => {
+  const { listStudentTests } = await import("../worker/studentTests.ts");
+  const f = await fixture(t);
+  await f.submit();
+  f.at("11:05");
+  const panel = (knownMemberships) =>
+    listStudentTests(env, "a", true, { knownMemberships }).then(ok);
+  const first = await panel(null);
+  assert.deepEqual(first.tests[0].notices, ["result"]);
+  await ok(await f.open());
+  const fresh = await panel(first.memberships);
+  assert.deepEqual(fresh.tests[0].notices, ["result", "analysis"]);
+  assert.equal((await panel(fresh.memberships)).unchanged, true);
+});

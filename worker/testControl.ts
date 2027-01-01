@@ -165,7 +165,7 @@ export async function controlTest(
       transaction,
       writes: [
         ...testWrites(test, fields, release),
-        ...(scheduling || closing || decision.notifyGroup
+        ...(!release && (scheduling || closing || decision.notifyGroup)
           ? [
               scheduleChange(
                 `${root}/groups/${test.fields.groupId.stringValue}`,

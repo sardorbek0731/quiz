@@ -1,5 +1,6 @@
 import type { GradeDoc as Doc, GradeFields as Fields } from "./grades";
 import { reopeningFields } from "./timing";
+import { scheduleChange } from "./groups";
 
 export const round = (fields: Fields) =>
   Number(
@@ -136,6 +137,17 @@ export function testWrites(test: Doc, changes: Fields, release?: Release) {
         ]
       : []),
     ...(release ? [releaseRecord(test, release, fields)] : []),
+    // Ochiq panel guruh versiyasini tekshiradi. E’lon, tahlil va yangi
+    // baholar faqat saqlangandan so‘ng birga ko‘rinsin.
+    ...(release || changes.analysisOpenedAt || changes.gradeSet
+      ? [
+          scheduleChange(
+            test.name.slice(0, test.name.lastIndexOf("/tests/")) +
+              "/groups/" +
+              test.fields.groupId.stringValue,
+          ),
+        ]
+      : []),
   ];
 }
 
