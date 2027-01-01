@@ -11,6 +11,7 @@ import { studentCommit } from "./members";
 import type { GradeDoc } from "./grades";
 import type { Env } from "./auth";
 import { attemptDeadline, attemptTimingFields } from "./timing";
+import { effectiveTest } from "./releaseRounds";
 
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
@@ -46,6 +47,7 @@ export async function recordLeave(
         "workClosures",
         "closedThrough",
         "earlierClosings",
+        "scheduleBoundary",
       ],
     },
   });
@@ -53,7 +55,7 @@ export async function recordLeave(
   const rows = (await found.json()) as { found?: GradeDoc }[];
   const checked = orderedDocuments([testPath], rows);
   if (!checked) return fail("Test holatini tekshirib bo‘lmadi.", 503);
-  const test = checked[0].found;
+  const test = effectiveTest(checked[0].found);
   if (test?.fields.status?.stringValue !== "published")
     return fail("Test topilmadi", 404);
   const saved = await studentCommit(env, test, uid, {

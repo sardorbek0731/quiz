@@ -459,3 +459,19 @@ test("concurrent deliveries and a retry count a single exit", async (t) => {
   assert.equal(row.leaves, 0);
   assert.equal(row.exits, 1);
 });
+
+test("a deadline extension committed too late cannot extend the leave counter", async (t) => {
+  const f = await session(t);
+  f.at("10:21");
+  const path = "tests/" + f.id;
+  const closesAt = {
+    timestampValue: new Date(Date.now() - 60000).toISOString(),
+  };
+  f.db.put(path, {
+    ...f.db.get(path).fields,
+    scheduleBoundary: {
+      mapValue: { fields: { closesAt, validBefore: closesAt } },
+    },
+  });
+  assert.equal((await f.leave(f.original)).status, 410);
+});
