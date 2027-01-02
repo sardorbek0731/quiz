@@ -16,6 +16,7 @@ import { handleMembers } from "./members";
 import { handleStudentGroups } from "./studentGroups";
 import {
   createQuestion,
+  checkQuestionDeletion,
   deleteQuestion,
   listQuestions,
   questionHistory,
@@ -138,6 +139,8 @@ async function route(
     }
     if (request.method === "GET") {
       const params = new URL(request.url).searchParams;
+      if (params.has("deletion"))
+        return checkQuestionDeletion(request, env, teacher.uid);
       if (params.has("history"))
         return questionHistory(request, env, teacher.uid);
       return listQuestions(env, teacher.uid, params.get("summary") === "1");

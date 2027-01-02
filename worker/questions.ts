@@ -96,6 +96,9 @@ async function writeTarget(
   return { id, questionPath, keyPath };
 }
 
+const deletionUnknown = () =>
+  fail("O‘chirish tasdiqlanmadi. Bankni yangilab tekshiring.", 503);
+
 async function deletionTarget(
   request: Request,
   env: Env & ServiceEnv,
@@ -103,35 +106,64 @@ async function deletionTarget(
 ) {
   const target = await writeTarget(request, env, teacherId);
   if (target instanceof Response) return target;
-  const { questionPath, keyPath } = target;
-  const response = await firestore(env, "batchGet", {
-    documents: [questionPath, keyPath],
-    mask: { fieldPaths: ["teacherId"] },
-  });
-  const rows = await firestoreRows<{ found?: GradeDoc; missing?: string }>(
-    response,
-  );
-  const question = rows.find((row) => row.found?.name === questionPath)?.found;
-  const key = rows.find((row) => row.found?.name === keyPath)?.found;
+  const documents = [target.questionPath, target.keyPath];
+  const rows = await firestore(env, "batchGet", {
+    documents,
+    mask: { fieldPaths: ["teacherId", "removedBy"] },
+  })
+    .then(firestoreRows<DocumentRow>)
+    .catch(() => []);
+  const pair = orderedDocuments(documents, rows);
+  if (!pair) return deletionUnknown();
+  const question = pair[0].found,
+    key = pair[1].found;
+  if (!question) return key ? deletionUnknown() : fail("Savol topilmadi", 404);
+  const validTime = (value: string) =>
+    typeof value === "string" &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value) &&
+    Number.isFinite(Date.parse(value));
+  if (!validTime(question.updateTime) || (key && !validTime(key.updateTime)))
+    return deletionUnknown();
+  const owner = question.fields?.teacherId?.stringValue;
+  const removed = question.fields?.removedBy?.stringValue;
+  const keyOwner = key?.fields?.teacherId?.stringValue;
   if (
-    question?.fields?.teacherId?.stringValue !== teacherId ||
-    (key && key.fields?.teacherId?.stringValue !== teacherId)
+    (owner && owner !== teacherId) ||
+    (removed && removed !== teacherId) ||
+    (keyOwner && keyOwner !== teacherId)
   )
     return fail("Savol topilmadi", 404);
-  if (!key && !rows.some((r) => r.missing === keyPath))
-    return fail("Javob kalitini tekshirib bo‘lmadi.", 503);
+  if (removed) {
+    if (question.fields.teacherId || key) return deletionUnknown();
+    return Response.json({ ok: true, id: target.id, resumed: true });
+  }
+  if (!owner || question.fields.removedBy || (key && !keyOwner))
+    return deletionUnknown();
   if (
     request.headers.get("X-Question-Revision") !==
     questionVersion(question, key)
   )
     return conflict();
-
-  // Tekshiruvdan keyin ham ikkala hujjat o'zgarmagan bo'lishi kerak.
   return {
     ...target,
     question: { updateTime: question.updateTime },
     key: key ? { updateTime: key.updateTime } : { exists: false },
   };
+}
+
+// Read only. A missing row or a foreign tombstone cannot confirm deletion.
+export async function checkQuestionDeletion(
+  request: Request,
+  env: Env & ServiceEnv,
+  teacherId: string,
+) {
+  const state = await deletionTarget(request, env, teacherId);
+  if (state instanceof Response) return state;
+  return Response.json({
+    ok: false,
+    id: state.id,
+    error: "Savol hali bankda. O‘chirishni qayta sinab ko‘ring.",
+  });
 }
 
 async function writeError(response: Response, message: string) {
@@ -160,9 +192,10 @@ export async function deleteQuestion(
       },
       { delete: target.keyPath, currentDocument: target.key },
     ],
-  });
-  if (!response.ok) return writeError(response, "Savol o'chirilmadi");
-  return Response.json({ ok: true });
+  }).catch(() => null);
+  if (response?.ok) return Response.json({ ok: true, id: target.id });
+  const state = await deletionTarget(request, env, teacherId);
+  return state instanceof Response ? state : deletionUnknown();
 }
 
 type ExpectedQuestion = {

@@ -37,5 +37,15 @@ export function useQuestionBank() {
       setLoading(false);
     }
   }
-  return { bank, loading, error, refresh };
+  function forgetQuestion(id: string) {
+    // The history snapshot belongs to the tests, which deletion leaves intact.
+    setBank(
+      (current) =>
+        current && {
+          ...current,
+          questions: current.questions.filter((q) => q.id !== id),
+        },
+    );
+  }
+  return { bank, loading, error, refresh, forgetQuestion };
 }

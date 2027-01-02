@@ -12,9 +12,8 @@ import {
 const { createTest, handleTest, listTests } = await import(
   "../worker/tests.ts"
 );
-const { createQuestion, deleteQuestion, listQuestions } = await import(
-  "../worker/questions.ts"
-);
+const { createQuestion, deleteQuestion, checkQuestionDeletion, listQuestions } =
+  await import("../worker/questions.ts");
 const { listStudentTests } = await import("../worker/studentTests.ts");
 const { startAttempt, saveAnswer, finishAttempt } = await import(
   "../worker/attempts.ts"
@@ -109,6 +108,114 @@ const edit = (id, revision, text = "Updated", owner = teacher) =>
   );
 const remove = (id, revision, owner = teacher) =>
   deleteQuestion(request("DELETE", id, undefined, revision), env, owner);
+
+test("parallel deletes and a lost reply confirm one tombstone without another write", async (t) => {
+  const { db, body } = await setup(t);
+  const [id] = body.questionIds,
+    revision = body.questionVersions[id];
+  const check = () =>
+    checkQuestionDeletion(
+      request("GET", id, undefined, revision),
+      env,
+      teacher,
+    );
+  assert.equal((await ok(await check())).ok, false);
+  const results = await Promise.all(
+    [remove(id, revision), remove(id, revision)].map(async (r) => ok(await r)),
+  );
+  assert.equal(results.filter((r) => r.resumed).length, 1);
+  const marker = structuredClone(db.get("questions/" + id));
+  assert.deepEqual(marker.fields, { removedBy: str(teacher) });
+  assert.equal(db.get("answerKeys/" + id), undefined);
+  assert.deepEqual(await ok(await check()), { ok: true, id, resumed: true });
+  assert.equal((await ok(await remove(id, revision))).resumed, true);
+  assert.equal((await remove(id, revision, "other")).status, 404);
+  assert.deepEqual(db.get("questions/" + id), marker);
+  assert.equal((await remove(crypto.randomUUID(), revision)).status, 404);
+  db.put("answerKeys/" + id, { teacherId: str(teacher) });
+  assert.equal((await check()).status, 503);
+  assert.equal((await remove(id, revision)).status, 503);
+});
+
+for (const lost of ["before", "after"]) {
+  test(
+    "lost delete response " +
+      lost +
+      " commit is checked without a second commit",
+    async (t) => {
+      const { db, body } = await setup(t);
+      const [id] = body.questionIds;
+      const send = globalThis.fetch;
+      let writes = 0;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (!url.endsWith(":commit")) return send(url, init);
+        writes++;
+        if (lost === "after") await send(url, init);
+        throw Error("offline");
+      });
+      const response = await remove(id, body.questionVersions[id]);
+      assert.equal(response.status, lost === "after" ? 200 : 503);
+      assert.equal(writes, 1);
+      assert.equal(
+        !!db.get("questions/" + id).fields.removedBy,
+        lost === "after",
+      );
+      assert.equal(!!db.get("answerKeys/" + id), lost === "before");
+    },
+  );
+}
+
+for (const fault of [
+  "partial",
+  "duplicate",
+  "question time",
+  "key time",
+  "foreign key",
+  "owner missing",
+]) {
+  test(
+    "deletion blocks " + fault + " without changing either document",
+    async (t) => {
+      const { db, body } = await setup(t);
+      const [id] = body.questionIds;
+      const send = globalThis.fetch;
+      let writes = 0;
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (url.endsWith(":commit")) writes++;
+        const response = await send(url, init);
+        if (!url.endsWith(":batchGet")) return response;
+        const rows = await response.json();
+        const question = rows.find((r) =>
+          r.found.name.includes("/questions/"),
+        ).found;
+        const key = rows.find((r) =>
+          r.found.name.includes("/answerKeys/"),
+        ).found;
+        if (fault === "partial")
+          rows.splice(
+            rows.findIndex((r) => r.found === question),
+            1,
+          );
+        if (fault === "duplicate") rows.push(rows[0]);
+        if (fault === "question time") delete question.updateTime;
+        if (fault === "key time") key.updateTime = "invalid";
+        if (fault === "foreign key") key.fields.teacherId = str("other");
+        if (fault === "owner missing") delete question.fields.teacherId;
+        return Response.json(rows);
+      });
+      assert.equal(
+        (await remove(id, body.questionVersions[id])).status,
+        fault === "foreign key" ? 404 : 503,
+      );
+      assert.equal(writes, 0);
+      assert.equal(
+        db.get("questions/" + id).fields.text.stringValue,
+        "Birinchi",
+      );
+      assert.ok(db.get("answerKeys/" + id));
+    },
+  );
+}
 
 test("old tabs cannot overwrite or delete a saved question, or recreate a deleted one", async (t) => {
   const { body } = await setup(t);
@@ -1121,72 +1228,81 @@ for (const shuffleQuestions of [true, false]) {
   }
 }
 
-test("grading follows option IDs after both shuffles and a device change", async (t) => {
-  const { body } = await setup(t);
-  const { id } = await ok(
-    await save({
-      ...body,
-      shuffleOptions: true,
-      shuffleQuestions: true,
-      results: "instant",
-    }),
+for (const change of ["edit", "delete"])
+  test(
+    "grading follows option IDs after both shuffles, bank " +
+      change +
+      " and a device change",
+    async (t) => {
+      const { body } = await setup(t);
+      const { id } = await ok(
+        await save({
+          ...body,
+          shuffleOptions: true,
+          shuffleQuestions: true,
+          results: "instant",
+        }),
+      );
+      await ok(await publish(id));
+      t.mock.method(Math, "random", () => 0);
+      const req = (device, answer, windowId) =>
+        new Request("https://quiz.invalid/?testId=" + id, {
+          method: "POST",
+          headers: {
+            "X-Device": device,
+            "X-Attempt-Id": attemptId,
+            ...(windowId && { "X-Attempt-Window": windowId }),
+          },
+          body: JSON.stringify(answer),
+        });
+      const { questions, attemptId } = await begin(id, "phone");
+      for (const q of body.questionIds)
+        await ok(
+          change === "edit"
+            ? await edit(q, body.questionVersions[q], "Changed " + q)
+            : await remove(q, body.questionVersions[q]),
+        );
+      const [first, second] = questions;
+      assert.equal(first.options[0].text, "B");
+      await ok(
+        await saveAnswer(
+          req("phone", {
+            questionId: first.id,
+            optionIds: [first.options[0].id],
+          }),
+          env,
+          student,
+        ),
+      );
+      const resumed = await ok(
+        await transferAttempt(id, attemptId, "desktop", student),
+      );
+      assert.deepEqual(resumed.answers[first.id], ["b"]);
+      await ok(
+        await saveAnswer(
+          req(
+            "desktop",
+            {
+              questionId: second.id,
+              optionIds: [second.options[0].id],
+            },
+            resumed.windowId,
+          ),
+          env,
+          student,
+        ),
+      );
+      const result = await ok(
+        await finishAttempt(
+          req("desktop", undefined, resumed.windowId),
+          env,
+          student,
+        ),
+      );
+      assert.equal(result.total, 2);
+      assert.equal(result.score, 2);
+    },
   );
-  await ok(await publish(id));
-  t.mock.method(Math, "random", () => 0);
-  const req = (device, answer, windowId) =>
-    new Request("https://quiz.invalid/?testId=" + id, {
-      method: "POST",
-      headers: {
-        "X-Device": device,
-        "X-Attempt-Id": attemptId,
-        ...(windowId && { "X-Attempt-Window": windowId }),
-      },
-      body: JSON.stringify(answer),
-    });
-  const { questions, attemptId } = await begin(id, "phone");
-  // Change both the bank text and key while the original attempt is running.
-  for (const q of body.questionIds)
-    await ok(await edit(q, body.questionVersions[q], "Changed " + q));
-  const [first, second] = questions;
-  assert.equal(first.options[0].text, "B");
-  await ok(
-    await saveAnswer(
-      req("phone", {
-        questionId: first.id,
-        optionIds: [first.options[0].id],
-      }),
-      env,
-      student,
-    ),
-  );
-  const resumed = await ok(
-    await transferAttempt(id, attemptId, "desktop", student),
-  );
-  assert.deepEqual(resumed.answers[first.id], ["b"]);
-  await ok(
-    await saveAnswer(
-      req(
-        "desktop",
-        {
-          questionId: second.id,
-          optionIds: [second.options[0].id],
-        },
-        resumed.windowId,
-      ),
-      env,
-      student,
-    ),
-  );
-  const result = await ok(
-    await finishAttempt(
-      req("desktop", undefined, resumed.windowId),
-      env,
-      student,
-    ),
-  );
-  assert.equal(result.total, 2);
-  assert.equal(result.score, 2);
-});
 
 test("a full 100-question draft keeps its order through publication", async (t) => {
   const { db, body } = await setup(t);

@@ -15,7 +15,7 @@ export function QuestionBank() {
   const [conflict, setConflict] = useState<ReturnType<
     typeof creationRequest
   > | null>(null);
-  const { bank, loading, error, refresh } = useQuestionBank();
+  const { bank, loading, error, refresh, forgetQuestion } = useQuestionBank();
   const questions = bank?.questions;
   const [editing, setEditing] = useState<Question | null>(null);
   const [topic, setTopic] = useState("");
@@ -239,26 +239,64 @@ export function QuestionBank() {
     setWriting(false);
   }
 
-  async function remove({ id, revision }: Question) {
-    if (editing?.id === id && !discard()) return;
-    if (!confirm("Savol o'chirilsinmi?")) return;
+  async function remove({ id, revision, topic, text }: Question) {
+    const keepEdit = editing?.id === id && dirty;
+    if (
+      !confirm(
+        [
+          "Savol bankdan o‘chirilsinmi?",
+          topic + " — " + text,
+          "Savol va kalitni bankdan tiklab bo‘lmaydi.",
+          "Bu savol tanlangan qoralamalarda uni almashtirish yoki olib tashlash kerak bo‘ladi.",
+          "Nashr qilingan testlar va natijalar saqlanadi.",
+          ...(keepEdit ? ["Saqlanmagan tahriringiz shu oynada qoladi."] : []),
+        ].join("\n\n"),
+      )
+    )
+      return;
+    if (!user || auth.currentUser !== user)
+      return setMessage("Tizimga qayta kiring.");
     setWriting(true);
-    try {
-      const response = await api(`/api/teacher/questions?id=${id}`, {
-        method: "DELETE",
-        headers: { "X-Question-Revision": revision },
-      });
-      if (response.ok) {
-        if (editing?.id === id) resetForm();
-        setMessage("Savol o'chirildi");
-        void refresh();
-      } else {
+    setMessage("");
+    const send = async (check: boolean) => {
+      const response = await api(
+        "/api/teacher/questions?id=" + id + (check ? "&deletion=1" : ""),
+        {
+          method: check ? "GET" : "DELETE",
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+          headers: { "X-Question-Revision": revision },
+        },
+      );
+      if (!response.ok) {
+        if (response.status >= 500) throw Error();
         await showError(response);
+        return;
       }
+      const data = await response.json();
+      if (data?.id !== id || typeof data.ok !== "boolean") throw Error();
+      if (!data.ok) {
+        setMessage(data.error);
+        return;
+      }
+      forgetQuestion(id);
+      if (editing?.id === id && !keepEdit) resetForm();
+      setMessage(
+        data.resumed ? "Savol avval o‘chirilgan." : "Savol bankdan o‘chirildi.",
+      );
+    };
+    try {
+      await send(false);
     } catch {
-      setMessage("Savol o'chirilmadi");
+      try {
+        if (auth.currentUser !== user) throw Error();
+        await send(true);
+      } catch {
+        setMessage("O‘chirish tasdiqlanmadi. Bankni yangilab tekshiring.");
+      }
+    } finally {
+      setWriting(false);
     }
-    setWriting(false);
   }
 
   return (
