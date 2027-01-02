@@ -390,6 +390,8 @@ export async function handleMembers(
       teacherId
     )
       return fail("O‘quvchi topilmadi.", 404);
+    if (get(groupPath)?.fields.archived?.booleanValue)
+      return fail("A’zolikni o‘zgartirish uchun guruhni tiklang.", 409);
     if (!target || target.updateTime !== revision) {
       // A retry may confirm its own decision only while its outcome still holds.
       if (

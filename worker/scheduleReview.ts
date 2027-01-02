@@ -81,13 +81,15 @@ export async function reviewSchedule(
   const closesAt = { timestampValue: new Date(next).toISOString() };
   const changed = { ...f, closesAt };
   const [groups, rows, key] = await Promise.all([
-    readUsageDocs(env, [group], ["name", "teacherId"], scope),
+    readUsageDocs(env, [group], ["name", "teacherId", "archived"], scope),
     fixed && state === "open" ? activeAttempts(env, [id], scope) : [],
     pageKey(env, "test-schedule", [teacher, id, test.updateTime]),
   ]);
   const g = groups.get(group);
   if (g?.teacherId?.stringValue !== teacher)
     return fail("Guruhni tekshirib bo‘lmadi.", 409);
+  if (g.archived?.booleanValue)
+    return fail("Jadvalni o‘zgartirish uchun guruhni tiklang.", 409);
   const now = Date.now();
   // O‘zgarmaydigan shaxsiy muddatlar va javoblar tasdiqqa ta’sir qilmaydi.
   const affected: [string, string, number, number][] = [];

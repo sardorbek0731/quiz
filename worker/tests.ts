@@ -244,6 +244,12 @@ export async function createTest(
   ) {
     return fail("Guruh topilmadi", 404);
   }
+  if (
+    groupId &&
+    previous?.groupId !== groupId &&
+    docs.get(`${root}/groups/${groupId}`)?.fields.archived?.booleanValue
+  )
+    return fail("Guruh arxivda. Faol guruhni tanlang.", 409);
   const versions: Record<string, Value> = {};
   const review: number[] = [];
   for (const [index, q] of questionIds.entries()) {
@@ -570,6 +576,8 @@ export async function handleTest(
     const group = docs.get(`${root}/groups/${draft.groupId}`)?.fields;
     if (group?.teacherId?.stringValue !== teacherId)
       return fail("Guruh topilmadi", 404);
+    if (group.archived?.booleanValue)
+      return fail("Testni e’lon qilish uchun guruhni tiklang.", 409);
     if (!hasVisibleText(group.name?.stringValue))
       return fail("E’lon qilishdan oldin guruh nomini tuzating.", 409);
     const content = await publicationContent(draft, teacherId, root, docs);

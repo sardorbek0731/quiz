@@ -1,3 +1,4 @@
+import { groupArchiveBlock } from "./groupArchive";
 import { hasVisibleText } from "../src/shared/identity.ts";
 import type { GradeDoc } from "./grades";
 import { getAccessToken, type ServiceEnv } from "./google";
@@ -68,17 +69,21 @@ export async function firestore(
   action: string,
   body: unknown,
   signal?: AbortSignal,
+  parent = "",
 ) {
   const token = await getAccessToken(env);
-  return fetch(`https://firestore.googleapis.com/v1/${rootOf(env)}:${action}`, {
-    method: "POST",
-    signal,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
+  return fetch(
+    `https://firestore.googleapis.com/v1/${rootOf(env)}${parent}:${action}`,
+    {
+      method: "POST",
+      signal,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-  });
+  );
 }
 
 export async function createGroup(
@@ -192,6 +197,7 @@ export async function createGroup(
         name: current.name.stringValue,
         code: current.code.stringValue,
         joinOpen: current.joinOpen.booleanValue,
+        ...(current.archived?.booleanValue && { archived: true }),
         revision: managementRevision(current),
         resumed: true,
       },
@@ -231,6 +237,7 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
               name: document.fields.name?.stringValue ?? "",
               code: document.fields.code.stringValue,
               joinOpen: document.fields.joinOpen.booleanValue,
+              ...(document.fields.archived?.booleanValue && { archived: true }),
               revision: managementRevision(document.fields),
             },
           ]
@@ -284,6 +291,8 @@ export async function updateGroup(
     return conflict();
   const oldCode = body?.expectedCode,
     open = body?.expectedOpen;
+  const archived = body?.archived;
+  const moving = archived !== undefined;
   const rotate = body?.newCode === true;
   const name = body?.name === undefined ? undefined : groupName(body.name);
   if (name instanceof Response) return name;
@@ -294,11 +303,16 @@ export async function updateGroup(
     typeof open !== "boolean" ||
     typeof body?.requestId !== "string" ||
     !uuid.test(body.requestId) ||
-    (rename
-      ? body.newCode !== undefined || body.joinOpen !== undefined
-      : rotate
-        ? body.joinOpen !== undefined
-        : body.newCode !== undefined || body.joinOpen !== !open)
+    (moving
+      ? typeof archived !== "boolean" ||
+        body.name !== undefined ||
+        body.newCode !== undefined ||
+        body.joinOpen !== undefined
+      : rename
+        ? body.newCode !== undefined || body.joinOpen !== undefined
+        : rotate
+          ? body.joinOpen !== undefined
+          : body.newCode !== undefined || body.joinOpen !== !open)
   )
     return Response.json({ error: "Amal noto‘g‘ri." }, { status: 400 });
   const root = rootOf(env);
@@ -307,7 +321,7 @@ export async function updateGroup(
     body.requestId,
     oldCode,
     open,
-    rename ? "rename" : rotate,
+    moving ? (archived ? "archive" : "restore") : rename ? "rename" : rotate,
   ].join(":");
   // The last operation confirms a lost reply. Older requests can never run on a later revision.
   let remaining = 3;
@@ -329,6 +343,7 @@ export async function updateGroup(
       if (!group || group.fields.teacherId?.stringValue !== teacherId)
         return notFound();
       const fields = group.fields;
+      const inactive = fields.archived?.booleanValue ?? false;
       const current = managementRevision(fields);
       const code = fields.code?.stringValue,
         joinOpen = fields.joinOpen?.booleanValue;
@@ -337,12 +352,20 @@ export async function updateGroup(
         fields.lastManagement?.stringValue === operation &&
         code &&
         typeof joinOpen === "boolean" &&
+        (!moving || (inactive === archived && !joinOpen)) &&
         (!rename ||
           (fields.name?.stringValue === name &&
             code === oldCode &&
             joinOpen === open))
       )
-        return Response.json({ code, joinOpen, revision: current, name });
+        return Response.json({
+          code,
+          joinOpen,
+          revision: current,
+          name,
+          archived,
+        });
+      if (moving ? inactive === archived : inactive) return conflict();
       if (current !== revision || code !== oldCode || joinOpen !== open)
         return conflict();
       if (
@@ -361,24 +384,46 @@ export async function updateGroup(
         );
       if (!remaining) return unavailable();
       remaining--;
+      if (archived === true) {
+        try {
+          const reason = await groupArchiveBlock(
+            env,
+            group,
+            transaction,
+            Date.parse(checked[0].readTime ?? ""),
+          );
+          if (reason) return Response.json({ error: reason }, { status: 409 });
+        } catch {
+          return unavailable();
+        }
+      }
+      const replaceCode = rotate || archived === true;
       const next: {
+        archived?: boolean;
         name?: string;
         code: string;
         joinOpen: boolean;
         revision: number;
       } = {
         name,
-        code: rotate ? newCode() : code,
-        joinOpen: rotate || rename ? open : !open,
+        archived: typeof archived === "boolean" ? archived : undefined,
+        code: replaceCode ? newCode() : code,
+        joinOpen: moving ? false : rotate || rename ? open : !open,
         revision: revision + 1,
       };
-      if (rotate && next.code === oldCode) continue;
+      if (replaceCode && next.code === oldCode) continue;
       const updates = {
-        ...(rename
-          ? { name: { stringValue: name } }
-          : rotate
-            ? { code: { stringValue: next.code } }
-            : { joinOpen: { booleanValue: next.joinOpen } }),
+        ...(moving
+          ? {
+              archived: { booleanValue: archived },
+              joinOpen: { booleanValue: false },
+              code: { stringValue: next.code },
+            }
+          : rename
+            ? { name: { stringValue: name } }
+            : rotate
+              ? { code: { stringValue: next.code } }
+              : { joinOpen: { booleanValue: next.joinOpen } }),
         managementRevision: { integerValue: String(next.revision) },
         lastManagement: { stringValue: operation },
       };
@@ -389,7 +434,7 @@ export async function updateGroup(
           currentDocument: { updateTime: group.updateTime },
         },
       ];
-      if (rotate)
+      if (replaceCode)
         writes.push(
           // Keep the code reserved without a groupId so old invitations cannot be reused.
           {

@@ -27,6 +27,7 @@ import { PublishDialog, type PublicationReview } from "./PublishDialog";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 
 interface Group {
+  archived?: boolean;
   id: string;
   name: string;
 }
@@ -128,6 +129,9 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const reload = useCallback(() => setVersion((v) => v + 1), []);
+  const archivedGroups = new Set(
+    groups?.filter((g) => g.archived).map((g) => g.id),
+  );
   const names = new Map(groups?.map((g) => [g.id, g.name]));
   const testIds = tests?.map((t) => t.id) ?? [];
   const identify = testLabels(archive ? null : testIds, [
@@ -383,6 +387,7 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
                 {new Date(test.cancelledAt).toLocaleString()}
               </div>
             )}
+            {archivedGroups.has(test.groupId) && <div>Guruh arxivda</div>}
             <div>Natija ko‘rinishi — {resultLabels[test.results]}</div>
             <div>Test turi — {kindLabels[test.testKind]}</div>
             <div>
@@ -407,7 +412,7 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
                   Tahrirlash
                 </button>
                 <button
-                  disabled={busy || !!form}
+                  disabled={busy || !!form || archivedGroups.has(test.groupId)}
                   onClick={() => act(test, "GET")}
                 >
                   E'lon qilish
@@ -448,6 +453,7 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
             )}
             {shownId === test.id && (
               <TestResults
+                groupArchived={archivedGroups.has(test.groupId)}
                 key={test.revision}
                 testRevision={test.revision}
                 archived={!!archive}
@@ -457,27 +463,31 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
                 details={details(test)}
               />
             )}
-            {!archive && test.status === "published" && (
-              <TestControls
-                identify={identify}
-                testId={test.id}
-                canClose={test.phase === "open" && !listFailed}
-                canFinish={!!test.canFinish && !listFailed}
-                revision={test.revision}
-                previousClose={test.closesAt}
-                window={
-                  listFailed
-                    ? undefined
-                    : test.phase === "scheduled" || test.phase === "open"
-                      ? test.phase
-                      : ["closed", "finished", "unopened"].includes(test.phase)
-                        ? "closed"
-                        : undefined
-                }
-                locked={!!test.analysisOpenedAt}
-                onDone={reload}
-              />
-            )}
+            {!archive &&
+              !archivedGroups.has(test.groupId) &&
+              test.status === "published" && (
+                <TestControls
+                  identify={identify}
+                  testId={test.id}
+                  canClose={test.phase === "open" && !listFailed}
+                  canFinish={!!test.canFinish && !listFailed}
+                  revision={test.revision}
+                  previousClose={test.closesAt}
+                  window={
+                    listFailed
+                      ? undefined
+                      : test.phase === "scheduled" || test.phase === "open"
+                        ? test.phase
+                        : ["closed", "finished", "unopened"].includes(
+                              test.phase,
+                            )
+                          ? "closed"
+                          : undefined
+                  }
+                  locked={!!test.analysisOpenedAt}
+                  onDone={reload}
+                />
+              )}
           </li>
         ))}
       </ul>
@@ -711,7 +721,12 @@ function TestForm({
             </option>
           )}
           {groups.map((g) => (
-            <option key={g.id} value={g.id}>
+            <option
+              key={g.id}
+              disabled={g.archived && g.id !== draft?.groupId}
+              value={g.id}
+            >
+              {g.archived ? "Arxivda · " : ""}
               ID {groupIdLabel(g.id)} · {groupNameLabel(g.name)}
             </option>
           ))}

@@ -654,7 +654,7 @@ test("a legacy control with a copied question cannot reopen after a disclosure",
   assert.equal((await f.retake(peer, "c")).status, 409);
 });
 
-test("grant checks only the owner's disclosed tests, without loading group names", async (t) => {
+test("grant checks only its own group and the owner's disclosed tests", async (t) => {
   const f = await fixture(t);
   f.at("10:30");
   const other = await f.make(
@@ -688,17 +688,22 @@ test("grant checks only the owner's disclosed tests, without loading group names
         ),
       });
     }
-    if (body.documents)
-      groups.push(
-        ...body.documents.filter((path) => /\/groups\/[^/]+$/.test(path)),
-      );
+    for (const path of body.documents ?? []) {
+      if (!/\/groups\/[^/]+$/.test(path)) continue;
+      const [first] = await response.clone().json();
+      groups.push([path.split("/").pop(), first.transaction]);
+    }
     if (url.endsWith(":commit")) commits.push(body.transaction);
     return response;
   });
   await ok(await f.retake(f.id, "a"));
   await ok(await f.retake(f.id, "b"));
   assert.equal(queries.length, 2);
-  assert.deepEqual(groups, []);
+  assert.equal(commits.length, 2);
+  assert.deepEqual(
+    groups,
+    commits.map((tx) => [f.fields().groupId.stringValue, tx]),
+  );
   for (const [i, { query, transaction, ids }] of queries.entries()) {
     assert.ok(transaction);
     assert.equal(transaction, commits[i]);

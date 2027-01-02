@@ -340,12 +340,14 @@ export async function changePermission(
   if (!body || !reason || reason.length > 500)
     return fail("Sababini yozing. Ko‘pi bilan 500 ta belgi kiriting.");
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-  const memberName = `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
+  const groupName = `${root}/groups/${test.fields.groupId.stringValue}`;
+  const memberName = groupName + "/members/" + uid;
   const attemptName = `${root}/attempts/${testId}_${uid}`;
   const name = `${root}/permissions/${testId}_${uid}`;
   const documents = [
     test.name,
     memberName,
+    ...(body.action === "grant" ? [groupName] : []),
     attemptName,
     name,
     usageGate(root, teacherId),
@@ -371,8 +373,17 @@ export async function changePermission(
       test.fields.teacherId.stringValue !== teacherId
     )
       return staleAttempt();
-    // Avvalgi versiyada guruhdan chiqarilgach qolib ketgan ruxsatni
-    // yangi ariza kutilayotganida ham faqat bekor qilish mumkin.
+    if (
+      body.action === "grant" &&
+      get(groupName)?.fields.teacherId?.stringValue !== teacherId
+    )
+      return staleAttempt();
+    if (
+      body.action === "grant" &&
+      get(groupName)?.fields.archived?.booleanValue
+    )
+      return fail("Ruxsat berish uchun guruhni tiklang.", 409);
+    // Eski ruxsatni a’zolik tugagandan keyin ham bekor qilish mumkin.
     const member = get(memberName);
     const orphan =
       (!member || member.fields.status?.stringValue === "pending") &&

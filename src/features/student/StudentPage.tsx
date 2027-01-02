@@ -224,7 +224,11 @@ function Dashboard({
         {groups?.map((group) => (
           <li key={group.id} style={{ overflowWrap: "anywhere" }}>
             {groupLabel(group.id, group.name)} ·{" "}
-            {group.status === "approved" ? "Tasdiqlangan ✅" : "Kutilmoqda ⏳"}
+            {group.archived
+              ? "Arxivlangan"
+              : group.status === "approved"
+                ? "Tasdiqlangan ✅"
+                : "Kutilmoqda ⏳"}
           </li>
         ))}
       </ul>

@@ -5,6 +5,7 @@ const checkInterval = 60_000;
 const idleInterval = 5 * checkInterval;
 
 export interface StudentGroup {
+  archived?: boolean;
   id: string;
   name: string;
   status: "pending" | "approved";

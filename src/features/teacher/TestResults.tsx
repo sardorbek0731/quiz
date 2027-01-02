@@ -242,6 +242,7 @@ function AnalysisRelease({
 }
 
 export function TestResults({
+  groupArchived,
   archived,
   testRevision,
   testId,
@@ -252,6 +253,7 @@ export function TestResults({
   testId: string;
   testRevision: string;
   archived: boolean;
+  groupArchived: boolean;
   title: string;
   details: string;
   onTestChanged: () => void;
@@ -582,7 +584,7 @@ export function TestResults({
                 testId={testId}
                 studentId={s.uid}
                 revision={s.permissionRevision}
-                canGrant={s.canGrant}
+                canGrant={groupArchived ? undefined : s.canGrant}
                 enabled={
                   !inArchive &&
                   !data.cancelled &&

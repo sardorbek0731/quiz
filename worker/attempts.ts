@@ -184,11 +184,19 @@ async function createAttempt(
   fields: Fields,
   byPermission: boolean,
 ) {
-  const memberName = `${root}/groups/${test.fields.groupId.stringValue}/members/${uid}`;
+  const groupName = `${root}/groups/${test.fields.groupId.stringValue}`;
+  const memberName = groupName + "/members/" + uid;
   const permissionName = `${root}/permissions/${testId}_${uid}`;
   const name = `${root}/attempts/${testId}_${uid}`;
   const jobName = regradePath(root, testId);
-  const documents = [test.name, memberName, permissionName, name, jobName];
+  const documents = [
+    test.name,
+    groupName,
+    memberName,
+    permissionName,
+    name,
+    jobName,
+  ];
   if (env.attemptSession) documents.push(env.attemptSession.path);
   if (byPermission && test.fields.results?.stringValue === "afterAll")
     documents.push(root + "/attemptChanges/" + testId);
@@ -220,6 +228,8 @@ async function createAttempt(
     if (
       get(test.name)?.updateTime !== test.updateTime ||
       (previous && !isCurrentAttempt(previous, test)) ||
+      get(groupName)?.fields.teacherId?.stringValue !== teacher ||
+      get(groupName)?.fields.archived?.booleanValue ||
       analysisLocked(test.fields) ||
       get(memberName)?.fields.status?.stringValue !== "approved"
     )

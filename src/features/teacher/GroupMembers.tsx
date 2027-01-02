@@ -32,9 +32,11 @@ interface Page {
 export function GroupMembers({
   groupId,
   groupLabel,
+  readOnly,
 }: {
   groupId: string;
   groupLabel: string;
+  readOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [pages, setPages] = useState<Page[]>([]);
@@ -223,7 +225,13 @@ export function GroupMembers({
               ? "Profil tasdiqlanmadi · " + member.uid
               : member.login}
             ){" "}
-            {member.status === "pending" ? (
+            {readOnly ? (
+              member.status === "pending" ? (
+                "Kutilmoqda"
+              ) : (
+                "Tasdiqlangan"
+              )
+            ) : member.status === "pending" ? (
               <>
                 Kutilmoqda{" "}
                 <button

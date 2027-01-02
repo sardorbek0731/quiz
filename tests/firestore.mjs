@@ -143,6 +143,11 @@ export function mockFirestore(t) {
       if (query.where?.compositeFilter)
         assert.equal(query.where.compositeFilter.op, "AND");
       const rows = [];
+      const nested = new URL(url).pathname.match(
+        /\/documents\/(groups\/[^/]+):runQuery$/,
+      );
+      const collection =
+        (nested ? nested[1] + "/" : "") + query.from[0].collectionId;
       const matches = (doc, filter) => {
         const [top, ...path] = filter.field.fieldPath.split(".");
         const value = path.reduce(
@@ -187,7 +192,7 @@ export function mockFirestore(t) {
       };
       for (const [path, document] of source) {
         if (
-          path.split("/")[0] === query.from[0].collectionId &&
+          path.slice(0, path.lastIndexOf("/")) === collection &&
           (query.orderBy ?? []).every(
             ({ field: { fieldPath } }) =>
               fieldPath === "__name__" || fieldPath in document.fields,

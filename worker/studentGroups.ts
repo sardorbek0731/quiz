@@ -66,7 +66,7 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
   ];
   const docs = await readMany(
     ids.flatMap((id) => [`groups/${id}`, `groups/${id}/members/${uid}`]),
-    ["name", "status", "scheduleRevision", "membershipId"],
+    ["name", "status", "scheduleRevision", "membershipId", "archived"],
   );
   const membershipIds = new Map<string, string | undefined>();
   const versions: string[] = [];
@@ -77,17 +77,26 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
     const status = member?.fields?.status?.stringValue;
     if (!group || !member || (status !== "approved" && status !== "pending"))
       return [];
+    const archived = group.fields?.archived?.booleanValue === true;
     membershipIds.set(id, member.fields.membershipId?.stringValue);
     if (status === "approved")
       versions.push(
         JSON.stringify([
           id,
           member.updateTime,
+          archived,
           group.fields?.scheduleRevision?.stringValue ?? "",
           group.fields?.name?.stringValue ?? "",
         ]),
       );
-    return [{ id, name: group.fields?.name?.stringValue ?? "", status }];
+    return [
+      {
+        id,
+        name: group.fields?.name?.stringValue ?? "",
+        status,
+        ...(archived && { archived: true }),
+      },
+    ];
   });
   return {
     root,
@@ -117,6 +126,7 @@ export async function inviteGroup(env: Service, root: string, code: string) {
   const group = await read(env, root + "/groups/" + id);
   if (
     group?.fields.code?.stringValue === code &&
+    !group.fields.archived?.booleanValue &&
     group.fields.joinOpen?.booleanValue
   )
     return id;
@@ -160,6 +170,7 @@ export async function saveApplication(
     if (
       checked[0].found?.fields.groupId?.stringValue !== groupId ||
       group?.code?.stringValue !== code ||
+      group.archived?.booleanValue ||
       !group.joinOpen?.booleanValue
     )
       return conflict();
@@ -304,6 +315,7 @@ export async function handleStudentGroups(
       if (
         !receipt &&
         (group.code?.stringValue !== code ||
+          group.archived?.booleanValue ||
           group.joinOpen?.booleanValue !== true)
       )
         return attempt
