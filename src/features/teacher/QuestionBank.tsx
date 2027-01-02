@@ -1,5 +1,5 @@
 import { keyPolicy, multipleHint } from "../../shared/keyPolicy";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
 import { creationRequest } from "../../shared/creationRequest";
 import { auth } from "../../shared/firebase";
@@ -19,6 +19,7 @@ export function QuestionBank() {
   const questions = bank?.questions;
   const [editing, setEditing] = useState<Question | null>(null);
   const [topic, setTopic] = useState("");
+  const [defaults, setDefaults] = useState({ topic: "", type: "single" });
   const [text, setText] = useState("");
   const [type, setType] = useState<Question["type"]>("single");
   const [options, setOptions] = useState(["", ""]);
@@ -26,6 +27,44 @@ export function QuestionBank() {
   const [writing, setWriting] = useState(false);
   const busy = writing || loading;
   const [message, setMessage] = useState("");
+
+  const latest = questions?.find((q) => q.id === editing?.id);
+  const stale = editing && bank && editing.revision !== latest?.revision;
+  function differences(q: Question) {
+    return [
+      topic.trim() !== q.topic && "mavzu",
+      text.trim() !== q.text && "savol matni",
+      type !== q.type && "savol turi",
+      (options.length !== q.options.length ||
+        options.some((v, i) => v.trim() !== q.options[i]?.text)) &&
+        "variantlar",
+      (correct.length !== q.correct.length ||
+        correct.some((i) => !q.correct.includes(q.options[i]?.id))) &&
+        "javob kaliti",
+    ].filter(Boolean);
+  }
+  const dirty = editing
+    ? differences(editing).length > 0
+    : !!(
+        topic !== defaults.topic ||
+        type !== defaults.type ||
+        text ||
+        options.some(Boolean) ||
+        correct.length ||
+        options.length > 2
+      );
+  useEffect(() => {
+    if (!dirty) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  function discard() {
+    return !dirty || confirm("Saqlanmagan o‘zgarishlar bekor qilinsinmi?");
+  }
 
   async function prepareIndex() {
     setWriting(true);
@@ -65,6 +104,7 @@ export function QuestionBank() {
   }
 
   function resetForm() {
+    setDefaults({ topic, type });
     setConflict(null);
     setEditing(null);
     setText("");
@@ -73,6 +113,7 @@ export function QuestionBank() {
   }
 
   function startEdit(question: Question) {
+    if (!discard()) return;
     setConflict(null);
     setEditing(question);
     setTopic(question.topic);
@@ -133,8 +174,8 @@ export function QuestionBank() {
     setWriting(true);
     setConflict(null);
     setMessage("");
-    try {
-      const response = await api(
+    const send = (check = false) =>
+      api(
         editing
           ? `/api/teacher/questions?id=${editing.id}`
           : "/api/teacher/questions",
@@ -143,6 +184,7 @@ export function QuestionBank() {
           signal: AbortSignal.timeout(15000),
           headers: {
             "Content-Type": "application/json",
+            ...(check && { "X-Check-Only": "1" }),
             ...(creation && { "X-Question-Request": creation.requestId }),
             ...(editing && { "X-Question-Revision": editing.revision }),
           },
@@ -156,6 +198,15 @@ export function QuestionBank() {
           }),
         },
       );
+    try {
+      let response = await send().catch(() => null);
+      if (
+        editing &&
+        (!response || response.status >= 500) &&
+        auth.currentUser === user
+      )
+        response = await send(true);
+      if (!response) throw Error();
       if (response.ok) {
         const data = await response.json();
         if (
@@ -167,9 +218,11 @@ export function QuestionBank() {
         creation?.finish();
         resetForm();
         setMessage(
-          creation && data.resumed
-            ? "Savol avval saqlangan. Nusxa yaratilmadi."
-            : "Savol saqlandi ✅",
+          editing && data.resumed
+            ? "Bu tahrir bankda saqlangan."
+            : creation && data.resumed
+              ? "Savol avval saqlangan. Nusxa yaratilmadi."
+              : "Savol saqlandi ✅",
         );
         if (bank) void refresh();
       } else {
@@ -187,6 +240,7 @@ export function QuestionBank() {
   }
 
   async function remove({ id, revision }: Question) {
+    if (editing?.id === id && !discard()) return;
     if (!confirm("Savol o'chirilsinmi?")) return;
     setWriting(true);
     try {
@@ -271,13 +325,64 @@ export function QuestionBank() {
       >
         Variant qo'shish
       </button>
-      <button disabled={busy} onClick={save}>
+      <button disabled={busy || !!(editing && !dirty)} onClick={save}>
         {busy ? "Kutilmoqda..." : "Savolni saqlash"}
       </button>
       {editing && (
-        <button disabled={busy} onClick={resetForm}>
+        <button
+          disabled={busy}
+          onClick={() => {
+            if (discard()) {
+              resetForm();
+              setMessage("");
+            }
+          }}
+        >
           Bekor qilish
         </button>
+      )}
+      {stale && (
+        <section role="alert">
+          {latest ? (
+            <>
+              <h3>Bankdagi yangi versiya</h3>
+              <p>
+                {latest.topic} — {latest.text} (
+                {latest.type === "single" ? "Bitta javob" : "Bir nechta javob"})
+              </p>
+              <ol>
+                {latest.options.map((o) => (
+                  <li key={o.id}>
+                    {o.text}
+                    {latest.correct.includes(o.id) && " (to‘g‘ri)"}
+                  </li>
+                ))}
+              </ol>
+              <p>
+                Tahriringizdan farqi —{" "}
+                {differences(latest).join(", ") || "farq yo‘q"}
+              </p>
+              <button disabled={busy} onClick={() => startEdit(latest)}>
+                Bankdagi versiyani olish
+              </button>
+            </>
+          ) : (
+            <p>
+              Savol bankda topilmadi. Tahriringiz shu oynada saqlanib turibdi.
+            </p>
+          )}
+          <button
+            disabled={busy}
+            onClick={() => {
+              setEditing(null);
+              setMessage(
+                "Tahrir shu oynada qoldi. Saqlash tugmasi yangi savol yaratadi.",
+              );
+            }}
+          >
+            Alohida savol sifatida tahrirlash
+          </button>
+        </section>
       )}
       {message && <p role="status">{message}</p>}
       {conflict && (

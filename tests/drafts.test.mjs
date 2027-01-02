@@ -135,6 +135,137 @@ test("old tabs cannot overwrite or delete a saved question, or recreate a delete
   assert.equal((await versions())[id], undefined);
 });
 
+test("lost edit reply can be checked without writing, even after another edit", async (t) => {
+  const { body } = await setup(t);
+  const [id] = body.questionIds,
+    before = body.questionVersions[id];
+  const send = globalThis.fetch;
+  let commits = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const result = await send(url, init);
+    if (url.endsWith(":commit") && ++commits === 1) throw Error("lost");
+    return result;
+  });
+  const check = () => {
+    const req = request(
+      "PUT",
+      id,
+      {
+        topic: "Algebra",
+        text: "Updated",
+        type: "single",
+        options: ["A", "B"],
+        correct: [0],
+      },
+      before,
+    );
+    req.headers.set("X-Check-Only", "1");
+    return createQuestion(req, env, teacher);
+  };
+  assert.equal((await check()).status, 503);
+  assert.equal(commits, 0);
+  assert.equal((await edit(id, before)).status, 503);
+  assert.equal((await ok(await check())).resumed, true);
+  assert.equal((await ok(await edit(id, before))).resumed, true);
+  assert.equal(commits, 1);
+  await ok(await edit(id, (await versions())[id], "Later"));
+  assert.equal((await check()).status, 409);
+  assert.equal(commits, 2);
+});
+
+test("a no-op preserves draft approval and each edit changes only the affected document", async (t) => {
+  const { body } = await setup(t);
+  const [id] = body.questionIds;
+  const before = body.questionVersions[id];
+  const { id: testId } = await ok(await save(body));
+  const put = (revision, text, correct) =>
+    createQuestion(
+      request(
+        "PUT",
+        id,
+        {
+          topic: "Algebra",
+          type: "single",
+          text,
+          options: ["A", "B"],
+          correct,
+        },
+        revision,
+      ),
+      env,
+      teacher,
+    );
+  assert.equal((await ok(await put(before, " Birinchi ", [1]))).resumed, true);
+  assert.equal((await versions())[id], before);
+  await ok(await put(before, "Birinchi", [0]));
+  const keyOnly = (await versions())[id];
+  assert.equal(keyOnly.split("|")[0], before.split("|")[0]);
+  assert.notEqual(keyOnly, before);
+  assert.equal((await publish(testId)).status, 409);
+  await ok(await edit(id, keyOnly));
+  const textOnly = (await versions())[id];
+  assert.equal(textOnly.split("|")[1], keyOnly.split("|")[1]);
+  assert.notEqual(textOnly, keyOnly);
+  assert.equal((await publish(testId)).status, 409);
+});
+
+test("reordered correct selections do not invalidate a multiple choice question", async (t) => {
+  await setup(t);
+  const data = {
+    topic: "Numbers",
+    text: "Even",
+    type: "multiple",
+    options: ["2", "4", "5"],
+    correct: [0, 1],
+  };
+  const { id } = await ok(
+    await createQuestion(newQuestionRequest(data), env, teacher),
+  );
+  const before = (await versions())[id];
+  const result = await ok(
+    await createQuestion(
+      request("PUT", id, { ...data, correct: [1, 0] }, before),
+      env,
+      teacher,
+    ),
+  );
+  assert.equal(result.resumed, true);
+  assert.equal((await versions())[id], before);
+});
+
+for (const fault of [
+  "partial",
+  "question time",
+  "key time",
+  "duplicate",
+  "transaction",
+]) {
+  test("edit refuses an incomplete read: " + fault, async (t) => {
+    const { body } = await setup(t);
+    const [id] = body.questionIds;
+    const send = globalThis.fetch;
+    let commits = 0;
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      if (url.endsWith(":commit")) commits++;
+      const response = await send(url, init);
+      if (!url.endsWith(":batchGet")) return response;
+      const rows = await response.json();
+      if (fault === "partial") rows.pop();
+      else if (fault === "duplicate") rows.push(rows[1]);
+      else if (fault === "transaction") rows.shift();
+      else
+        delete rows.find((r) =>
+          r.found?.name.includes(
+            fault === "key time" ? "/answerKeys/" : "/questions/",
+          ),
+        ).found.updateTime;
+      return Response.json(rows);
+    });
+    assert.equal((await edit(id, body.questionVersions[id])).status, 503);
+    assert.equal(commits, 0);
+  });
+}
+
 for (const method of ["PUT", "DELETE"]) {
   for (const target of ["answerKeys", "questions"]) {
     test(
@@ -1013,6 +1144,9 @@ test("grading follows option IDs after both shuffles and a device change", async
       body: JSON.stringify(answer),
     });
   const { questions, attemptId } = await begin(id, "phone");
+  // Change both the bank text and key while the original attempt is running.
+  for (const q of body.questionIds)
+    await ok(await edit(q, body.questionVersions[q], "Changed " + q));
   const [first, second] = questions;
   assert.equal(first.options[0].text, "B");
   await ok(

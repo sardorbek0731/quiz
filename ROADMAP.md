@@ -1,8 +1,8 @@
 # Quiz · Ishga tushirish yo‘l xaritasi
 
-> **Hozirgi holat — ichki sinovga tayyor.** 1–5-bosqichlar va [6.1–6.3](#bank) bo‘yicha mahalliy tekshiruv yakunlandi. Sinf ulashdan oldin [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
+> **Hozirgi holat — ichki sinovga tayyor.** 1–5-bosqichlar va [6.1–6.4](#bank) bo‘yicha mahalliy tekshiruv yakunlandi. Sinf ulashdan oldin [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
 >
-> **Navbatdagi ish — [6.4 · Savolni tahrirlash](#bank).** Ikki oynadagi tahrir, eskirgan qoralama va avval e’lon qilingan test nusxasini birga tekshiramiz.
+> **Navbatdagi ish — [6.5 · Savolni o‘chirish](#bank).** Ikki oynadagi o‘chirish, qoralamadagi savol o‘rni va nashr qilingan nusxani birga tekshiramiz.
 
 [Holat va dalillar](#holat) · [Saqlanadigan qoidalar](#asos) · [Guruhlar](#guruhlar) · [Savollar banki](#bank) · [Ishga tayyorlash](#tayyorlash) · [Chiqarish qarori](#chiqarish) · [Keyingi imkoniyatlar](#keyin) · [Yangilash tartibi](#yangilash)
 
@@ -10,7 +10,7 @@
 
 | Navbat | Ish | Qachon keyingisiga o‘tamiz |
 |---|---|---|
-| 1 | **6.4–6.9** · Savollar banki | Tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
+| 1 | **6.5–6.9** · Savollar banki | Tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
 | 2 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
 | 3 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
 | 4 | **12–13** · Qo‘shimcha imkoniyatlar, [yangi nom, logo va sahifalar](#dizayn) | Ustuvorlikni sinfdagi ehtiyoj belgilaydi. Testni bajarishga xalaqit beradigan qulaylik muammolari 11 da hal qilinadi. |
@@ -120,7 +120,9 @@ Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi
 <a id="bank"></a>
 ## 6 · Savollar banki
 
-**6.3 mahalliy sinovdan o‘tdi.** 1 094 ta sinov o‘tdi, xato va o‘tkazib yuborilgan sinov yo‘q. ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. Asosiy JS hajmi bo‘yicha ogohlantirish saqlanmoqda (968,34 kB, gzip bilan 294,57 kB).
+**6.4 mahalliy sinovdan o‘tdi.** 1 102 ta sinov o‘tdi, xato va o‘tkazib yuborilgan sinov yo‘q. ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. Asosiy JS hajmi bo‘yicha ogohlantirish saqlanmoqda (970,42 kB, gzip bilan 295,27 kB).
+
+**Parallel tahrir.** Mahalliy brauzerning ikki oynasida bir savol tahrirlandi. Tasdiq uzilgach birinchi tahrir qayta yozmasdan tekshirildi. Ikkinchi oynada matn va farqlar saqlandi, alohida savolga o‘tish tekshirildi. [Faol urinishda](tests/drafts.test.mjs) bankdagi matn va kalit o‘zgargach ham boshqa qurilmada baho nashr qilingan nusxa bo‘yicha hisoblandi. Haqiqiy Firestore bilan parallel sinov 8-bosqichda.
 
 **Kalitni tuzatish.** [Takroriy savollar](tests/publication.test.mjs) bitta test ichida variant matni bo‘yicha birga yangilanadi. O‘qituvchi nusxa raqamlarini va baholarga ta’sirini ko‘rib tasdiqlaydi. Brauzerda tasdiqqacha 2/2 saqlandi. Ikkala kalit B dan A ga o‘zgargach ikkala B javobi ham xato hisoblandi va 0/2 chiqdi. Ko‘rinmas sabab rad etildi.
 
@@ -141,7 +143,8 @@ Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi
 | **6.1 · Bajarildi** | [Server](worker/questions.ts) o‘qituvchi va so‘rov raqamidan doim bir xil savol ID sini hosil qiladi. Savol va kalit birga yoziladi. Tasdiq noaniq bo‘lsa, ikkala hujjatning egasi va mazmuni tekshiriladi. ID hisoblash tartibi va o‘chirilgan savol belgisi saqlansin. |
 | **6.2 · Bajarildi** | [Umumiy qoida](worker/questions.ts) mavzu uchun 60, savol matni uchun 1 000, har bir variant uchun 300 belgi chegarasini tekshiradi. Har maydonda ko‘rinadigan matn bo‘lishi shart. |
 | **6.3 · Bajarildi** | [Kalit qoidasi](src/shared/keyPolicy.ts) bo‘yicha bitta javobli savolda aynan bitta, ko‘p javobli savolda kamida ikkita to‘g‘ri variant kerak. Barchasi to‘g‘ri bo‘lsa [bankda](tests/questionCreation.test.mjs) alohida tasdiq so‘raladi va nashrdan oldin savol raqami ko‘rsatiladi. Eski bir javobli ko‘p tanlov savoli yangi nashrga o‘tmaydi. Faqat to‘liq mos tanlovga 1 ball beriladi. |
-| **6.4–6.5 · Tahrir va o‘chirish** | Savol va kalit versiyasi birga tekshiriladi. O‘chirilgan savolda egasining belgisi qoladi. Ikki oyna, eskirgan qoralama va nashr qilingan nusxani birga sinash. O‘zgargan tanlov tasdiqsiz e’lon qilinmasin, avvalgi test bahosi o‘zgarmasin. |
+| **6.4 · Bajarildi** | [Tahrir](src/features/teacher/QuestionBank.tsx) ziddiyatda saqlanadi, almashtirishdan oldin tasdiq so‘raladi. [Server](worker/questions.ts) savol va kalitni bir tranzaksiyada tekshiradi, faqat o‘zgargan hujjatni yozadi. [Qoralama](src/features/teacher/DraftQuestions.tsx) yangilangan hujjatni ko‘rsatadi va qayta tasdiq talab qiladi. |
+| **6.5 · O‘chirish** | O‘chirilgan savolda egasining belgisi qoladi. Parallel tahrir va o‘chirish, tasdiq yo‘qolishi, qoralamadagi o‘rin va nashr qilingan test bahosini birga tekshirish. |
 | **6.6–6.7 · Nusxa va tarix** | [E’lon oldi tekshiruvi](worker/publication.ts) va [foydalanish tarixi](worker/questionUsage.ts) bor. Variant tartibi almashgan nusxa, zid kalit, ochilgan tahlil, nazorat va mashq testlari bilan sinash. Chala tarixni «ishlatilmagan» deb ko‘rsatmaslik. |
 | **6.8 · Mavzu va qidiruv** | [Bank](src/features/teacher/useQuestionBank.ts) talab bo‘yicha ochiladi, ochilgach to‘liq olinadi. Qidiruv, mavzu va sahifalashni serverda bog‘lash. Sahifalar orasida qoralama tanlovi, versiya va tartib saqlansin. 1 000 savolda qayta o‘lchash. |
 | **6.9 · Yakuniy sinov** | Yaratish → tanlash → parallel tahrir yoki o‘chirish → qayta tasdiq → e’lon → urinish → kalitni tuzatish → qayta baholash → tahlil. 1 va 100 savol bilan baho, tarix va eski test nusxasini solishtirish. |

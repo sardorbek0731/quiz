@@ -93,10 +93,17 @@ async function writeTarget(
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const questionPath = `${root}/questions/${id}`;
   const keyPath = `${root}/answerKeys/${id}`;
-  const target = { id, questionPath, keyPath };
-  if (creating)
-    return { ...target, question: { exists: false }, key: { exists: false } };
+  return { id, questionPath, keyPath };
+}
 
+async function deletionTarget(
+  request: Request,
+  env: Env & ServiceEnv,
+  teacherId: string,
+) {
+  const target = await writeTarget(request, env, teacherId);
+  if (target instanceof Response) return target;
+  const { questionPath, keyPath } = target;
   const response = await firestore(env, "batchGet", {
     documents: [questionPath, keyPath],
     mask: { fieldPaths: ["teacherId"] },
@@ -137,7 +144,7 @@ export async function deleteQuestion(
   env: Env & ServiceEnv,
   teacherId: string,
 ) {
-  const target = await writeTarget(request, env, teacherId);
+  const target = await deletionTarget(request, env, teacherId);
   if (target instanceof Response) return target;
   const response = await firestore(env, "commit", {
     writes: [
@@ -158,17 +165,40 @@ export async function deleteQuestion(
   return Response.json({ ok: true });
 }
 
+type ExpectedQuestion = {
+  topic: string;
+  text: string;
+  type: string;
+  options: string[];
+  correct: string[];
+};
+
+function compareQuestion(
+  actual: ReturnType<typeof questionDetails>,
+  expected: ExpectedQuestion,
+) {
+  const { topic, text: question, type, options, correct: answers } = expected;
+  const sameQuestion =
+    actual.topic === topic &&
+    actual.text === question &&
+    actual.type === type &&
+    actual.options.length === options.length &&
+    actual.options.every(
+      (o, i) => o.id === optionId(i) && o.text === options[i],
+    );
+  const sameKey =
+    actual.version !== null &&
+    actual.correct.length === answers.length &&
+    answers.every((id) => actual.correct.includes(id));
+
+  return { sameQuestion, sameKey };
+}
+
 async function confirmCreation(
   env: Env & ServiceEnv,
   teacherId: string,
   target: { id: string; questionPath: string; keyPath: string },
-  expected: {
-    topic: string;
-    text: string;
-    type: string;
-    options: string[];
-    correct: string[];
-  },
+  expected: ExpectedQuestion,
 ) {
   const documents = [target.questionPath, target.keyPath];
   const rows = await firestore(env, "batchGet", { documents })
@@ -186,18 +216,11 @@ async function confirmCreation(
     key.fields?.teacherId?.stringValue !== teacherId
   )
     return fail("Saqlash tasdiqlanmadi. Shu savolni qayta yuboring.", 503);
-  const actual = questionDetails(question, key);
-  if (
-    actual.topic !== expected.topic ||
-    actual.text !== expected.text ||
-    actual.type !== expected.type ||
-    actual.options.length !== expected.options.length ||
-    actual.options.some(
-      (o, i) => o.id !== optionId(i) || o.text !== expected.options[i],
-    ) ||
-    actual.correct.length !== expected.correct.length ||
-    !expected.correct.every((id) => actual.correct.includes(id))
-  )
+  const { sameQuestion, sameKey } = compareQuestion(
+    questionDetails(question, key),
+    expected,
+  );
+  if (!sameQuestion || !sameKey)
     return fail(
       "Bu so‘rovdagi savol yoki kalit hozir boshqacha. Bankni tekshiring. Hech narsa o‘zgartirilmadi.",
       409,
@@ -246,55 +269,105 @@ export async function createQuestion(
   if (target instanceof Response) return target;
   const answers = correct.map(optionId);
 
-  const response = await firestore(env, "commit", {
-    writes: [
-      {
-        currentDocument: target.question,
-        update: {
-          name: target.questionPath,
-          fields: {
-            teacherId: text(teacherId),
-            topic: text(topic),
-            text: text(question),
-            type: text(type),
-            options: {
-              arrayValue: {
-                values: options.map((option, i) => ({
-                  mapValue: {
-                    fields: { id: text(optionId(i)), text: text(option) },
-                  },
-                })),
-              },
+  const writes = [
+    {
+      update: {
+        name: target.questionPath,
+        fields: {
+          teacherId: text(teacherId),
+          topic: text(topic),
+          text: text(question),
+          type: text(type),
+          options: {
+            arrayValue: {
+              values: options.map((option, i) => ({
+                mapValue: {
+                  fields: { id: text(optionId(i)), text: text(option) },
+                },
+              })),
             },
           },
         },
       },
-      {
-        currentDocument: target.key,
-        update: {
-          name: target.keyPath,
-          fields: {
-            teacherId: text(teacherId),
-            correct: {
-              arrayValue: { values: answers.map(text) },
-            },
+    },
+    {
+      update: {
+        name: target.keyPath,
+        fields: {
+          teacherId: text(teacherId),
+          correct: {
+            arrayValue: { values: answers.map(text) },
           },
         },
       },
-    ],
-  }).catch(() => null);
-  if (!response?.ok && request.method === "POST")
-    return confirmCreation(env, teacherId, target, {
-      topic,
-      text: question,
-      type,
-      options,
-      correct: answers,
-    });
-  if (!response) return fail("Tahrir tasdiqlanmadi. Bankni tekshiring.", 503);
-  if (!response.ok) return writeError(response, "Savol saqlanmadi");
+    },
+  ];
+  const expected = { topic, text: question, type, options, correct: answers };
+  if (request.method === "POST") {
+    const response = await firestore(env, "commit", {
+      writes: writes.map((write) => ({
+        ...write,
+        currentDocument: { exists: false },
+      })),
+    }).catch(() => null);
+    if (!response?.ok) return confirmCreation(env, teacherId, target, expected);
+    return Response.json({ id: target.id }, { status: 201 });
+  }
 
-  return Response.json({ id: target.id }, { status: 201 });
+  // Even a key-only edit depends on the options read in this transaction.
+  const revision = request.headers.get("X-Question-Revision");
+  if (!revision) return conflict();
+  const documents = [target.questionPath, target.keyPath];
+  const unavailable = () =>
+    fail("Tahrir tasdiqlanmadi. Qayta tekshiring.", 503);
+  let transaction: string | undefined;
+  try {
+    const rows = await firestoreRows<DocumentRow>(
+      await firestore(env, "batchGet", {
+        documents,
+        newTransaction: { readWrite: {} },
+      }),
+    );
+    transaction = rows[0]?.transaction;
+    const pair = orderedDocuments(documents, rows);
+    if (!pair || !transaction) return unavailable();
+    const current = pair[0].found;
+    const key = pair[1].found;
+    if (!current || current.fields?.removedBy?.stringValue)
+      return fail("Savol topilmadi yoki o‘chirilgan.", 404);
+    if (
+      !current.fields?.teacherId?.stringValue ||
+      (key && !key.fields?.teacherId?.stringValue) ||
+      !Number.isFinite(Date.parse(current.updateTime)) ||
+      (key && !Number.isFinite(Date.parse(key.updateTime)))
+    )
+      return unavailable();
+    if (
+      current.fields.teacherId.stringValue !== teacherId ||
+      (key && key.fields.teacherId.stringValue !== teacherId)
+    )
+      return fail("Savol topilmadi", 404);
+
+    const actual = questionDetails(current, key);
+    const { sameQuestion, sameKey } = compareQuestion(actual, expected);
+    if (sameQuestion && sameKey)
+      return Response.json({ id: target.id, resumed: true });
+    if (actual.revision !== revision) return conflict();
+    if (request.headers.get("X-Check-Only") === "1")
+      return fail("Tahrir hali tasdiqlanmadi. Qayta saqlashingiz mumkin.", 503);
+    const response = await firestore(env, "commit", {
+      transaction,
+      writes: writes.filter((_, i) => (i === 0 ? !sameQuestion : !sameKey)),
+    });
+    if (!response.ok) return writeError(response, "Savol saqlanmadi");
+    transaction = undefined;
+    return Response.json({ id: target.id });
+  } catch {
+    return unavailable();
+  } finally {
+    if (transaction)
+      await firestore(env, "rollback", { transaction }).catch(() => null);
+  }
 }
 
 // Savol va kalit alohida hujjatlar. Ikkalasining ham versiyasi muhim.

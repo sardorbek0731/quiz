@@ -10,6 +10,15 @@ export interface Selection {
   version?: string;
 }
 
+function revisionNotice(before: string, after: string) {
+  const [q, k] = before.split("|");
+  const [nextQ, nextK] = after.split("|");
+  if (!k || !nextK) return "Savol yoki kalitni tekshiring";
+  if (q === nextQ) return "Javob kaliti yangilangan";
+  if (k === nextK) return "Savol yangilangan";
+  return "Savol va kalit hujjatlari yangilangan";
+}
+
 export function DraftQuestions({
   initial,
   selected,
@@ -118,7 +127,7 @@ export function DraftQuestions({
                     <div>
                       <strong>
                         {item.version
-                          ? "Savol yoki kalit o'zgargan"
+                          ? revisionNotice(item.version, question.version!)
                           : "Tekshirish kerak"}
                       </strong>
                       <ul style={{ listStylePosition: "inside" }}>
