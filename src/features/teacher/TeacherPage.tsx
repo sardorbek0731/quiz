@@ -33,6 +33,10 @@ export function TeacherPage() {
   const changes = useRef(0);
   const [version, setVersion] = useState(0);
   const groupLabel = groupLabels(groups?.map((g) => g.id) ?? []);
+  // Boshqa oynada arxivlangan guruh tahriri panelni qulflab qo‘ymasin.
+  // Tiklanganda matn saqlanadi, yangi versiyani alohida tasdiqlash kerak.
+  const editing =
+    !archiveView && groups?.some((g) => !g.archived && g.id === rename?.id);
 
   useEffect(() => {
     let active = true;
@@ -257,7 +261,7 @@ export function TeacherPage() {
       {loadError && <p>{loadError}</p>}
       {!groups && !loadError && <p>Yuklanmoqda...</p>}
       <button
-        disabled={!groups || updating || !!rename}
+        disabled={!groups || updating || editing}
         onClick={() => setArchiveView(!archiveView)}
       >
         {archiveView ? "Faol guruhlar" : "Guruhlar arxivi"} (
@@ -334,7 +338,7 @@ export function TeacherPage() {
                     </form>
                   ) : (
                     <button
-                      disabled={updating || !!rename}
+                      disabled={updating || editing}
                       onClick={() => {
                         setUpdateError("");
                         setRename({
@@ -364,7 +368,7 @@ export function TeacherPage() {
                 </>
               )}
               <button
-                disabled={updating || !!rename}
+                disabled={updating || editing}
                 onClick={() => update(group, { archived: !group.archived })}
               >
                 {group.archived ? "Guruhni tiklash" : "Guruhni arxivlash"}

@@ -25,6 +25,24 @@ export async function firestoreRows<T>(response: Response): Promise<T[]> {
   return checkedFirestoreRows<T>(await response.json());
 }
 
+// Natija bo‘lmasa ham runQuery o‘qish vaqtini qaytaradi. Javob
+// yo‘qolganida guruhni bo‘sh deb hisoblab amalni davom ettirmaymiz.
+export async function queryRows(response: Response) {
+  const rows = await firestoreRows<{ document?: GradeDoc; readTime?: string }>(
+    response,
+  );
+  if (
+    !rows.length ||
+    rows.some((row) =>
+      row.document === undefined
+        ? !Number.isFinite(Date.parse(row.readTime ?? ""))
+        : !row.document?.name,
+    )
+  )
+    throw new Error("So‘rov javobi to‘liq olinmadi.");
+  return rows;
+}
+
 export function checkedFirestoreRows<T>(rows: unknown): T[] {
   if (
     !Array.isArray(rows) ||
@@ -220,13 +238,10 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
       },
     },
   });
-  if (!response.ok) {
-    return Response.json({ error: "Guruhlar olinmadi" }, { status: 500 });
+  const rows = await queryRows(response).catch(() => null);
+  if (!rows) {
+    return Response.json({ error: "Guruhlar olinmadi" }, { status: 503 });
   }
-
-  const rows = await firestoreRows<{
-    document?: GradeDoc;
-  }>(response);
 
   return Response.json(
     rows.flatMap(({ document }) =>

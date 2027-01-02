@@ -315,12 +315,10 @@ export function mockFirestore(t) {
         assert.ok(reads);
         reads.push(...rows.map(({ document }) => ({ found: document })));
       }
-      if (
-        !rows.length &&
-        query.limit === 1 &&
-        query.select?.fields?.[0]?.fieldPath === "__name__"
-      )
-        rows.push({ readTime: new Date(Date.now()).toISOString() });
+      if (!rows.length)
+        rows.push({
+          readTime: body.readTime ?? new Date(Date.now()).toISOString(),
+        });
       return Response.json(rows);
     }
     assert.ok(url.endsWith(":commit"));

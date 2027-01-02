@@ -2,7 +2,7 @@ import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { isCurrentAttempt } from "./attemptId";
 import type { GradeDoc } from "./grades";
-import { firestore, firestoreRows, type ReadScope } from "./groups";
+import { firestore, queryRows, type ReadScope } from "./groups";
 import { snapshotTime } from "./releaseRounds";
 import {
   attemptDeadline,
@@ -59,7 +59,7 @@ export async function activeAttempts(
       },
     },
   });
-  return firestoreRows<{ document?: GradeDoc }>(response);
+  return queryRows(response);
 }
 
 type State = { phase: string; refreshInMs?: number; canFinish?: boolean };

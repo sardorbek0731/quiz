@@ -10,7 +10,7 @@ const { handleResults } = await import("../worker/results.ts");
 const { studentAnswers } = await import("../worker/studentAnswers.ts");
 const { addTime } = await import("../worker/extraTime.ts");
 const { recordLeave } = await import("../worker/flags.ts");
-const { firestore } = await import("../worker/groups.ts");
+const { firestore, queryRows } = await import("../worker/groups.ts");
 const { default: worker } = await import("../worker/index.ts");
 test("one incomplete legacy identity does not stop a valid scheduled grade", async (t) => {
   const f = await current(t);
@@ -167,12 +167,14 @@ async function current(t) {
     return startAttempt(r, env, "a");
   };
   const collect = async (collectionId) => {
-    const result = await ok(
+    const result = await queryRows(
       await firestore(env, "runQuery", {
         structuredQuery: { from: [{ collectionId }] },
       }),
     );
-    return result.map((r) => r.document.fields);
+    return result.flatMap(({ document }) =>
+      document ? [document.fields] : [],
+    );
   };
   const retake = async () => {
     await ok(await firstActions.put());

@@ -7,9 +7,8 @@ import { gradeRequirements, historyGradeFields, scorePolicyOf } from "./grades";
 import { analysisModeOf } from "./analysisPolicy";
 import { digest, testKindOf } from "./questionUsage";
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, queryRows } from "./groups";
 import { studentSnapshot } from "./studentGroups";
-import type { GradeDoc as Doc } from "./grades";
 import type { Env } from "./auth";
 import {
   attemptDeadline,
@@ -145,7 +144,7 @@ async function groupTests(
     },
     AbortSignal.timeout(4000),
   );
-  const rows = await firestoreRows<{ document?: Doc }>(response);
+  const rows = await queryRows(response);
 
   return rows.flatMap(({ document }) => {
     if (document && document.fields.groupId?.stringValue !== groupId)

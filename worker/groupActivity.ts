@@ -2,7 +2,7 @@ import type { Env } from "./auth";
 import { isId } from "./draft";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc } from "./grades";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, queryRows } from "./groups";
 
 type Filter = {
   fieldFilter: {
@@ -46,7 +46,7 @@ export async function groupActivity(
         where: { compositeFilter: { op: "AND", filters } },
       },
     });
-    const rows = await firestoreRows<{ document?: GradeDoc }>(response);
+    const rows = await queryRows(response);
     return rows.flatMap(({ document }) => (document ? [document] : []));
   }
 

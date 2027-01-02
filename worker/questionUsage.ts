@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows, type ReadScope } from "./groups";
+import { firestore, firestoreRows, rootOf, type ReadScope } from "./groups";
 import {
   list,
   versionOf,
@@ -132,17 +132,26 @@ function indexOf(questions: Question[]) {
   return { byId, prints, match };
 }
 
-const project = (env: Database) =>
-  `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-export async function readUsageDocs(
+export function readUsageDocs(
   env: Database,
   paths: string[],
   fieldPaths: string[],
   scope?: ReadScope,
   batch = 100,
 ) {
-  const root = project(env);
-  const found = new Map<string, Fields>();
+  return readBatch(env, paths, fieldPaths, (doc) => doc.fields, scope, batch);
+}
+
+export async function readBatch<T>(
+  env: Database,
+  paths: string[],
+  fieldPaths: string[],
+  select: (doc: Doc) => T,
+  scope?: ReadScope,
+  batch = 100,
+) {
+  const root = rootOf(env);
+  const found = new Map<string, T>();
   for (let start = 0; start < paths.length; start += batch) {
     const pending = new Set(
       paths.slice(start, start + batch).map((p) => root + "/" + p),
@@ -159,7 +168,7 @@ export async function readUsageDocs(
       const name = doc?.name ?? missing;
       if (!name || !pending.delete(name))
         throw new Error("Hujjat manzili mos emas.");
-      if (doc) found.set(name.slice(root.length + 1), doc.fields);
+      if (doc) found.set(name.slice(root.length + 1), select(doc));
     }
     if (pending.size) throw new Error("Savollar tarixi to‘liq o‘qilmadi.");
   }

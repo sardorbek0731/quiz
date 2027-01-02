@@ -4,6 +4,7 @@ import {
   rootOf,
   firestore,
   firestoreRows,
+  queryRows,
   orderedDocuments,
   writeConflict,
   type DocumentRow,
@@ -42,21 +43,7 @@ async function blocker(env: Database, id: string, transaction: string) {
       undefined,
       nested ? "/groups/" + id : "",
     );
-    const rows = await firestoreRows<{
-      document?: { name: string };
-      readTime?: string;
-    }>(response);
-    if (rows.some((r) => r.document?.name)) return true;
-    if (
-      !rows.length ||
-      rows.some(
-        (r) =>
-          r.document !== undefined ||
-          !Number.isFinite(Date.parse(r.readTime ?? "")),
-      )
-    )
-      throw Error();
-    return false;
+    return (await queryRows(response)).some((row) => row.document);
   }
   if (await exists("members", true))
     return "Guruhda a’zolar yoki arizalar bor.";

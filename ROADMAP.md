@@ -1,8 +1,8 @@
 # Quiz · Ishga tushirish yo‘l xaritasi
 
-> **Hozirgi holat — ichki sinovga tayyor.** [5.7](#guruhlar), [6.1](#bank), [5.8](#guruh-nomi) va [5.9–5.10](#guruh-arxivi) mahalliy tekshiruvdan o‘tdi. Haqiqiy sinfni ulashdan oldin ochiq xatolarni tuzatish va [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
+> **Hozirgi holat — ichki sinovga tayyor.** [5.1–5.11](#guruh-arxivi) birgalikda va [6.1](#bank) alohida mahalliy tekshiruvdan o‘tdi. Haqiqiy sinfni ulashdan oldin ochiq xatolarni tuzatish va [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
 >
-> **Navbatdagi ish — [5.11 · Guruhlar bo‘yicha yakuniy sinov](#guruh-arxivi).** Yozilishdan arxivlash va tiklashgacha bo‘lgan jarayonni bir nechta guruhda birgalikda tekshiramiz.
+> **Navbatdagi ish — [6.2 · Savol mavzusi, matni va variantlari](#bank).** Ko‘rinmas mavzuni rad etish, yaratish va tahrirlashdagi matn qoidalarini bir xil tekshirish.
 
 [Holat va dalillar](#holat) · [Saqlanadigan qoidalar](#asos) · [Guruhlar](#guruhlar) · [Savollar banki](#bank) · [Ishga tayyorlash](#tayyorlash) · [Chiqarish qarori](#chiqarish) · [Keyingi imkoniyatlar](#keyin) · [Yangilash tartibi](#yangilash)
 
@@ -10,18 +10,17 @@
 
 | Navbat | Ish | Qachon keyingisiga o‘tamiz |
 |---|---|---|
-| 1 | **5.11** · Guruhlarning yakuniy sinovi | Eski oynalar, a’zolik davrlari, tarix, arxiv va o‘chirish chegaralari birgalikda tekshirilgan. |
-| 2 | **6.2–6.9** · Savollar banki | Matn, kalit, tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
-| 3 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
-| 4 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
-| 5 | **12–13** · Qo‘shimcha imkoniyatlar va dizayn | Ustuvorlikni sinfdagi ehtiyoj belgilaydi. Testni bajarishga xalaqit beradigan qulaylik muammolari 11 da hal qilinadi. |
+| 1 | **6.2–6.9** · Savollar banki | Matn, kalit, tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
+| 2 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
+| 3 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
+| 4 | **12–13** · Qo‘shimcha imkoniyatlar va dizayn | Ustuvorlikni sinfdagi ehtiyoj belgilaydi. Testni bajarishga xalaqit beradigan qulaylik muammolari 11 da hal qilinadi. |
 
 Bosqich raqami vazifani bildiradi. Bajarish navbati muammoning ta’siriga qarab o‘zgarishi mumkin. **Kodda bor** — mavjud qoidani saqlaymiz. **Xato** — mahalliy sinovda takrorlandi. **Tekshirish** — dalil yetishmaydi. **Qaror** — mahsulot qoidasini avval kelishamiz.
 
 <a id="holat"></a>
 ## Tekshiruv natijalari va chegaralari
 
-**So‘nggi keng tekshiruv — `97e7714`**, 5.6 yakuni. Quyidagi jadval o‘sha versiyaga tegishli. [5.7](#guruhlar), [6.1](#bank), [5.8](#guruh-nomi) va [5.9–5.10](#guruh-arxivi) bo‘yicha o‘zgarishlar va sinovlar alohida qayd etildi.
+**So‘nggi keng tekshiruv — `97e7714`**, 5.6 yakuni. Quyidagi jadval o‘sha versiyaga tegishli. [5.7](#guruhlar), [6.1](#bank), [5.8](#guruh-nomi) va [5.9–5.11](#guruh-arxivi) bo‘yicha o‘zgarishlar va sinovlar alohida qayd etildi.
 
 | Tekshiruv | Natija | Chegarasi |
 |---|---|---|
@@ -100,11 +99,15 @@ Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi
 |---|---|---|
 | **5.9 · Arxiv** | Mahalliy sinovdan o‘tdi. Kutilayotgan ariza, ochiq yoki rejalangan test, faol urinish yoki amaldagi ruxsat arxivlashni to‘xtatadi. | Guruh egasi arxivlaganda eski kod bekor bo‘ladi. A’zolik, qoralamalar, baholar va tarix saqlanadi. Arxivda yangi test e’loni, jadval, a’zolik va ruxsat berish yopiq. Tiklanganda guruh ID si saqlanadi, yangi kod bilan yozilishni o‘qituvchi alohida ochadi. |
 | **5.10 · O‘chirish** | Mahalliy sinovdan o‘tdi. Faqat egasi arxivdagi bo‘sh guruhni alohida tasdiq bilan o‘chiradi. Eski formatda faoliyatni ishonchli tekshirib bo‘lmasa, guruh arxivda qoladi. | A’zo, ariza, qaror tarixi, profil bog‘lanishi, qoralama, test, jadval izi, urinish yoki ruxsat bo‘lsa o‘chirish bloklanadi. Guruh tiklanmaydi. Kod qayta ishlatilmaydi. Eski yaratish so‘rovi guruhni qayta ochmaydi. |
-| **5.11 · Yakuniy sinov** | 5.7–5.10 alohida tekshirildi. Umumiy ssenariy qolgan. | Ikki o‘qituvchi, bir xil nomli ikki guruh, bitta o‘quvchi. Yozilish → tasdiq → test → nom almashtirish → qo‘shimcha vaqt → chiqarish → qayta kirish → eski baho → arxiv → tiklash. Eski oyna, uzilish va boshqa guruhdagi faol ruxsat bilan takrorlash. Tarixli guruh saqlanishini va faqat bo‘sh nusxa o‘chishini tekshirish. |
+| **5.11 · Yakuniy sinov** | [5.1–5.10 birgalikda tekshirildi](tests/groupLifecycle.test.mjs). Ikki o‘qituvchi, bir xil nomli guruhlar va testlar, bitta o‘quvchi. | Chiqarish va qayta tasdiqlash eski ballni saqlaydi. Eski ruxsat ishlamaydi, boshqa guruhdagi ruxsat amal qiladi. Uzilishda sog‘lom guruh ko‘rinadi. Tarixli guruh saqlanadi, bo‘sh nusxa alohida o‘chiriladi. |
 
 **5.9 tekshiruvi.** [12 ta sinov](tests/groupArchive.test.mjs) parallel ariza va ruxsat, eski oyna, uzilish, 31 ta testli guruh va baholarni qamraydi. Brauzerda birinchi tasdiq yo‘qolganda qayta so‘rash, qoralama e’lonini cheklash va tiklash tekshirildi. [Ruxsat berish](tests/questionUsage.test.mjs) va yangi urinish uchun tegishli guruh bitta qo‘shimcha hujjat sifatida o‘qiladi. Haqiqiy Firestore’da arxiv so‘rovlari, indekslar va bir vaqtdagi yozuvlarni tekshirish qoladi.
 
 **5.10 tekshiruvi.** [18 ta sinov](tests/groupDeletion.test.mjs) va [qoralama sinovlari](tests/drafts.test.mjs) kechikkan ariza, qoralama, parallel tiklash va uzilgan tasdiqni qamraydi. Brauzerda bekor qilish, qoralamali guruhni saqlash va bo‘sh guruhni o‘chirish tekshirildi. Yaratish tasdig‘i va bekor qilingan koddagi amal tasdig‘i saqlanadi. Bog‘lanishlar faqat o‘chirishda har bir to‘plamdan ko‘pi bilan bitta hujjat manzili orqali tekshiriladi. Haqiqiy Firestore’da parallel yozuvlar va o‘qish sarfini tekshirish qoladi.
+
+**5.11 da tuzatilgan holatlar.** [A’zolik qarori](worker/members.ts) kech saqlangan jadvalni taymer bilan bir xil hisoblaydi. Qisqartirish kuchga kirmagan bo‘lsa, avvalgi muddat va oxirgi javoblar uchun kutish vaqti saqlanadi. [So‘rov javobi](worker/groups.ts) bo‘sh ro‘yxatni tasdiqlamasa, arxivlash, o‘chirish va a’zolik amallari to‘xtaydi. [O‘qituvchi panelida](src/features/teacher/TeacherPage.tsx) boshqa oynada arxivlangan guruhning nom tahriri arxivni to‘sib qo‘ymaydi.
+
+**5.11 tekshiruvi.** 9 ta yangi sinov bilan jami 1 073 ta sinov o‘tdi. ESLint, TypeScript, Vite va Worker’ni joylamasdan yig‘ish o‘tdi. Asosiy JS hajmi haqidagi ogohlantirish saqlanmoqda. Ikki brauzer oynasida eski tahrir rad etildi, guruh tiklangach matn saqlanib qoldi va yangi holatni tasdiqlash talab qilindi. Firebase va Firestore o‘rnida mahalliy model ishlatildi. Haqiqiy indekslar, parallel yozuvlar va sarf 7–9 bosqichlarda tekshiriladi.
 
 <a id="bank"></a>
 ## 6 · Savollar banki

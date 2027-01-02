@@ -3,7 +3,8 @@ import { groupActivity, type GroupActivity } from "./groupActivity";
 import { pageKey, readPage, signPage } from "./pageToken";
 import { attemptTimingFields, gradingTime } from "./timing";
 import { isCurrentAttempt } from "./attemptId";
-import { digest, readUsageDocs } from "./questionUsage";
+import { digest, readBatch } from "./questionUsage";
+import { effectiveTest } from "./releaseRounds";
 import { accountEvent, historyPage } from "./accountHistory";
 import { studentProfiles, studentIdentity } from "./studentProfiles";
 import { getAccessToken, type ServiceEnv } from "./google";
@@ -155,7 +156,7 @@ async function hasUnfinishedAttempt(
     if (document.fields.status?.stringValue !== "active") throw Error();
     return { document, path: "tests/" + document.fields.testId.stringValue };
   });
-  const tests = await readUsageDocs(
+  const tests = await readBatch(
     env,
     attempts.map((a) => a.path),
     [
@@ -168,7 +169,13 @@ async function hasUnfinishedAttempt(
       "closedThrough",
       "earlierClosings",
       "workClosures",
+      "scheduleBoundary",
     ],
+    // Jadvalni kech saqlashda o‘quvchi taymeri bilan bir xil muddatni tekshiramiz.
+    (doc) =>
+      doc.fields.status?.stringValue === "published"
+        ? effectiveTest(doc).fields
+        : doc.fields,
     { transaction },
   );
   const now = Date.now();

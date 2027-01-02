@@ -1,7 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc } from "./grades";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, queryRows } from "./groups";
 import { effectiveTest } from "./releaseRounds";
 import { entryWindow } from "./timing";
 import { activeAttempts } from "./testState";
@@ -44,15 +44,8 @@ export async function groupArchiveBlock(
       undefined,
       parent,
     );
-    const rows = await firestoreRows<{
-      document?: GradeDoc;
-      readTime?: string;
-    }>(response);
-    return rows.flatMap((row) => {
-      if (row.document) return [row.document];
-      if (!row.readTime) throw Error();
-      return [];
-    });
+    const rows = await queryRows(response);
+    return rows.flatMap(({ document }) => (document ? [document] : []));
   }
   const pending = await query(
     "members",
