@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { analysisLabels, type AnalysisMode } from "../../shared/analysisMode";
 import { scoreLabels, type ScorePolicy } from "../../shared/scorePolicy";
 import { kindLabels, type TestKind } from "../../shared/testKind";
@@ -23,6 +23,7 @@ export interface PublicationReview {
   scorePolicy: ScorePolicy;
   analysisMode: AnalysisMode;
   duplicates: number[][];
+  similar?: number[][];
   allCorrect?: number[];
   sources: ExposureSource[];
   error?: string;
@@ -41,14 +42,18 @@ export function PublishDialog({
   resultLabel: string;
   onClose: () => void;
   onEdit: () => void;
-  onPublish: () => void;
+  onPublish: (copies: boolean) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     ref.current?.showModal();
   }, []);
   const sourceLabel = sourceLabels(review.sources);
+  const extra = review.duplicates.reduce((sum, g) => sum + g.length - 1, 0);
+  const needsConsent = review.testKind === "control" && extra > 0;
+  const [accepted, setAccepted] = useState(false);
   const warnings =
+    !!review.similar?.length ||
     review.duplicates.length > 0 ||
     review.sources.length > 0 ||
     !!review.allCorrect?.length;
@@ -117,13 +122,41 @@ export function PublishDialog({
       {review.duplicates.length > 0 && (
         <section>
           <strong>Test ichida takrorlangan savollar</strong>
-          <p>Har bir takroriy savolga alohida ball beriladi.</p>
+          <p>
+            {review.questionCount - extra} ta turli savol, {extra} ta qo‘shimcha
+            nusxa. Har biriga alohida ball beriladi.
+          </p>
           <ul>
             {review.duplicates.map((numbers) => (
-              <li key={numbers[0]}>Savol raqamlari — {numbers.join(", ")}</li>
+              <li key={numbers[0]}>
+                Savol raqamlari — {numbers.join(", ")} · {numbers.length}/
+                {review.questionCount} ball
+              </li>
             ))}
           </ul>
         </section>
+      )}
+      {!!review.similar?.length && (
+        <section>
+          <strong>O‘xshash savollar</strong>
+          <p>Matn yoki variantlarda farq bor. Kalitlar mustaqil.</p>
+          <ul>
+            {review.similar.map((numbers) => (
+              <li key={numbers[0]}>{numbers.join(", ")}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {needsConsent && (
+        <label>
+          <input
+            type="checkbox"
+            checked={accepted}
+            onChange={(e) => setAccepted(e.target.checked)}
+          />
+          Nazorat testida takroriy savollarning har biriga alohida ball
+          berilishini tasdiqlayman.
+        </label>
       )}
       {review.sources.length > 0 && (
         <section>
@@ -152,7 +185,11 @@ export function PublishDialog({
       <button type="button" onClick={onEdit}>
         Qoralamaga qaytish
       </button>{" "}
-      <button type="button" onClick={onPublish}>
+      <button
+        type="button"
+        disabled={needsConsent && !accepted}
+        onClick={() => onPublish(needsConsent && accepted)}
+      >
         {warnings
           ? "Ogohlantirishni tushundim, e’lon qilish"
           : "Tasdiqlash va e’lon qilish"}

@@ -1,5 +1,6 @@
+import { copyIdentity, similarStem } from "../../shared/questionCopies";
 import { keyPolicy, multipleHint } from "../../shared/keyPolicy";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { api } from "../../shared/api";
 import { creationRequest } from "../../shared/creationRequest";
 import { auth } from "../../shared/firebase";
@@ -10,12 +11,26 @@ import {
   type BankQuestion as Question,
 } from "./useQuestionBank";
 
+type CopyReview = {
+  token: string;
+  identical: boolean;
+  sameAnswer: boolean | null;
+  question: Pick<Question, "topic" | "text" | "options" | "correct">;
+  error: string;
+};
+
 export function QuestionBank() {
+  const [review, setReview] = useState<CopyReview | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (review) dialog.current?.showModal();
+  }, [review]);
   const { user } = useAuth();
   const [conflict, setConflict] = useState<ReturnType<
     typeof creationRequest
   > | null>(null);
-  const { bank, loading, error, refresh, forgetQuestion } = useQuestionBank();
+  const { bank, loading, error, refresh, refreshSaved, forgetQuestion } =
+    useQuestionBank();
   const questions = bank?.questions;
   const [editing, setEditing] = useState<Question | null>(null);
   const [topic, setTopic] = useState("");
@@ -152,13 +167,15 @@ export function QuestionBank() {
     if (response.status === 409 || response.status === 404) void refresh();
   }
 
-  async function save() {
+  async function save(copyConsent?: string) {
+    setReview(null);
     if (!correct.length) return setMessage("To'g'ri javobni belgilang");
     const policy = keyPolicy(type, correct.length, options.length);
     if (policy === "one") return setMessage(multipleHint);
     const confirmAll = policy === "all";
     if (
       confirmAll &&
+      !copyConsent &&
       !confirm(
         "Barcha variantlar to‘g‘ri deb belgilangan. Shu kalitni saqlaysizmi?",
       )
@@ -174,6 +191,23 @@ export function QuestionBank() {
     setWriting(true);
     setConflict(null);
     setMessage("");
+    const exact = copyIdentity(text, options);
+    const stem = similarStem(text);
+    // Older bank rows may predate the indexed comparison fields.
+    let copyHint: string | undefined;
+    for (const q of questions ?? []) {
+      if (q.id === editing?.id || similarStem(q.text) !== stem) continue;
+      copyHint ??= q.id;
+      if (
+        copyIdentity(
+          q.text,
+          q.options.map((o) => o.text),
+        ) === exact
+      ) {
+        copyHint = q.id;
+        break;
+      }
+    }
     const send = (check = false) =>
       api(
         editing
@@ -195,6 +229,8 @@ export function QuestionBank() {
             options,
             correct,
             confirmAll,
+            copyHint,
+            copyConsent,
           }),
         },
       );
@@ -224,8 +260,19 @@ export function QuestionBank() {
               ? "Savol avval saqlangan. Nusxa yaratilmadi."
               : "Savol saqlandi ✅",
         );
-        if (bank) void refresh();
+        if (bank) void refreshSaved(data.id);
       } else {
+        if (response.status === 409) {
+          const data = await response.clone().json();
+          if (data.code === "BANK_COPY") {
+            setReview(data);
+            return;
+          }
+          if (data.code === "COPY_CHANGED") {
+            setMessage(data.error);
+            return;
+          }
+        }
         if (creation && response.status === 409) setConflict(creation);
         await showError(response);
       }
@@ -235,8 +282,9 @@ export function QuestionBank() {
           ? "Saqlash tasdiqlanmadi. Shu oynada savolni o‘zgartirmay qayta yuboring."
           : "Tahrir tasdiqlanmadi. Bankni tekshiring.",
       );
+    } finally {
+      setWriting(false);
     }
-    setWriting(false);
   }
 
   async function remove({ id, revision, topic, text }: Question) {
@@ -363,7 +411,13 @@ export function QuestionBank() {
       >
         Variant qo'shish
       </button>
-      <button disabled={busy || !!(editing && !dirty)} onClick={save}>
+      {!bank && (
+        <p>
+          Eski savollardagi yozilish farqlarini ham solishtirish uchun bankni
+          oching.
+        </p>
+      )}
+      <button disabled={busy || !!(editing && !dirty)} onClick={() => save()}>
         {busy ? "Kutilmoqda..." : "Savolni saqlash"}
       </button>
       {editing && (
@@ -378,6 +432,46 @@ export function QuestionBank() {
         >
           Bekor qilish
         </button>
+      )}
+      {review && (
+        <dialog
+          ref={dialog}
+          aria-label="Bankdagi savol bilan solishtirish"
+          style={{ overflowWrap: "anywhere" }}
+          onCancel={() => setReview(null)}
+        >
+          <h3>{review.error}</h3>
+          <p>
+            {review.question.topic} — {review.question.text}
+          </p>
+          <ol>
+            {review.question.options.map((o, i) => (
+              <li key={i}>
+                {o.text}
+                {review.question.correct.includes(o.id) && " (to‘g‘ri)"}
+              </li>
+            ))}
+          </ol>
+          <p>
+            {!review.identical
+              ? "Bu savollar mustaqil baholanadi."
+              : review.sameAnswer === null
+                ? "Kalitni tekshiring."
+                : review.sameAnswer
+                  ? "To‘g‘ri javoblar mos."
+                  : "Kalitlar zid. Ikkalasini bitta testda e’lon qilib bo‘lmaydi."}
+          </p>
+          <button type="button" onClick={() => setReview(null)}>
+            Tahrirga qaytish
+          </button>{" "}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => save(review.token)}
+          >
+            {editing ? "Tahrirni tasdiqlash" : "Alohida nusxa yaratish"}
+          </button>
+        </dialog>
       )}
       {stale && (
         <section role="alert">
@@ -465,9 +559,9 @@ export function QuestionBank() {
             <strong>{question.topic}:</strong> {question.text}{" "}
             {bank && (
               <QuestionUsage
-                key={bank.snapshot}
+                key={question.snapshot ?? bank.snapshot}
                 question={question}
-                snapshot={bank.snapshot}
+                snapshot={question.snapshot ?? bank.snapshot}
               />
             )}
             <button disabled={busy} onClick={() => startEdit(question)}>

@@ -1,3 +1,4 @@
+import { copyGroups } from "../../shared/questionCopies";
 import { HistoryWarning, QuestionUsage } from "./QuestionUsage";
 import {
   useQuestionBank,
@@ -63,6 +64,21 @@ export function DraftQuestions({
     const approved = !!usable && question?.version === item.version;
     return { item, question, usable, approved };
   });
+  const { duplicates, similar, conflicts } = copyGroups(
+    rows.flatMap(({ question: q, usable }, index) => {
+      if (!q || !usable) return [];
+      return [
+        {
+          number: index + 1,
+          text: q.text,
+          options: q.options.map((o) => o.text),
+          answers: q.options
+            .filter((o) => q.correct.includes(o.id))
+            .map((o) => o.text),
+        },
+      ];
+    }),
+  );
   const pending = rows.filter((row) => row.question && !row.approved).length;
   const missing = rows.filter((row) => !row.question).length;
 
@@ -104,6 +120,24 @@ export function DraftQuestions({
           tekshiring.
         </p>
       )}
+      {conflicts.map((numbers) => (
+        <p role="alert" key={numbers[0]}>
+          Kalitlar zid — {numbers.join(", ")}. Qoralamani saqlash mumkin. E’lon
+          qilishdan oldin kalitlarni tekshiring yoki nusxani olib tashlang.
+        </p>
+      ))}
+      {duplicates.map((numbers) => (
+        <p role="status" key={numbers[0]}>
+          Takrorlangan savollar — {numbers.join(", ")}. Har biriga alohida ball
+          beriladi.
+        </p>
+      ))}
+      {similar.map((numbers) => (
+        <p role="status" key={numbers[0]}>
+          O‘xshash savollar — {numbers.join(", ")}. Matn va variantlarni
+          solishtiring.
+        </p>
+      ))}
       <ol style={{ listStylePosition: "inside" }}>
         {rows.map(({ item, question, usable, approved }, index) => (
           <li key={item.id}>
@@ -116,6 +150,19 @@ export function DraftQuestions({
                     question={question}
                     snapshot={full.snapshot}
                   />
+                )}
+                {approved && (
+                  <details>
+                    <summary>Variantlar va kalit</summary>
+                    <ul>
+                      {question.options.map((o) => (
+                        <li key={o.id}>
+                          {o.text}
+                          {question.correct.includes(o.id) && " (to‘g‘ri)"}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 )}
                 {!usable ? (
                   <p>

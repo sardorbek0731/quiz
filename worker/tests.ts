@@ -606,6 +606,7 @@ export async function handleTest(
       questionCount: ids.length,
       opensNow: Date.parse(draft.opensAt) <= Date.now(),
       duplicates,
+      similar: content.similar,
       allCorrect: content.allCorrect,
       sources: exposure.sources,
     };
@@ -621,14 +622,24 @@ export async function handleTest(
     );
     const expired = publishError(draft);
     if (expired) return fail(expired);
-    if (preview || request.headers.get("X-Publish-Revision") !== confirmation) {
+    const missingConsent =
+      draft.testKind === "control" &&
+      duplicates.length > 0 &&
+      request.headers.get("X-Confirm-Duplicates") !== "1";
+    if (
+      preview ||
+      missingConsent ||
+      request.headers.get("X-Publish-Revision") !== confirmation
+    ) {
       return Response.json(
         {
           ...details,
           revision: confirmation,
           code: exposure.revision ? "REUSED_QUESTIONS" : "PUBLISH_REVIEW",
           ...(!preview && {
-            error: "E’lon qilishdan oldin ma’lumotlarni qayta tekshiring.",
+            error: missingConsent
+              ? "Takroriy savollar bahosini tasdiqlang."
+              : "E’lon qilishdan oldin ma’lumotlarni qayta tekshiring.",
           }),
         },
         {

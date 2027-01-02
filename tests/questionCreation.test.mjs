@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env, mockFirestore } from "./firestore.mjs";
-import { req, ok } from "./quiz.mjs";
+import { req, ok, newQuestionRequest, saveReviewedQuestion } from "./quiz.mjs";
 const { createQuestion, deleteQuestion, listQuestions } = await import(
   "../worker/questions.ts"
 );
@@ -19,6 +19,194 @@ function save(key, fields = {}, owner = "owner") {
   if (key !== undefined) request.headers.set("X-Question-Request", key);
   return createQuestion(request, env, owner);
 }
+
+test("a copy needs consent bound to the request, content and current key", async (t) => {
+  const db = mockFirestore(t);
+  const first = await ok(
+    await save(crypto.randomUUID(), { text: "O'zbekiston" }),
+  );
+  const key = crypto.randomUUID();
+  const copy = {
+    text: "Oʻzbekiston",
+    topic: "New",
+    options: ["C", "A", "B"],
+    correct: [0, 1],
+  };
+  const warning = await save(key, copy);
+  assert.equal(warning.status, 409);
+  const data = await warning.json();
+  assert.equal(data.code, "BANK_COPY");
+  assert.equal(data.identical, true);
+  assert.equal(data.sameAnswer, true);
+  assert.equal(data.question.id, first.id);
+  const accepted = { ...copy, copyConsent: data.token };
+  assert.equal((await save(crypto.randomUUID(), accepted)).status, 409);
+  assert.equal(
+    (await save(key, { ...accepted, topic: "changed" })).status,
+    409,
+  );
+  assert.equal((await bank()).length, 1);
+  const path = "answerKeys/" + first.id;
+  db.put(path, {
+    ...db.get(path).fields,
+    correct: {
+      arrayValue: { values: [{ stringValue: "a" }, { stringValue: "b" }] },
+    },
+  });
+  const next = await save(key, accepted);
+  assert.equal(next.status, 409);
+  const review = await next.json();
+  assert.equal(review.sameAnswer, false);
+  const created = await ok(
+    await save(key, { ...copy, copyConsent: review.token }),
+  );
+  assert.notEqual(created.id, first.id);
+  assert.equal((await ok(await save(key, copy))).id, created.id);
+  assert.equal((await bank()).length, 2);
+  assert.equal((await save(crypto.randomUUID(), copy, "other")).status, 201);
+});
+
+test("an edit excludes itself and cannot reuse consent after a concurrent edit", async (t) => {
+  mockFirestore(t);
+  const { id } = await ok(
+    await save(crypto.randomUUID(), { text: "original" }),
+  );
+  const [before] = await bank();
+  await ok(await save(crypto.randomUUID()));
+  const edit = (fields) => {
+    const r = req(id, { ...body, ...fields }, "PUT");
+    r.headers.set("X-Question-Revision", before.revision);
+    return createQuestion(r, env, "owner");
+  };
+  const attempt = await edit({});
+  assert.equal(attempt.status, 409);
+  const { token, question } = await attempt.json();
+  assert.notEqual(question.id, id);
+  await ok(await edit({ text: "original", topic: "updated" }));
+  assert.equal((await edit({ copyConsent: token })).status, 409);
+  assert.equal((await bank()).find((q) => q.id === id).topic, "updated");
+});
+
+test("a legacy candidate is verified by owner and content without rewriting draft revisions", async (t) => {
+  const db = mockFirestore(t);
+  const { id } = await ok(await save(crypto.randomUUID()));
+  const old = db.get("questions/" + id);
+  delete old.fields.copyExact;
+  delete old.fields.copyStem;
+  const before = structuredClone(old);
+  const exact = await save(crypto.randomUUID());
+  assert.equal(exact.status, 409);
+  assert.equal((await exact.json()).identical, true);
+  const warning = await save(crypto.randomUUID(), { text: "Ｑ", copyHint: id });
+  assert.equal(warning.status, 409);
+  assert.equal((await warning.json()).identical, true);
+  assert.equal(
+    (await save(crypto.randomUUID(), { text: "Other", copyHint: id })).status,
+    201,
+  );
+  assert.deepEqual(old, before);
+});
+
+test("lookalike choices are rejected, emoji, notation and case stay distinct", async (t) => {
+  mockFirestore(t);
+  for (const pair of [
+    ["Toshkent", "Toshkent\ufe0f"],
+    ["G‘isht", "G'isht"],
+    ["4", "4\ufe0f"],
+    ["A", "A\u034f"],
+  ]) {
+    assert.equal(
+      (await save(crypto.randomUUID(), { options: [...pair, "C"] })).status,
+      400,
+    );
+  }
+  for (const [i, pair] of [
+    ["❤", "❤️"],
+    ["x²", "x2"],
+    ["X", "x"],
+    ["1️⃣", "1"],
+    ["漢", "漢\ufe00"],
+  ].entries()) {
+    await ok(
+      await save(crypto.randomUUID(), {
+        text: "Test " + i,
+        options: [...pair, "C"],
+      }),
+    );
+  }
+});
+
+test("a bank lookup failure cannot silently create a copy", async (t) => {
+  mockFirestore(t);
+  const send = globalThis.fetch;
+  const mock = t.mock.method(globalThis, "fetch", (url, init) =>
+    url.endsWith(":runQuery") ? Response.json([]) : send(url, init),
+  );
+  assert.equal((await save(crypto.randomUUID())).status, 503);
+  mock.mock.restore();
+  assert.deepEqual(await bank(), []);
+});
+
+test("saving and refreshing one question does not scan the bank or expose another owner", async (t) => {
+  const db = mockFirestore(t);
+  const { id } = await ok(await save(crypto.randomUUID()));
+  const { bankKeys } = await import("../worker/bankCopies.ts");
+  for (let i = 1; i < 1000; i++) {
+    const other = crypto.randomUUID();
+    db.put("questions/" + other, {
+      ...db.get("questions/" + id).fields,
+      text: { stringValue: "Other " + i },
+      ...(await bankKeys("owner", "Other " + i, body.options)),
+    });
+    db.put("answerKeys/" + other, db.get("answerKeys/" + id).fields);
+  }
+  const send = globalThis.fetch;
+  const queries = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    const query = JSON.parse(init.body).structuredQuery;
+    if (
+      query &&
+      ["questions", "answerKeys"].includes(query.from[0].collectionId)
+    )
+      queries.push(query);
+    return send(url, init);
+  });
+  const result = await ok(await save(crypto.randomUUID(), { text: "Unique" }));
+  assert.ok(queries.length > 0 && queries.length <= 3);
+  for (const q of queries) assert.equal(q.limit, 2);
+  const count = queries.length;
+  const saved = await ok(await listQuestions(env, "owner", true, result.id));
+  assert.deepEqual(
+    saved.questions.map((q) => q.id),
+    [result.id],
+  );
+  assert.ok(saved.snapshot);
+  assert.equal(
+    (await listQuestions(env, "other", true, result.id)).status,
+    404,
+  );
+  assert.equal(queries.length, count);
+  const match = await save(crypto.randomUUID(), { text: "OTHER 999?" });
+  assert.equal(match.status, 409);
+  const warning = await match.json();
+  assert.equal(warning.identical, false);
+  assert.equal(warning.question.text, "Other 999");
+});
+
+test("consent cannot create an orphan copy after the reviewed question is deleted", async (t) => {
+  mockFirestore(t);
+  const { id } = await ok(await save(crypto.randomUUID()));
+  const key = crypto.randomUUID();
+  const { token } = await (await save(key)).json();
+  assert.ok(token);
+  const remove = req(id, undefined, "DELETE");
+  remove.headers.set("X-Question-Revision", (await bank())[0].revision);
+  await ok(await deleteQuestion(remove, env, "owner"));
+  const result = await save(key, { copyConsent: token });
+  assert.equal(result.status, 409);
+  assert.equal((await result.json()).code, "COPY_CHANGED");
+  assert.deepEqual(await bank(), []);
+});
 
 test("a lost reply and overlapping retries leave one unchanged question and key", async (t) => {
   const db = mockFirestore(t);
@@ -51,7 +239,14 @@ test("concurrent first saves agree on one ID, fresh requests and other owners re
   const ids = await Promise.all(results.map(async (r) => (await ok(r)).id));
   assert.equal(new Set(ids).size, 1);
   assert.notEqual((await ok(await save(key, {}, "other"))).id, ids[0]);
-  assert.notEqual((await ok(await save(crypto.randomUUID()))).id, ids[0]);
+  assert.notEqual(
+    (
+      await ok(
+        await saveReviewedQuestion(newQuestionRequest(body), env, "owner"),
+      )
+    ).id,
+    ids[0],
+  );
   assert.equal((await bank()).length, 2);
   assert.equal((await bank("other")).length, 1);
 });
@@ -91,7 +286,13 @@ test("create and edit reject invisible or overlong content without changing the 
     options: ["👩‍🏫", "A\u0301", "x".repeat(300)],
   };
   await ok(await edit(valid));
-  await ok(await save(crypto.randomUUID(), valid));
+  await ok(
+    await saveReviewedQuestion(
+      newQuestionRequest({ ...body, ...valid }),
+      env,
+      "owner",
+    ),
+  );
   const items = await bank();
   assert.equal(items.length, 2);
   for (const q of items) {
@@ -247,7 +448,16 @@ test("reload reuses only the teacher's pending ID and a late reply cannot clear 
     reload.creationRequest("question:Owner", true).requestId,
     next.requestId,
   );
-  assert.equal((await save(next.requestId)).status, 201);
+  assert.equal(
+    (
+      await saveReviewedQuestion(
+        newQuestionRequest(body, next.requestId),
+        env,
+        "owner",
+      )
+    ).status,
+    201,
+  );
   assert.equal((await bank()).length, 2);
 });
 

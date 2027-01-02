@@ -33,6 +33,28 @@ export function newQuestionRequest(body, requestId = crypto.randomUUID()) {
   request.headers.set("X-Question-Request", requestId);
   return request;
 }
+// Fixture builders explicitly opt into creating a second bank record.
+export async function saveReviewedQuestion(request, env, teacher) {
+  const original = request.clone();
+  const response = await createQuestion(request, env, teacher);
+  if (response.status !== 409) return response;
+  const warning = await response.clone().json();
+  if (warning.code !== "BANK_COPY") return response;
+  assert.ok(warning.token);
+  return createQuestion(
+    new Request(original.url, {
+      method: original.method,
+      headers: original.headers,
+      body: JSON.stringify({
+        ...(await original.json()),
+        copyConsent: warning.token,
+      }),
+    }),
+    env,
+    teacher,
+  );
+}
+
 export function newDraftRequest(body, requestId = crypto.randomUUID()) {
   const request = req("", body);
   request.headers.set("X-Draft-Request", requestId);
@@ -68,6 +90,8 @@ export async function reviewedRequest(id, revision, teacher) {
   const publish = req(id);
   publish.headers.set("X-Draft-Revision", revision);
   publish.headers.set("X-Publish-Revision", details.revision);
+  if (details.duplicates?.length)
+    publish.headers.set("X-Confirm-Duplicates", "1");
   return publish;
 }
 

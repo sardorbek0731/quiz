@@ -227,6 +227,7 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
     test: Test,
     method: "GET" | "POST" | "DELETE",
     confirmation?: string,
+    copies = false,
   ) {
     if (
       busy ||
@@ -248,6 +249,7 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
         headers: {
           "X-Draft-Revision": test.revision,
           ...(confirmation && { "X-Publish-Revision": confirmation }),
+          ...(copies && { "X-Confirm-Duplicates": "1" }),
         },
       });
       if (preview || !response.ok) {
@@ -303,6 +305,7 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
       )}
       {notice && (
         <PublishDialog
+          key={notice.review.revision}
           review={notice.review}
           details={identify(notice.test.id, notice.review)}
           resultLabel={resultLabels[notice.review.results]}
@@ -311,9 +314,9 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
             setForm(notice.test.id);
             setNotice(null);
           }}
-          onPublish={() => {
+          onPublish={(copies) => {
             setNotice(null);
-            void act(notice.test, "POST", notice.review.revision);
+            void act(notice.test, "POST", notice.review.revision, copies);
           }}
         />
       )}

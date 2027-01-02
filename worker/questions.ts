@@ -1,3 +1,10 @@
+import { questionText } from "../src/shared/questionCopies.ts";
+import {
+  bankKeys,
+  bankCopyReview,
+  optionId,
+  type ExpectedQuestion,
+} from "./bankCopies";
 import { keyPolicy, multipleHint } from "../src/shared/keyPolicy.ts";
 import { hasVisibleText } from "../src/shared/identity.ts";
 import type { ServiceEnv } from "./google";
@@ -15,7 +22,6 @@ import {
   bankHistory,
   digest,
   questionPrint,
-  questionText,
   usageTests,
   usagePath,
   questionsOf,
@@ -30,7 +36,6 @@ import { testWrites } from "./releaseRounds";
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 const text = (value: string) => ({ stringValue: value });
-const optionId = (index: number) => "abcdef"[index];
 
 export function questionContentError(
   question: string,
@@ -198,14 +203,6 @@ export async function deleteQuestion(
   return state instanceof Response ? state : deletionUnknown();
 }
 
-type ExpectedQuestion = {
-  topic: string;
-  text: string;
-  type: string;
-  options: string[];
-  correct: string[];
-};
-
 function compareQuestion(
   actual: ReturnType<typeof questionDetails>,
   expected: ExpectedQuestion,
@@ -232,12 +229,15 @@ async function confirmCreation(
   teacherId: string,
   target: { id: string; questionPath: string; keyPath: string },
   expected: ExpectedQuestion,
+  pair?: DocumentRow[],
 ) {
-  const documents = [target.questionPath, target.keyPath];
-  const rows = await firestore(env, "batchGet", { documents })
-    .then(firestoreRows<DocumentRow>)
-    .catch(() => []);
-  const pair = orderedDocuments(documents, rows);
+  if (!pair) {
+    const documents = [target.questionPath, target.keyPath];
+    const rows = await firestore(env, "batchGet", { documents })
+      .then(firestoreRows<DocumentRow>)
+      .catch(() => []);
+    pair = orderedDocuments(documents, rows);
+  }
   const question = pair?.[0].found;
   const key = pair?.[1].found;
   if (question?.fields?.removedBy?.stringValue === teacherId)
@@ -301,6 +301,7 @@ export async function createQuestion(
   const target = await writeTarget(request, env, teacherId);
   if (target instanceof Response) return target;
   const answers = correct.map(optionId);
+  const keys = await bankKeys(teacherId, question, options);
 
   const writes = [
     {
@@ -308,6 +309,7 @@ export async function createQuestion(
         name: target.questionPath,
         fields: {
           teacherId: text(teacherId),
+          ...keys,
           topic: text(topic),
           text: text(question),
           type: text(type),
@@ -336,23 +338,12 @@ export async function createQuestion(
     },
   ];
   const expected = { topic, text: question, type, options, correct: answers };
-  if (request.method === "POST") {
-    const response = await firestore(env, "commit", {
-      writes: writes.map((write) => ({
-        ...write,
-        currentDocument: { exists: false },
-      })),
-    }).catch(() => null);
-    if (!response?.ok) return confirmCreation(env, teacherId, target, expected);
-    return Response.json({ id: target.id }, { status: 201 });
-  }
-
-  // Even a key-only edit depends on the options read in this transaction.
-  const revision = request.headers.get("X-Question-Revision");
-  if (!revision) return conflict();
+  const creating = request.method === "POST";
+  const revision = creating ? null : request.headers.get("X-Question-Revision");
+  if (!creating && !revision) return conflict();
   const documents = [target.questionPath, target.keyPath];
   const unavailable = () =>
-    fail("Tahrir tasdiqlanmadi. Qayta tekshiring.", 503);
+    fail("Saqlash tasdiqlanmadi. Qayta tekshiring.", 503);
   let transaction: string | undefined;
   try {
     const rows = await firestoreRows<DocumentRow>(
@@ -366,35 +357,66 @@ export async function createQuestion(
     if (!pair || !transaction) return unavailable();
     const current = pair[0].found;
     const key = pair[1].found;
-    if (!current || current.fields?.removedBy?.stringValue)
-      return fail("Savol topilmadi yoki o‘chirilgan.", 404);
-    if (
-      !current.fields?.teacherId?.stringValue ||
-      (key && !key.fields?.teacherId?.stringValue) ||
-      !Number.isFinite(Date.parse(current.updateTime)) ||
-      (key && !Number.isFinite(Date.parse(key.updateTime)))
-    )
-      return unavailable();
-    if (
-      current.fields.teacherId.stringValue !== teacherId ||
-      (key && key.fields.teacherId.stringValue !== teacherId)
-    )
-      return fail("Savol topilmadi", 404);
+    // Resolve retries before considering other copies. A confirmed request
+    // always maps to the original ID, even if more copies were added later.
+    if (creating && (current || key))
+      return confirmCreation(env, teacherId, target, expected, pair);
+    let changes = writes;
+    if (!creating) {
+      if (!current || current.fields?.removedBy?.stringValue)
+        return fail("Savol topilmadi yoki o‘chirilgan.", 404);
+      if (
+        !current.fields?.teacherId?.stringValue ||
+        (key && !key.fields?.teacherId?.stringValue) ||
+        !Number.isFinite(Date.parse(current.updateTime)) ||
+        (key && !Number.isFinite(Date.parse(key.updateTime)))
+      )
+        return unavailable();
+      if (
+        current.fields.teacherId.stringValue !== teacherId ||
+        (key && key.fields.teacherId.stringValue !== teacherId)
+      )
+        return fail("Savol topilmadi", 404);
 
-    const actual = questionDetails(current, key);
-    const { sameQuestion, sameKey } = compareQuestion(actual, expected);
-    if (sameQuestion && sameKey)
-      return Response.json({ id: target.id, resumed: true });
-    if (actual.revision !== revision) return conflict();
-    if (request.headers.get("X-Check-Only") === "1")
-      return fail("Tahrir hali tasdiqlanmadi. Qayta saqlashingiz mumkin.", 503);
+      const actual = questionDetails(current, key);
+      const { sameQuestion, sameKey } = compareQuestion(actual, expected);
+      if (sameQuestion && sameKey)
+        return Response.json({ id: target.id, resumed: true });
+      if (actual.revision !== revision) return conflict();
+      if (request.headers.get("X-Check-Only") === "1")
+        return fail(
+          "Tahrir hali tasdiqlanmadi. Qayta saqlashingiz mumkin.",
+          503,
+        );
+      changes = writes.filter((_, i) => (i === 0 ? !sameQuestion : !sameKey));
+    }
+    const warning = await bankCopyReview(
+      env,
+      teacherId,
+      transaction,
+      target.id,
+      expected,
+      keys,
+      revision,
+      body?.copyHint,
+      body?.copyConsent,
+    );
+    if (warning) return warning;
     const response = await firestore(env, "commit", {
       transaction,
-      writes: writes.filter((_, i) => (i === 0 ? !sameQuestion : !sameKey)),
-    });
+      writes: creating
+        ? changes.map((write) => ({
+            ...write,
+            currentDocument: { exists: false },
+          }))
+        : changes,
+    }).catch(() => null);
+    if (!response?.ok && creating)
+      return confirmCreation(env, teacherId, target, expected);
+    if (!response) return unavailable();
     if (!response.ok) return writeError(response, "Savol saqlanmadi");
     transaction = undefined;
-    return Response.json({ id: target.id });
+    return Response.json({ id: target.id }, { status: creating ? 201 : 200 });
   } catch {
     return unavailable();
   } finally {
@@ -453,7 +475,10 @@ export async function listQuestions(
   env: Database,
   teacherId: string,
   summary = false,
+  saved: string | null = null,
 ) {
+  if (saved !== null && (!summary || !isId(saved)))
+    return fail("Savol ID sini tekshiring.");
   const scope = summary ? await bankTime(env, teacherId) : undefined;
   async function query(collectionId: string) {
     const response = await firestore(env, "runQuery", {
@@ -483,10 +508,25 @@ export async function listQuestions(
     );
   }
 
-  const [questions, keys] = await Promise.all([
-    query("questions"),
-    query("answerKeys"),
-  ]);
+  async function selected(id: string) {
+    const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+    const documents = [root + "/questions/" + id, root + "/answerKeys/" + id];
+    const rows = await firestoreRows<DocumentRow>(
+      await firestore(env, "batchGet", { ...scope, documents }),
+    );
+    const pair = orderedDocuments(documents, rows);
+    if (!pair) throw Error("Savol to‘liq olinmadi.");
+    return pair.map(({ found }) =>
+      found?.fields.teacherId?.stringValue === teacherId
+        ? [{ id, fields: found.fields, updateTime: found.updateTime }]
+        : [],
+    );
+  }
+  const [questions, keys] = saved
+    ? await selected(saved)
+    : await Promise.all([query("questions"), query("answerKeys")]);
+  if (saved && (!questions.length || !keys.length))
+    return fail("Savol yoki kalit topilmadi.", 404);
   const keysById = new Map(keys.map((key) => [key.id, key]));
   const identities = await Promise.all(
     questions.map(async ({ id, fields, updateTime }) => {

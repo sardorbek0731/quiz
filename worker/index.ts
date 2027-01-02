@@ -143,7 +143,12 @@ async function route(
         return checkQuestionDeletion(request, env, teacher.uid);
       if (params.has("history"))
         return questionHistory(request, env, teacher.uid);
-      return listQuestions(env, teacher.uid, params.get("summary") === "1");
+      return listQuestions(
+        env,
+        teacher.uid,
+        params.get("summary") === "1",
+        params.get("saved"),
+      );
     }
     if (
       request.method === "POST" &&

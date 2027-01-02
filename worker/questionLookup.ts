@@ -1,3 +1,4 @@
+import { printVersion } from "../src/shared/questionCopies.ts";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import { firestore, firestoreRows, queryRows, type ReadScope } from "./groups";
@@ -9,7 +10,7 @@ import {
 
 type Database = Env & ServiceEnv;
 type Identity = { id: string; print?: string };
-const marker = "lookup:v3:1";
+const marker = "lookup:" + printVersion + "1";
 const text = (stringValue: string) => ({ stringValue });
 const from = [{ collectionId: "tests" }];
 const filter = (fieldPath: string, op: string, value: Fields[string]) => ({

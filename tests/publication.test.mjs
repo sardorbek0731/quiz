@@ -4,6 +4,7 @@ import { env } from "./firestore.mjs";
 import {
   newDraftRequest,
   newQuestionRequest,
+  saveReviewedQuestion,
   setup,
   req,
   ok,
@@ -28,10 +29,11 @@ async function fixture(t) {
     r.headers.set("X-Draft-Revision", revision);
     return handleTest(r, env, teacher);
   };
-  const confirm = (token, revision = testDoc().updateTime) => {
+  const confirm = (token, revision = testDoc().updateTime, copies = false) => {
     const r = req(id);
     r.headers.set("X-Draft-Revision", revision);
     if (token) r.headers.set("X-Publish-Revision", token);
+    if (copies) r.headers.set("X-Confirm-Duplicates", "1");
     return handleTest(r, env, teacher);
   };
   const intact = () => {
@@ -42,20 +44,21 @@ async function fixture(t) {
   const add = async (text, options, correct, type = "single") =>
     (
       await ok(
-        await createQuestion(
+        await saveReviewedQuestion(
           newQuestionRequest({ topic: "Other", text, options, correct, type }),
           env,
           teacher,
         ),
       )
     ).id;
-  const select = async (questionIds) => {
+  const select = async (questionIds, testKind = draft.testKind) => {
     const bank = await ok(await listQuestions(env, teacher));
     return createTest(
       req(
         id,
         {
           ...draft,
+          testKind,
           revision: testDoc().updateTime,
           questionIds,
           questionVersions: Object.fromEntries(
@@ -80,6 +83,65 @@ async function fixture(t) {
     select,
   };
 }
+
+test("bank, draft and frozen history agree across accent, exponent, apostrophe and order variants", async () => {
+  const { copyGroups } = await import("../src/shared/questionCopies.ts");
+  const { questionPrint } = await import("../worker/questionUsage.ts");
+  const print = (q) =>
+    questionPrint(
+      {
+        text: str(q.text),
+        options: {
+          arrayValue: {
+            values: q.options.map((t) => ({
+              mapValue: { fields: { text: str(t) } },
+            })),
+          },
+        },
+      },
+      "snapshot",
+    );
+  const options = ["G'isht", "X", "x", "A\u0301", "2²", "22"];
+  const base = {
+    number: 1,
+    text: "O'zbekiston?",
+    options,
+    answers: ["G'isht", "X"],
+  };
+  const original = await print(base);
+  assert.ok(original);
+  for (const a of ["'", "‘", "’", "ʻ", "ʼ"]) {
+    for (const mark of [
+      "",
+      "\ufe0f",
+      "\u200b",
+      "\u200c",
+      "\u200d\ufe0f",
+      "\ufe0f\u200d",
+      "\u2066",
+    ]) {
+      for (let i = 0; i < options.length; i++) {
+        const rotated = options
+          .slice(i)
+          .concat(options.slice(0, i))
+          .map((x) => x.replace("'", a) + mark);
+        const copy = {
+          number: 2,
+          text: "O" + a + "zbekiston?" + mark,
+          options: rotated,
+          answers: ["X", "G" + a + "isht"],
+        };
+        assert.equal(await print(copy), original);
+        assert.deepEqual(copyGroups([base, copy]).duplicates, [[1, 2]]);
+        assert.deepEqual(
+          copyGroups([base, { ...copy, answers: ["x", "G" + a + "isht"] }])
+            .conflicts,
+          [[1, 2]],
+        );
+      }
+    }
+  }
+});
 
 test("unusable legacy bank text stays editable but cannot be published", async (t) => {
   const f = await fixture(t);
@@ -242,6 +304,73 @@ test("a changed key cannot be confirmed with the preceding review", async (t) =>
   f.intact();
 });
 
+test("apostrophes and stray variation selectors cannot hide conflicting keys", async (t) => {
+  const f = await fixture(t);
+  const a = await f.add("O'zbekiston?", ["Toshkent", "Samarqand"], [0]);
+  const b = await f.add(
+    "O‘zbekiston?\ufe0f",
+    ["Samarqand", "Toshkent\ufe0f"],
+    [0],
+  );
+  for (const kind of ["practice", "control"]) {
+    await ok(await f.select([a, b], kind));
+    const result = await f.reviewDraft();
+    assert.equal(result.status, 409);
+    assert.match((await result.json()).error, /1- va 2-savollar/);
+    assert.equal((await f.confirm("wrong", undefined, true)).status, 409);
+    f.intact();
+  }
+});
+
+test("near matches group only one representative per actual duplicate set", async (t) => {
+  const f = await fixture(t);
+  const a = await f.add("Bog‘", ["C", "D"], [0]);
+  const b = await f.add("Bog'", ["D", "C"], [1]);
+  const c = await f.add("bogʻ?", ["C", "E"], [1]);
+  await ok(await f.select([a, b, c]));
+  const review = await ok(await f.reviewDraft());
+  assert.deepEqual(review.duplicates, [[1, 2]]);
+  assert.deepEqual(review.similar, [[1, 3]]);
+});
+
+test("practice copies keep their own points after normal publication review", async (t) => {
+  const f = await fixture(t);
+  const b = await f.add("Q\ufe0f", ["B", "A"], [0]);
+  await ok(await f.select([f.q, b], "practice"));
+  const review = await ok(await f.reviewDraft());
+  assert.deepEqual(review.duplicates, [[1, 2]]);
+  assert.deepEqual(review.similar, []);
+  assert.equal((await f.confirm()).status, 409);
+  await ok(await f.confirm(review.revision));
+  f.at("10:10");
+  await ok(await f.start(f.id));
+  assert.equal((await ok(await f.finish(f.id))).total, 2);
+});
+
+test("similar wording warns without linking independent grading keys", async (t) => {
+  const { handleKey } = await import("../worker/answerKey.ts");
+  const f = await fixture(t);
+  const b = await f.add("q?", ["A", "B"], [0]);
+  const c = await f.add("Q", ["A", "C"], [1]);
+  await ok(await f.select([f.q, b, c]));
+  const review = await ok(await f.reviewDraft());
+  assert.deepEqual(review.similar, [[1, 2, 3]]);
+  assert.deepEqual(review.duplicates, []);
+  await ok(await f.confirm(review.revision));
+  f.at("11:01");
+  const key = async (body) =>
+    ok(await handleKey(req(f.id, body, body ? "POST" : "GET"), env, teacher));
+  const job = await key({
+    action: "preview",
+    questionId: f.q,
+    correct: ["a"],
+    revision: (await key()).revision,
+    reason: "Correction",
+  });
+  const ready = await key({ action: "advance", jobId: job.id });
+  assert.deepEqual(ready.copies, []);
+});
+
 test("reordered equivalent choices warn once and keep all question positions after confirmation", async (t) => {
   const f = await fixture(t);
   const copy = await f.add(" Ｑ ", ["Ｂ", "A"], [0]);
@@ -252,7 +381,9 @@ test("reordered equivalent choices warn once and keep all question positions aft
   assert.deepEqual(review.duplicates, [[1, 3, 4]]);
   assert.equal((await f.confirm()).status, 409);
   f.intact();
-  await ok(await f.confirm(review.revision));
+  assert.equal((await f.confirm(review.revision)).status, 409);
+  f.intact();
+  await ok(await f.confirm(review.revision, undefined, true));
   f.at("10:10");
   const attempt = await ok(await f.start(f.id));
   assert.equal(attempt.questions.length, 4);
@@ -441,7 +572,7 @@ test("previous disclosure and duplicates appear in the same review", async (t) =
   assert.deepEqual(review.sources[0].numbers, [1, 2]);
   assert.equal(review.sources[0].testId, source);
   f.intact();
-  await ok(await f.confirm(review.revision));
+  await ok(await f.confirm(review.revision, undefined, true));
   assert.ok(f.db.get("tests/" + f.id).fields.acceptedExposure);
 });
 

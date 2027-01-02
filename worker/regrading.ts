@@ -1,4 +1,4 @@
-import { questionText } from "./questionUsage";
+import { questionText } from "../src/shared/questionCopies.ts";
 import type { Env } from "./auth";
 import {
   attemptIdOf,

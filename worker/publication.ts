@@ -3,7 +3,8 @@ import type { Draft } from "./draft";
 import { gradingQuestion } from "./evaluation";
 import type { GradeDoc, GradeValue } from "./grades";
 import { questionContentError, questionVersion } from "./questions";
-import { questionPrint, questionText } from "./questionUsage";
+import { questionPrint } from "./questionUsage";
+import { copyGroups, type CopyInput } from "../src/shared/questionCopies.ts";
 
 // Tekshirilgan savollar va kalitlar aynan shu ko‘rinishda nashr qilinadi.
 export async function publicationContent(
@@ -16,7 +17,7 @@ export async function publicationContent(
   const allCorrect: number[] = [];
   const answers: Record<string, GradeValue> = {};
   const prints: Record<string, GradeValue> = {};
-  const seen = new Map<string, { numbers: number[]; answer: string }>();
+  const compared: CopyInput[] = [];
 
   for (const [index, id] of draft.questionIds.entries()) {
     const number = index + 1;
@@ -51,24 +52,23 @@ export async function publicationContent(
     const print = await questionPrint(fields);
     if (!print) return `${number}-savol matni va variantlarini tekshiring.`;
 
-    // Variant harflari almashishi mumkin. To‘g‘ri javoblarni matniga
-    // ko‘ra solishtiramiz, bir nechta javobning tartibi ahamiyatsiz.
-    const answer = JSON.stringify(
-      checked.correct.map((id) => questionText(checked.options.get(id))).sort(),
-    );
-    const match = seen.get(print);
-    if (match) {
-      if (match.answer !== answer)
-        return `${match.numbers[0]}- va ${number}-savollar bir xil, lekin to‘g‘ri javoblari farq qiladi. Kalitlarni tekshiring.`;
-      match.numbers.push(number);
-    } else seen.set(print, { numbers: [number], answer });
-
+    compared.push({
+      number,
+      text: checked.text,
+      options: [...checked.options.values()],
+      answers: checked.correct.map((id) => checked.options.get(id)!),
+    });
     prints[id] = { stringValue: print };
     questions.push({ mapValue: { fields } });
     answers[id] = key.fields.correct;
   }
-  const duplicates = [...seen.values()]
-    .filter((group) => group.numbers.length > 1)
-    .map((group) => group.numbers);
-  return { questions, answers, prints, duplicates, allCorrect };
+  const { duplicates, conflicts, similar } = copyGroups(compared);
+  if (conflicts.length) {
+    const numbers = conflicts[0];
+    return (
+      numbers.join("- va ") +
+      "-savollar bir xil, lekin to‘g‘ri javoblari farq qiladi. Kalitlarni tekshiring."
+    );
+  }
+  return { questions, answers, prints, duplicates, similar, allCorrect };
 }

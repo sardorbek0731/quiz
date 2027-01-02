@@ -8,6 +8,7 @@ import {
   iso,
   newDraftRequest,
   newQuestionRequest,
+  saveReviewedQuestion,
 } from "./quiz.mjs";
 const { createTest, handleTest } = await import("../worker/tests.ts");
 const { createQuestion, listQuestions } = await import(
@@ -69,7 +70,7 @@ async function fixture(t, kind = "control", mode = "full") {
       const current = (await bank()).find((q) => q.id === key);
       request.headers.set("X-Question-Revision", current.revision);
     }
-    const result = await ok(await createQuestion(request, env, teacher));
+    const result = await ok(await saveReviewedQuestion(request, env, teacher));
     const q = (await bank()).find((q) => q.id === result.id);
     return { questionIds: [q.id], questionVersions: { [q.id]: q.version } };
   };
@@ -348,7 +349,7 @@ test("direction marks in copied text and options cannot bypass current or v2 con
 test("question comparison preserves meaningful joiners, mathematical notation and scripts", async (t) => {
   await setup(t, "instant");
   const save = (text, options) =>
-    createQuestion(
+    saveReviewedQuestion(
       newQuestionRequest({
         topic: "T",
         text,
@@ -398,7 +399,7 @@ test("superscripts remain significant even with colliding legacy fingerprints", 
   }
   await ok(await f.open(first));
   const save = (text, options) =>
-    createQuestion(
+    saveReviewedQuestion(
       newQuestionRequest({
         topic: "T",
         text,
@@ -1095,6 +1096,41 @@ for (const collection of ["tests", "attempts", "permissions"]) {
   );
 }
 
+test("v3 history is compared from the frozen test even after an edit, before and after reindexing", async (t) => {
+  const f = await fixture(t);
+  const fields = f.fields();
+  const snapshot = structuredClone(f.db.get("testContent/" + f.id));
+  const key = structuredClone(f.db.get("testKeys/" + f.id));
+  const old = "v3:" + "a".repeat(64);
+  fields.questionPrints.mapValue.fields[f.qid] = str(old);
+  fields.questionLookupKeys.arrayValue.values = [
+    str("lookup:v3:1"),
+    str("id:" + f.qid),
+    str("print:" + old),
+  ];
+  await f.editQuestion("Changed in bank");
+  const copy = await f.editQuestion("Q\ufe0f", ["B", "A"], null, [0]);
+  const peer = await f.make({ ...future, ...copy });
+  const { prepareQuestionIndex } = await import("../worker/questions.ts");
+  const before = await ok(await listQuestions(env, teacher, true));
+  assert.equal(before.needsIndex, true);
+  assert.equal(
+    (await f.preview()).conflicts.some((c) => c.testId === peer),
+    true,
+  );
+  await ok(await prepareQuestionIndex(req(""), env, teacher));
+  assert.match(
+    f.fields().questionPrints.mapValue.fields[f.qid].stringValue,
+    /^v4:/,
+  );
+  assert.equal(
+    (await f.preview()).conflicts.some((c) => c.testId === peer),
+    true,
+  );
+  assert.deepEqual(f.db.get("testContent/" + f.id), snapshot);
+  assert.deepEqual(f.db.get("testKeys/" + f.id), key);
+});
+
 test("a truncated current print is rebuilt from the published copy, not the edited bank", async (t) => {
   const f = await fixture(t);
   const copy = await f.editQuestion("Q", ["B", "A"], null, [0]);
@@ -1103,7 +1139,7 @@ test("a truncated current print is rebuilt from the published copy, not the edit
   f.at("11:01");
   await ok(await f.open());
   await f.editQuestion("Changed after publication");
-  f.fields().questionPrints.mapValue.fields[f.qid] = str("v3:incomplete");
+  f.fields().questionPrints.mapValue.fields[f.qid] = str("v4:incomplete");
   const draft = await f.save({ ...future, ...copy });
   const row = (await f.bank()).find((q) => q.id === copy.questionIds[0]);
   assert.equal(row.usage.find((u) => u.testId === f.id)?.relation, "identical");
