@@ -146,6 +146,7 @@ export function DraftQuestions({
                 <strong>{question.topic}</strong> — {question.text}
                 {full && "usage" in question && (
                   <QuestionUsage
+                    refresh={refresh}
                     key={question.id + full.snapshot}
                     question={question}
                     snapshot={full.snapshot}
@@ -261,6 +262,7 @@ export function DraftQuestions({
             </button>{" "}
             <strong>{q.topic}</strong> — {q.text}
             <QuestionUsage
+              refresh={refresh}
               key={q.id + full.snapshot}
               question={q}
               snapshot={full.snapshot}

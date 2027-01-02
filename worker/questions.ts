@@ -562,7 +562,7 @@ export async function listQuestions(
       id,
       ...questionDetails(question, keysById.get(id)),
       usage: summary
-        ? history.summary(identities[i])
+        ? { ...history.summary(identities[i]), incomplete: tests.incomplete }
         : history.full(identities[i]),
     };
   });
@@ -738,7 +738,8 @@ export async function prepareQuestionIndex(
       const fields: GradeDoc["fields"] = {
         questionLookupKeys: questionLookupKeys(questions),
       };
-      if (!draft && ids.length && ids.some((q) => !q.print)) {
+      if (!draft && !ids.length) continue;
+      if (!draft && ids.some((q) => !q.print)) {
         fields.questionPrints = {
           mapValue: {
             fields: Object.fromEntries(

@@ -713,7 +713,10 @@ test("grant checks only its own group and the owner's disclosed tests", async (t
     const lookup = query.where.compositeFilter.filters[1].fieldFilter;
     assert.equal(lookup.op, "ARRAY_CONTAINS_ANY");
     assert.equal(lookup.field.fieldPath, "questionLookupKeys");
-    assert.equal(lookup.value.arrayValue.values.length, 2);
+    const terms = lookup.value.arrayValue.values.map((v) => v.stringValue);
+    assert.equal(terms.length, 2);
+    assert.match(terms[0], /^print:/);
+    assert.equal(terms[1], "backup:" + terms[0]);
     assert.deepEqual(query.orderBy, [
       { field: { fieldPath: "analysisOpenedAt" }, direction: "ASCENDING" },
     ]);
@@ -1206,7 +1209,17 @@ test("the bank keeps warnings immediately, loads 10 rows from one snapshot and n
   assert.equal(bank.incomplete, false);
   assert.equal(bank.needsIndex, false);
   const q = bank.questions.find((q) => q.id === copied);
-  assert.deepEqual(q.usage, { count: 23, exposed: 23, full: true });
+  assert.deepEqual(q.usage, {
+    count: 23,
+    exposed: 23,
+    full: true,
+    published: 12,
+    cancelled: 11,
+    draft: 0,
+    previous: 0,
+    uncertain: 0,
+    incomplete: false,
+  });
   assert.doesNotMatch(JSON.stringify(bank), /Past |PRIVATE/);
   f.db.snapshot(iso("11:00"));
   f.at("11:03");
@@ -1258,7 +1271,10 @@ test("history is marked incomplete if a lookup is interrupted or legacy content 
   assert.equal((await ok(await prepare())).skipped, 1);
   assert.equal(f.fields().questionLookupKeys, undefined);
   interruptStream(t, (_, collection) => collection === "tests");
-  assert.equal((await briefBank()).incomplete, true);
+  const interrupted = await briefBank();
+  assert.equal(interrupted.incomplete, true);
+  assert.equal(interrupted.questions[0].usage.incomplete, true);
+  assert.equal(interrupted.questions[0].usage.count, 0);
   assert.equal(
     (await historyPage(bank.questions[0], bank.snapshot)).status,
     503,
@@ -1490,4 +1506,72 @@ test("history rejects a changed key even if the selected question text still mat
   const fresh = await briefBank();
   const page = await ok(await historyPage(fresh.questions[0], fresh.snapshot));
   assert.equal(page.items[0].relation, "identical");
+});
+
+test("a missing content lookup term cannot hide a disclosed copy or bypass review", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.open());
+  const copy = await f.editQuestion("Q", ["B", "A"], null, [0]);
+  const id = copy.questionIds[0];
+  const keys = f.fields().questionLookupKeys.arrayValue;
+  keys.values = keys.values.filter((v) => !v.stringValue.startsWith("print:"));
+  const bank = await ok(await listQuestions(env, teacher, true, id));
+  const q = bank.questions[0];
+  assert.equal(q.usage.exposed, 1);
+  assert.equal(bank.needsIndex, true);
+  assert.equal(
+    (await ok(await historyPage(q, bank.snapshot))).items[0].relation,
+    "identical",
+  );
+  const draft = await f.save({ ...future, ...copy });
+  const review = await f.publish(draft);
+  assert.equal(review.status, 409);
+  assert.equal((await review.json()).code, "REUSED_QUESTIONS");
+  assert.equal((await ok(await prepare())).prepared, 1);
+  assert.equal((await briefBank()).needsIndex, false);
+});
+
+test("practice disclosures, previous content and draft links have separate counts", async (t) => {
+  const f = await fixture(t, "practice");
+  await ok(await f.open());
+  const changed = await f.editQuestion("Different");
+  await f.save({ ...future, ...changed });
+  const bank = await briefBank();
+  const q = bank.questions[0];
+  assert.deepEqual(q.usage, {
+    count: 2,
+    draft: 1,
+    published: 1,
+    cancelled: 0,
+    previous: 1,
+    exposed: 0,
+    full: false,
+    uncertain: 0,
+    incomplete: false,
+  });
+  const page = await ok(await historyPage(q, bank.snapshot));
+  assert.equal(page.items.find((i) => i.testId === f.id).kind, "practice");
+  delete f.fields().questionPrints;
+  f.db.put("testContent/" + f.id, {});
+  const partial = (await briefBank()).questions[0].usage;
+  assert.equal(partial.incomplete, true);
+  assert.equal(partial.uncertain, 1);
+  assert.equal(partial.previous, 0);
+  assert.equal(partial.exposed, 0);
+});
+
+test("a draft with a missing ID term stays discoverable and repairable", async (t) => {
+  const f = await fixture(t);
+  const different = await f.editQuestion("Other", ["X", "Y"], null);
+  const draft = await f.save({ ...future, ...different });
+  const keys = f.fields(draft).questionLookupKeys.arrayValue;
+  keys.values = keys.values.filter((v) => !v.stringValue.startsWith("id:"));
+  const bank = await briefBank();
+  assert.equal(bank.needsIndex, true);
+  assert.equal(
+    bank.questions.find((q) => q.id === different.questionIds[0]).usage.draft,
+    1,
+  );
+  assert.equal((await ok(await prepare())).prepared, 1);
+  assert.equal((await briefBank()).needsIndex, false);
 });

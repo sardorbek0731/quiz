@@ -559,6 +559,7 @@ export function QuestionBank() {
             <strong>{question.topic}:</strong> {question.text}{" "}
             {bank && (
               <QuestionUsage
+                refresh={refresh}
                 key={question.snapshot ?? bank.snapshot}
                 question={question}
                 snapshot={question.snapshot ?? bank.snapshot}

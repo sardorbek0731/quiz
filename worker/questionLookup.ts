@@ -10,7 +10,7 @@ import {
 
 type Database = Env & ServiceEnv;
 type Identity = { id: string; print?: string };
-const marker = "lookup:" + printVersion + "1";
+const marker = "lookup:" + printVersion + "2";
 const text = (stringValue: string) => ({ stringValue });
 const from = [{ collectionId: "tests" }];
 const filter = (fieldPath: string, op: string, value: Fields[string]) => ({
@@ -21,23 +21,50 @@ const and = (filters: unknown[]) =>
     ? filters[0]
     : { compositeFilter: { op: "AND", filters } };
 
-function terms(questions: Identity[]) {
+function terms(questions: Identity[], contentOnly = false) {
   return [
     ...new Set(
-      questions.flatMap(({ id, print }) =>
-        print ? ["id:" + id, "print:" + print] : ["id:" + id],
-      ),
+      questions.flatMap(({ id, print }) => {
+        if (!print) return ["id:" + id];
+        if (contentOnly) return ["print:" + print];
+        return ["id:" + id, "print:" + print];
+      }),
     ),
-  ];
+  ].flatMap((key) => [key, "backup:" + key]);
 }
 
+// Asosiy va zaxira kalit bir so‘rovda izlanadi. Bittasi yo‘qolsa ham
+// hujjat topiladi va asl ID hamda imzolar bilan tekshiriladi.
 // Belgini va kalitlarni bitta maydonga yozamiz. Qoralama faqat ID bo‘yicha topiladi.
 export function questionLookupKeys(questions: Identity[]) {
-  return { arrayValue: { values: [marker, ...terms(questions)].map(text) } };
+  return { arrayValue: { values: [...terms(questions), marker].map(text) } };
+}
+
+export function currentPrint(print?: string) {
+  return print?.startsWith(printVersion) &&
+    /^[a-f0-9]{64}$/.test(print.slice(printVersion.length))
+    ? print
+    : undefined;
 }
 
 export function hasLookup(fields: Fields) {
-  return list(fields.questionLookupKeys).some((v) => v.stringValue === marker);
+  const draft = fields.status?.stringValue === "draft";
+  const prints = fields.questionPrints?.mapValue?.fields;
+  const questions = list(fields.questionIds).map((v) => {
+    const id = v.stringValue ?? "";
+    return { id, print: draft ? undefined : prints?.[id]?.stringValue };
+  });
+  if (
+    (!draft && !questions.length) ||
+    questions.some((q) => !q.id || (!draft && !currentPrint(q.print)))
+  )
+    return false;
+  const expected = new Set([marker, ...terms(questions)]);
+  return (
+    list(fields.questionLookupKeys).every((v) =>
+      expected.delete(v.stringValue ?? ""),
+    ) && !expected.size
+  );
 }
 
 class MissingIndex extends Error {}
@@ -90,6 +117,7 @@ async function covered(env: Database, scope: ReadScope, owner: unknown) {
 
 type Window = { after?: string; limit: number };
 export type Search = {
+  contentOnly?: boolean;
   questions?: Identity[];
   disclosed?: boolean;
   page?: Window;
@@ -150,7 +178,9 @@ export async function findTests(
       throw new Error("Test egasi mos emas.");
     return docs;
   }
-  const keys = terms(search.questions ?? []);
+  const keys = terms(search.questions ?? [], search.contentOnly);
+  if ((keys.length || search.summary) && !fields.includes("questionLookupKeys"))
+    fields = [...fields, "questionLookupKeys"];
   let complete: boolean | undefined;
   if (scope && (keys.length || search.summary)) {
     try {
@@ -166,7 +196,11 @@ export async function findTests(
           );
           for (const doc of docs) matches.set(doc.name, doc);
         }
-        return { docs: [...matches.values()], needsIndex: false };
+        const docs = [...matches.values()];
+        if (docs.every((d) => hasLookup(d.fields)))
+          return { docs, needsIndex: false };
+        // Noto‘g‘ri kalit sahifadagi haqiqiy natijani siqib chiqargan bo‘lishi mumkin.
+        complete = false;
       }
     } catch (error) {
       if (!(error instanceof MissingIndex)) throw error;
@@ -179,15 +213,12 @@ export async function findTests(
       if (!(error instanceof MissingIndex)) throw error;
     }
   }
-  if (search.summary && complete === undefined)
-    fields.push("questionLookupKeys");
+
   const docs = await query(undefined, false, search.maintenance);
   return {
     docs,
     needsIndex:
       complete === false ||
-      (search.summary &&
-        complete === undefined &&
-        docs.some((d) => !hasLookup(d.fields))),
+      (search.summary && docs.some((d) => !hasLookup(d.fields))),
   };
 }

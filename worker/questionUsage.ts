@@ -9,7 +9,7 @@ import {
   type GradeFields as Fields,
 } from "./grades";
 import { analysisModeOf } from "./analysisPolicy";
-import { findTests, type Search } from "./questionLookup";
+import { currentPrint, findTests, type Search } from "./questionLookup";
 import { effectiveTest } from "./releaseRounds";
 
 type Database = Env & ServiceEnv;
@@ -68,11 +68,7 @@ export function questionsOf(fields: Fields): Question[] {
     return {
       id,
       version: versions?.[id]?.stringValue,
-      print:
-        print?.startsWith(printVersion) &&
-        /^[a-f0-9]{64}$/.test(print.slice(printVersion.length))
-          ? print
-          : undefined,
+      print: currentPrint(print),
     };
   });
 }
@@ -107,7 +103,7 @@ function indexOf(questions: Question[]) {
     if (q.print && prints.has(q.print)) return "identical";
     if (!other) return;
     if (other.print && q.print) return "different";
-    return other.version && q.version ? "different" : "unknown";
+    return "unknown";
   }
   return { byId, prints, match };
 }
@@ -190,7 +186,9 @@ export async function usageTests(
     teacherId,
     scope,
     fields,
-    { ...search, summary },
+    // Tahlilda faqat bir xil mazmundagi nashrlar kerak. Tarixda esa
+    // ID orqali qoralama va mazmuni o‘zgargan nusxalarni ham topamiz.
+    { ...search, summary, contentOnly: include !== "history" },
   );
   const docs = found.filter((d) => include === "history" || include(d));
   let incomplete = false;
@@ -304,14 +302,36 @@ export function bankHistory(tests: UsageTest[]) {
       })),
     summary(question: Question) {
       const found = matches(question);
+      let draft = 0,
+        cancelled = 0,
+        published = 0,
+        previous = 0,
+        uncertain = 0;
       let exposed = 0,
         full = false;
-      for (const t of found)
-        if (t.openedAt && t.index.match(question) !== "different") {
+      for (const t of found) {
+        if (t.status === "draft") draft++;
+        else if (t.status === "cancelled") cancelled++;
+        else if (t.status === "published") published++;
+        const relation = t.index.match(question);
+        if (relation === "different") previous++;
+        else if (relation === "unknown") {
+          if (t.openedAt) uncertain++;
+        } else if (t.openedAt) {
           exposed++;
           if (t.mode === "full") full = true;
         }
-      return { count: found.size, exposed, full };
+      }
+      return {
+        count: found.size,
+        exposed,
+        full,
+        draft,
+        published,
+        cancelled,
+        previous,
+        uncertain,
+      };
     },
   };
 }
