@@ -13,7 +13,7 @@
 | 1 | **6.3–6.9** · Savollar banki | Kalit, tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
 | 2 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
 | 3 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
-| 4 | **12–13** · Qo‘shimcha imkoniyatlar va dizayn | Ustuvorlikni sinfdagi ehtiyoj belgilaydi. Testni bajarishga xalaqit beradigan qulaylik muammolari 11 da hal qilinadi. |
+| 4 | **12–13** · Qo‘shimcha imkoniyatlar, [yangi nom, logo va sahifalar](#dizayn) | Ustuvorlikni sinfdagi ehtiyoj belgilaydi. Testni bajarishga xalaqit beradigan qulaylik muammolari 11 da hal qilinadi. |
 
 Bosqich raqami vazifani bildiradi. Bajarish navbati muammoning ta’siriga qarab o‘zgarishi mumkin. **Kodda bor** — mavjud qoidani saqlaymiz. **Xato** — mahalliy sinovda takrorlandi. **Tekshirish** — dalil yetishmaydi. **Qaror** — mahsulot qoidasini avval kelishamiz.
 
@@ -209,8 +209,20 @@ Quyidagilar tavsiya etilgan qabul shartlari. Har biriga tekshirilgan versiya, mu
 | **12.5–12.7** | Boshqa guruhga nusxalash faqat yangi qoralama yaratadi. Urinish, ruxsat va baho ko‘chmaydi. Guruhga qo‘shimcha vaqt berishdan oldin shaxsiy muddat bilan munosabatini kelishish. Mavzu filtri 6.8 da tayyor bo‘lsa shu band yopiladi. |
 | **12.8–12.9** | O‘qituvchi statistikasi va o‘quvchi rivojlanishi. Qatnashmagan, chiqarilgan, qayta uringan va qayta baholanganlar qanday sanalishini avval belgilash. |
 | **12.10–12.11** | Talab va 9.13 o‘lchovidan keyin obuna, muddat va to‘lovlar haqida qaror. Faol test paytida muddat tugashini oldindan hal qilish. |
-| **13.1–13.5** | Yagona dizayn, kirish va ro‘yxatdan o‘tish, administrator, o‘qituvchi va o‘quvchi panellari. Har rolda eng ko‘p bajariladigan ishni qisqartirish. |
-| **13.6–13.10** | Test, natija va tahlil ekranlari, mobil moslashuv, xato, bildirishnoma va yuklanish holatlari. Yakunda haqiqiy foydalanuvchi yordamsiz testni yaratishi, topshirishi va bahosini tushunishini kuzatish. |
+
+<a id="dizayn"></a>
+### 13 · Loyiha nomi, logo va interfeys
+
+Asosiy ishlar va 11-bosqichdagi sinovlar tugagach, quyidagi uch ishni bajaramiz.
+
+- [ ] **Loyiha nomini o‘zgartirish.** Qisqa, talaffuzi oson va esda qoladigan nom tanlash. Tasdiqlangan nomni kirish ekranida, sahifa sarlavhalarida va barcha panellarda bir xil qo‘llash.
+- [ ] **Logo yaratish.** Yangi nomga mos original logo va brauzer yorlig‘i uchun kichik belgi tayyorlash. Telefonda ham, kompyuterda ham aniq ko‘rinishini tekshirish.
+- [ ] **UI’ni alohida sahifalarga ajratish.** Har bir rolning asosiy vazifalariga alohida URL berish. Havolani bevosita ochish, sahifani yangilash va ortga qaytishda rol cheklovlari saqlanishini tekshirish. Faol testda taymer va javoblar saqlanishini qayta sinash.
+
+| Band | Rejalashtirilgan ish |
+|---|---|
+| **13.1–13.5** | Yagona ranglar va shriftlarni tanlash. Kirish va ro‘yxatdan o‘tish sahifalarini yangilash. Administrator uchun foydalanuvchilar va tiklash so‘rovlarini, o‘qituvchi uchun guruhlar, savollar banki, testlar va hisobotlarni, o‘quvchi uchun guruhlar, testlar va natijalarni alohida sahifalarda tashkil qilish. |
+| **13.6–13.10** | Test ishlash, natija va tahlil sahifalarini telefonga moslash. Xato, bildirishnoma va yuklanish holatlarini ko‘rsatish. O‘qituvchi yordamsiz test yarata olishini, o‘quvchi esa testni topshirib, bahosini tushuna olishini kuzatish. |
 
 <a id="yangilash"></a>
 ## Hujjatni qanday dolzarb saqlaymiz
