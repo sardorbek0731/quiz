@@ -1,4 +1,5 @@
 import { questionText } from "../src/shared/questionCopies.ts";
+import { coverage, searchFields, searchPage } from "./bankSearch";
 import {
   bankKeys,
   bankCopyReview,
@@ -114,7 +115,7 @@ async function deletionTarget(
   const documents = [target.questionPath, target.keyPath];
   const rows = await firestore(env, "batchGet", {
     documents,
-    mask: { fieldPaths: ["teacherId", "removedBy"] },
+    mask: { fieldPaths: ["teacherId", "removedBy", "bankRevision"] },
   })
     .then(firestoreRows<DocumentRow>)
     .catch(() => []);
@@ -310,6 +311,7 @@ export async function createQuestion(
         fields: {
           teacherId: text(teacherId),
           ...keys,
+          ...searchFields(teacherId, topic, question, type),
           topic: text(topic),
           text: text(question),
           type: text(type),
@@ -390,6 +392,16 @@ export async function createQuestion(
         );
       changes = writes.filter((_, i) => (i === 0 ? !sameQuestion : !sameKey));
     }
+    // Sahifadan tashqaridagi eski nusxani ko‘rmay qolmaslik uchun.
+    if (!(await coverage(env, teacherId, { transaction })))
+      return Response.json(
+        {
+          code: "BANK_INDEX",
+          error:
+            "Avval bankda qidiruv indeksini tayyorlang, so‘ng qayta saqlang. Kiritilgan matn shu oynada turibdi.",
+        },
+        { status: 409 },
+      );
     const warning = await bankCopyReview(
       env,
       teacherId,
@@ -427,10 +439,10 @@ export async function createQuestion(
 
 // Savol va kalit alohida hujjatlar. Ikkalasining ham versiyasi muhim.
 export function questionVersion(
-  question: { updateTime: string },
+  question: { updateTime: string; fields?: GradeDoc["fields"] },
   key?: { updateTime: string },
 ) {
-  return `${question.updateTime}|${key?.updateTime ?? "missing"}`;
+  return `${question.fields?.bankRevision?.stringValue ?? question.updateTime}|${key?.updateTime ?? "missing"}`;
 }
 
 export function questionDetails(
@@ -476,10 +488,17 @@ export async function listQuestions(
   teacherId: string,
   summary = false,
   saved: string | null = null,
+  request?: Request,
 ) {
   if (saved !== null && (!summary || !isId(saved)))
     return fail("Savol ID sini tekshiring.");
-  const scope = summary ? await bankTime(env, teacherId) : undefined;
+  const now = summary ? await bankTime(env, teacherId) : undefined;
+  const page =
+    request && now && !saved
+      ? await searchPage(request, env, teacherId, now)
+      : undefined;
+  if (page instanceof Response) return page;
+  const scope = page?.scope ?? now;
   async function query(collectionId: string) {
     const response = await firestore(env, "runQuery", {
       ...scope,
@@ -522,9 +541,11 @@ export async function listQuestions(
         : [],
     );
   }
-  const [questions, keys] = saved
-    ? await selected(saved)
-    : await Promise.all([query("questions"), query("answerKeys")]);
+  const [questions, keys] = page
+    ? [page.questions, page.keys]
+    : saved
+      ? await selected(saved)
+      : await Promise.all([query("questions"), query("answerKeys")]);
   if (saved && (!questions.length || !keys.length))
     return fail("Savol yoki kalit topilmadi.", 404);
   const keysById = new Map(keys.map((key) => [key.id, key]));
@@ -533,7 +554,7 @@ export async function listQuestions(
       const key = keysById.get(id);
       return {
         id,
-        version: key ? questionVersion({ updateTime }, key) : null,
+        version: key ? questionVersion({ updateTime, fields }, key) : null,
         print: await questionPrint(fields),
       };
     }),
@@ -542,19 +563,18 @@ export async function listQuestions(
   const search = summary
     ? {
         brief: true,
-        questions: identities.length <= 15 ? identities : undefined,
+        questions: page || identities.length <= 15 ? identities : undefined,
       }
     : {};
-  const tests = await usageTests(
-    env,
-    teacherId,
-    "history",
-    scope,
-    search,
-  ).catch((error) => {
-    if (!summary) throw error;
-    return { items: [], incomplete: true, needsIndex: false };
-  });
+  const tests =
+    page && !questions.length
+      ? { items: [], incomplete: false, needsIndex: false }
+      : await usageTests(env, teacherId, "history", scope, search).catch(
+          (error) => {
+            if (!summary) throw error;
+            return { items: [], incomplete: true, needsIndex: false };
+          },
+        );
   const history = bankHistory(tests.items);
   const items = questions.map((question, i) => {
     const { id } = question;
@@ -569,7 +589,8 @@ export async function listQuestions(
   if (!scope) return Response.json(items);
   return Response.json(
     {
-      questions: items,
+      questions: page ? items.slice(0, page.ids.length) : items,
+      ...(page && { ...page.meta, pinned: items.slice(page.ids.length) }),
       needsIndex: tests.needsIndex,
       incomplete: tests.incomplete,
       snapshot: await signPage(await bankKey(env, teacherId), scope),
@@ -601,7 +622,7 @@ export async function questionHistory(
     }>(
       await firestore(env, "batchGet", {
         documents: [q, k],
-        mask: { fieldPaths: ["teacherId", "text", "options"] },
+        mask: { fieldPaths: ["teacherId", "text", "options", "bankRevision"] },
       }),
     );
     const question = rows.find((row) => row.found?.name === q)?.found;

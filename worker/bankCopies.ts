@@ -49,7 +49,7 @@ export async function bankKeys(
 }
 
 // Look up a representative, not the whole bank. Exclude the edited record.
-// Legacy questions are not rewritten just to index them (that would invalidate drafts).
+// Legacy index preparation preserves the question revision used by drafts.
 export async function bankCopyReview(
   env: Database,
   owner: string,

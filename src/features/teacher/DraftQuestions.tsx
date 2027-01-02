@@ -1,4 +1,5 @@
 import { copyGroups } from "../../shared/questionCopies";
+import { BankControls } from "./BankControls";
 import { HistoryWarning, QuestionUsage } from "./QuestionUsage";
 import {
   useQuestionBank,
@@ -29,7 +30,8 @@ export function DraftQuestions({
   selected: Selection[];
   onChange: (next: Selection[]) => void;
 }) {
-  const { bank: full, loading, error, refresh } = useQuestionBank();
+  const model = useQuestionBank(selected.map((s) => s.id));
+  const { bank: full, loading, error, refresh } = model;
   const openBank = (
     <button type="button" disabled={loading} onClick={refresh}>
       {loading
@@ -39,7 +41,7 @@ export function DraftQuestions({
           : "Test uchun bankni ochish"}
     </button>
   );
-  const questions = full?.questions ?? initial;
+  const questions = full ? [...full.pinned, ...full.questions] : initial;
   if (!questions)
     return (
       <section>
@@ -107,11 +109,7 @@ export function DraftQuestions({
           bankni oching.
         </p>
       )}
-      {error && (
-        <p role="alert">
-          Bankni yuklab bo‘lmadi. Tanlov o‘zgarmadi. Qayta urinib ko‘ring.
-        </p>
-      )}
+      {error && <p role="alert">{error} Tanlov o‘zgarmadi.</p>}
       {full?.incomplete && <HistoryWarning />}
       {pending + missing > 0 && (
         <p role="status">
@@ -147,9 +145,9 @@ export function DraftQuestions({
                 {full && "usage" in question && (
                   <QuestionUsage
                     refresh={refresh}
-                    key={question.id + full.snapshot}
+                    key={question.id + (question.snapshot ?? full.snapshot)}
                     question={question}
-                    snapshot={full.snapshot}
+                    snapshot={question.snapshot ?? full.snapshot}
                   />
                 )}
                 {approved && (
@@ -244,7 +242,7 @@ export function DraftQuestions({
         ))}
       </ol>
       {full && <h3>Savollar banki</h3>}
-      {full && !questions.length && <p>Hozircha savol yo'q.</p>}
+      <BankControls model={model} />
       {selected.length >= 100 && (
         <p>Ko'pi bilan 100 ta savol tanlash mumkin.</p>
       )}

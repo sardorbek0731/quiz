@@ -1,3 +1,4 @@
+import { prepareSearch } from "./bankSearch";
 import {
   session,
   syncSession,
@@ -148,8 +149,14 @@ async function route(
         teacher.uid,
         params.get("summary") === "1",
         params.get("saved"),
+        params.get("page") === "1" ? request : undefined,
       );
     }
+    if (
+      request.method === "POST" &&
+      new URL(request.url).searchParams.has("prepareSearch")
+    )
+      return prepareSearch(request, env, teacher.uid);
     if (
       request.method === "POST" &&
       new URL(request.url).searchParams.has("prepareIndex")

@@ -1,4 +1,5 @@
 import { copyIdentity, similarStem } from "../../shared/questionCopies";
+import { BankControls } from "./BankControls";
 import { keyPolicy, multipleHint } from "../../shared/keyPolicy";
 import { useEffect, useState, useRef } from "react";
 import { api } from "../../shared/api";
@@ -29,10 +30,12 @@ export function QuestionBank() {
   const [conflict, setConflict] = useState<ReturnType<
     typeof creationRequest
   > | null>(null);
-  const { bank, loading, error, refresh, refreshSaved, forgetQuestion } =
-    useQuestionBank();
-  const questions = bank?.questions;
   const [editing, setEditing] = useState<Question | null>(null);
+  const model = useQuestionBank(editing ? [editing.id] : []);
+  const { bank, loading, error, refresh, forgetQuestion } = model;
+  const questions = bank?.recent
+    ? [bank.recent, ...bank.questions]
+    : bank?.questions;
   const [topic, setTopic] = useState("");
   const [defaults, setDefaults] = useState({ topic: "", type: "single" });
   const [text, setText] = useState("");
@@ -43,7 +46,9 @@ export function QuestionBank() {
   const busy = writing || loading;
   const [message, setMessage] = useState("");
 
-  const latest = questions?.find((q) => q.id === editing?.id);
+  const latest = [...(questions ?? []), ...(bank?.pinned ?? [])].find(
+    (q) => q.id === editing?.id,
+  );
   const stale = editing && bank && editing.revision !== latest?.revision;
   function differences(q: Question) {
     return [
@@ -260,12 +265,17 @@ export function QuestionBank() {
               ? "Savol avval saqlangan. Nusxa yaratilmadi."
               : "Savol saqlandi ✅",
         );
-        if (bank) void refreshSaved(data.id);
+        if (bank) void model.refreshSaved(data.id);
       } else {
         if (response.status === 409) {
           const data = await response.clone().json();
           if (data.code === "BANK_COPY") {
             setReview(data);
+            return;
+          }
+          if (data.code === "BANK_INDEX") {
+            setMessage(data.error);
+            void refresh();
             return;
           }
           if (data.code === "COPY_CHANGED") {
@@ -530,7 +540,7 @@ export function QuestionBank() {
         </button>
       )}
 
-      <h2>Savollar banki{questions && ` (${questions.length})`}</h2>
+      <h2>Savollar banki</h2>
       <button type="button" disabled={busy} onClick={refresh}>
         {loading
           ? "Yuklanmoqda..."
@@ -538,9 +548,8 @@ export function QuestionBank() {
             ? "Savollar ro‘yxatini yangilash"
             : "Savollar bankini ochish"}
       </button>
-      {error && (
-        <p role="alert">Bankni yuklab bo‘lmadi. Qayta urinib ko‘ring.</p>
-      )}
+      {error && <p role="alert">{error}</p>}
+      <BankControls model={model} disabled={writing} />
       {bank?.incomplete && <HistoryWarning />}
       {bank?.needsIndex && (
         <div>
@@ -556,6 +565,9 @@ export function QuestionBank() {
       <ul>
         {questions?.map((question) => (
           <li key={question.id}>
+            {bank?.recent?.id === question.id && (
+              <strong>Oxirgi saqlangan savol · </strong>
+            )}
             <strong>{question.topic}:</strong> {question.text}{" "}
             {bank && (
               <QuestionUsage
