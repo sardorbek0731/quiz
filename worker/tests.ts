@@ -51,7 +51,7 @@ type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
 async function read(
   env: Env & ServiceEnv,
   paths: string[],
-  forPublish = false,
+  transactional = false,
 ) {
   const docs = new Map<string, Doc>();
   if (!paths.length) return { docs };
@@ -59,13 +59,13 @@ async function read(
   const pending = new Set(paths.map((path) => `${root}/${path}`));
   const response = await firestore(env, "batchGet", {
     documents: [...pending],
-    ...(forPublish && { newTransaction: { readWrite: {} } }),
+    ...(transactional && { newTransaction: { readWrite: {} } }),
   });
   if (!response.ok) throw new Error("Firestore o‘qilmadi.");
   const raw: unknown = await response.json();
   // Oqim keyingi satrda uzilsa ham birinchi satrdagi tranzaksiyani yopamiz.
   const transaction: string | undefined =
-    forPublish && Array.isArray(raw) ? raw[0]?.transaction : undefined;
+    transactional && Array.isArray(raw) ? raw[0]?.transaction : undefined;
   try {
     const rows = checkedFirestoreRows<{
       found?: Doc;
@@ -229,139 +229,150 @@ export async function createTest(
     ...(groupId ? [`groups/${groupId}`] : []),
     ...questionPaths(questionIds),
   ];
-  const { docs } = await read(env, paths);
-  const current = docs.get(`${root}/tests/${editId}`);
-  if (editId && current?.fields.teacherId.stringValue !== teacherId) {
-    return draftConflict("Qoralama topilmadi.", undefined, 404);
-  }
-  if (current && current.fields.status.stringValue !== "draft")
-    return draftConflict("Faqat qoralama tahrirlanadi", undefined, 400);
-  const previous = current && readDraft(current.fields);
-  if (
-    groupId &&
-    docs.get(`${root}/groups/${groupId}`)?.fields.teacherId.stringValue !==
-      teacherId
-  ) {
-    return fail("Guruh topilmadi", 404);
-  }
-  if (
-    groupId &&
-    previous?.groupId !== groupId &&
-    docs.get(`${root}/groups/${groupId}`)?.fields.archived?.booleanValue
-  )
-    return fail("Guruh arxivda. Faol guruhni tanlang.", 409);
-  const versions: Record<string, Value> = {};
-  const review: number[] = [];
-  for (const [index, q] of questionIds.entries()) {
-    const question = docs.get(`${root}/questions/${q}`);
-    const key = docs.get(`${root}/answerKeys/${q}`);
-    const own = question?.fields.teacherId?.stringValue === teacherId;
-    // Eski qoralamalarda o‘chirilgan savolga tegishli hujjat umuman yo‘q.
-    const removed = question
-      ? question.fields.removedBy?.stringValue === teacherId
-      : previous?.questionIds.includes(q);
-    if (!own && !removed) {
-      return fail("Savol topilmadi. Savollar bankini yangilang.", 404);
+  // Do not attach a draft to a group archived or deleted during the save.
+  const { docs, transaction } = await read(env, paths, !!groupId);
+  if (groupId && !transaction) return fail("Guruh tekshirilmadi.", 503);
+  let committed = false;
+  try {
+    const current = docs.get(`${root}/tests/${editId}`);
+    if (editId && current?.fields.teacherId.stringValue !== teacherId) {
+      return draftConflict("Qoralama topilmadi.", undefined, 404);
     }
-    const version = draft.questionVersions[q] ?? previous?.questionVersions[q];
-    if (version) versions[q] = text(version);
+    if (current && current.fields.status.stringValue !== "draft")
+      return draftConflict("Faqat qoralama tahrirlanadi", undefined, 400);
+    const previous = current && readDraft(current.fields);
     if (
-      !own ||
-      key?.fields.teacherId?.stringValue !== teacherId ||
-      !key.fields.correct?.arrayValue?.values?.length ||
-      version !== questionVersion(question, key)
+      groupId &&
+      docs.get(`${root}/groups/${groupId}`)?.fields.teacherId.stringValue !==
+        teacherId
+    ) {
+      return fail("Guruh topilmadi", 404);
+    }
+    if (
+      groupId &&
+      previous?.groupId !== groupId &&
+      docs.get(`${root}/groups/${groupId}`)?.fields.archived?.booleanValue
     )
-      review.push(index + 1);
-  }
-  if (
-    current &&
-    previous &&
-    (!current.updateTime || body.revision !== current.updateTime)
-  )
-    return draftConflict(
-      "Qoralama boshqa oynada o‘zgargan.",
-      draftDifferences(previous, draft),
-      409,
-      review,
-    );
-  const id = editId ?? crypto.randomUUID();
-  const saved = await firestore(env, "commit", {
-    writes: [
-      // Faqat yaratishda. So‘rov belgisi va qoralama birga saqlanadi.
-      ...(!editId
-        ? [
-            {
-              update: {
-                name: `${root}/${receipt}`,
-                fields: { testId: text(id) },
-              },
-              currentDocument: { exists: false },
-            },
-          ]
-        : []),
-      {
-        update: {
-          name: `${root}/tests/${id}`,
-          fields: {
-            teacherId: text(teacherId),
-            title: text(draft.title),
-            ...(groupId && { groupId: text(groupId) }),
-            ...(duration !== null && {
-              duration: { integerValue: String(duration) },
-            }),
-            ...(opensAt && { opensAt: { timestampValue: opensAt } }),
-            ...(closesAt && { closesAt: { timestampValue: closesAt } }),
-            timingMode: text(draft.timingMode),
-            testKind: text(
-              body.testKind === undefined && previous
-                ? previous.testKind
-                : draft.testKind,
-            ),
-            analysisMode: text(
-              body.analysisMode === undefined && previous
-                ? previous.analysisMode
-                : draft.analysisMode,
-            ),
-            scorePolicy: text(
-              body.scorePolicy === undefined && previous
-                ? previous.scorePolicy
-                : draft.scorePolicy,
-            ),
-            shuffleQuestions: { booleanValue: draft.shuffleQuestions },
-            shuffleOptions: { booleanValue: draft.shuffleOptions },
-            results: text(
-              body.results == null && previous
-                ? previous.results
-                : draft.results,
-            ),
-            status: text("draft"),
-            questionLookupKeys: questionLookupKeys(
-              questionIds.map((id) => ({ id })),
-            ),
-            questionIds: { arrayValue: { values: questionIds.map(text) } },
-            questionVersions: { mapValue: { fields: versions } },
-          },
-        },
-        currentDocument: current
-          ? { updateTime: current.updateTime }
-          : { exists: false },
-      },
-    ],
-  });
-  if (!saved.ok) {
-    if (await writeConflict(saved))
-      return resolveSaveConflict(
-        env,
-        teacherId,
-        editId,
-        receipt,
-        draft,
+      return fail("Guruh arxivda. Faol guruhni tanlang.", 409);
+    const versions: Record<string, Value> = {};
+    const review: number[] = [];
+    for (const [index, q] of questionIds.entries()) {
+      const question = docs.get(`${root}/questions/${q}`);
+      const key = docs.get(`${root}/answerKeys/${q}`);
+      const own = question?.fields.teacherId?.stringValue === teacherId;
+      // Eski qoralamalarda o‘chirilgan savolga tegishli hujjat umuman yo‘q.
+      const removed = question
+        ? question.fields.removedBy?.stringValue === teacherId
+        : previous?.questionIds.includes(q);
+      if (!own && !removed) {
+        return fail("Savol topilmadi. Savollar bankini yangilang.", 404);
+      }
+      const version =
+        draft.questionVersions[q] ?? previous?.questionVersions[q];
+      if (version) versions[q] = text(version);
+      if (
+        !own ||
+        key?.fields.teacherId?.stringValue !== teacherId ||
+        !key.fields.correct?.arrayValue?.values?.length ||
+        version !== questionVersion(question, key)
+      )
+        review.push(index + 1);
+    }
+    if (
+      current &&
+      previous &&
+      (!current.updateTime || body.revision !== current.updateTime)
+    )
+      return draftConflict(
+        "Qoralama boshqa oynada o‘zgargan.",
+        draftDifferences(previous, draft),
+        409,
         review,
       );
-    return fail("Test saqlanmadi", 500);
-  }
+    const id = editId ?? crypto.randomUUID();
+    const saved = await firestore(env, "commit", {
+      transaction,
+      writes: [
+        // Faqat yaratishda. So‘rov belgisi va qoralama birga saqlanadi.
+        ...(!editId
+          ? [
+              {
+                update: {
+                  name: `${root}/${receipt}`,
+                  fields: { testId: text(id) },
+                },
+                currentDocument: { exists: false },
+              },
+            ]
+          : []),
+        {
+          update: {
+            name: `${root}/tests/${id}`,
+            fields: {
+              teacherId: text(teacherId),
+              title: text(draft.title),
+              ...(groupId && { groupId: text(groupId) }),
+              ...(duration !== null && {
+                duration: { integerValue: String(duration) },
+              }),
+              ...(opensAt && { opensAt: { timestampValue: opensAt } }),
+              ...(closesAt && { closesAt: { timestampValue: closesAt } }),
+              timingMode: text(draft.timingMode),
+              testKind: text(
+                body.testKind === undefined && previous
+                  ? previous.testKind
+                  : draft.testKind,
+              ),
+              analysisMode: text(
+                body.analysisMode === undefined && previous
+                  ? previous.analysisMode
+                  : draft.analysisMode,
+              ),
+              scorePolicy: text(
+                body.scorePolicy === undefined && previous
+                  ? previous.scorePolicy
+                  : draft.scorePolicy,
+              ),
+              shuffleQuestions: { booleanValue: draft.shuffleQuestions },
+              shuffleOptions: { booleanValue: draft.shuffleOptions },
+              results: text(
+                body.results == null && previous
+                  ? previous.results
+                  : draft.results,
+              ),
+              status: text("draft"),
+              questionLookupKeys: questionLookupKeys(
+                questionIds.map((id) => ({ id })),
+              ),
+              questionIds: { arrayValue: { values: questionIds.map(text) } },
+              questionVersions: { mapValue: { fields: versions } },
+            },
+          },
+          currentDocument: current
+            ? { updateTime: current.updateTime }
+            : { exists: false },
+        },
+      ],
+    });
+    if (!saved.ok) {
+      if (await writeConflict(saved))
+        return resolveSaveConflict(
+          env,
+          teacherId,
+          editId,
+          receipt,
+          draft,
+          review,
+        );
+      return fail("Test saqlanmadi", 500);
+    }
 
-  return Response.json({ id, review }, { status: 201 });
+    committed = true;
+    return Response.json({ id, review }, { status: 201 });
+  } finally {
+    if (transaction && !committed)
+      await firestore(env, "rollback", { transaction }).catch(() => null);
+  }
 }
 
 export async function listTests(

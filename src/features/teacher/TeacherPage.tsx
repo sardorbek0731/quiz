@@ -125,9 +125,19 @@ export function TeacherPage() {
       | { joinOpen: boolean }
       | { newCode: true }
       | { name: string }
-      | { archived: boolean },
+      | { archived: boolean }
+      | { confirmDelete: string },
   ) {
     if (updating) return;
+    const deleting = "confirmDelete" in change;
+    if (
+      deleting &&
+      !confirm(
+        groupLabel(id, name) +
+          "\nBo‘sh guruh butunlay o‘chirilsinmi? Uni tiklab bo‘lmaydi. A’zolar, testlar yoki tarix bo‘lsa, guruh arxivda qoladi.",
+      )
+    )
+      return;
     if (
       "archived" in change &&
       !confirm(
@@ -152,16 +162,17 @@ export function TeacherPage() {
     try {
       const actor = auth.currentUser;
       if (!actor || actor !== user) throw Error();
+      const requestId = crypto.randomUUID();
       const body = JSON.stringify({
         ...change,
-        requestId: crypto.randomUUID(),
+        requestId,
         revision,
         expectedCode: code,
         expectedOpen: joinOpen,
       });
       const send = async () => {
         const response = await api(`/api/teacher/group?id=${id}`, {
-          method: "PATCH",
+          method: deleting ? "DELETE" : "PATCH",
           headers: { "Content-Type": "application/json" },
           body,
           signal: AbortSignal.timeout(15000),
@@ -169,17 +180,19 @@ export function TeacherPage() {
         const data = await response.json();
         if (
           response.ok &&
-          (data?.revision !== revision + 1 ||
-            ("archived" in change &&
-              (data.archived !== change.archived ||
-                data.joinOpen !== false ||
-                (change.archived && data.code === code))) ||
-            (newName !== undefined &&
-              (data.name !== newName ||
-                data.code !== code ||
-                data.joinOpen !== joinOpen)) ||
-            !data.code ||
-            typeof data.joinOpen !== "boolean")
+          (deleting
+            ? data?.deleted !== id || data?.requestId !== requestId
+            : data?.revision !== revision + 1 ||
+              ("archived" in change &&
+                (data.archived !== change.archived ||
+                  data.joinOpen !== false ||
+                  (change.archived && data.code === code))) ||
+              (newName !== undefined &&
+                (data.name !== newName ||
+                  data.code !== code ||
+                  data.joinOpen !== joinOpen)) ||
+              !data.code ||
+              typeof data.joinOpen !== "boolean")
         )
           throw Error();
         return { response, data };
@@ -193,6 +206,10 @@ export function TeacherPage() {
         return setUpdateError(data.error);
       }
       changes.current++;
+      if (deleting) {
+        setGroups((current) => current?.filter((g) => g.id !== id) ?? null);
+        return;
+      }
       if (newName !== undefined) setRename(null);
       if ("archived" in change) setArchiveView(change.archived);
       setGroups(
@@ -352,6 +369,14 @@ export function TeacherPage() {
               >
                 {group.archived ? "Guruhni tiklash" : "Guruhni arxivlash"}
               </button>
+              {group.archived && (
+                <button
+                  disabled={updating}
+                  onClick={() => update(group, { confirmDelete: group.id })}
+                >
+                  Bo‘sh guruhni butunlay o‘chirish
+                </button>
+              )}
               <GroupMembers
                 readOnly={group.archived}
                 groupId={group.id}

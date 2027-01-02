@@ -1,8 +1,8 @@
 # Quiz · Ishga tushirish yo‘l xaritasi
 
-> **Hozirgi holat — ichki sinovga tayyor.** [5.7](#guruhlar), [6.1](#bank), [5.8](#guruh-nomi) va [5.9](#guruh-arxivi) mahalliy tekshiruvdan o‘tdi. Haqiqiy sinfni ulashdan oldin ochiq xatolarni tuzatish va [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
+> **Hozirgi holat — ichki sinovga tayyor.** [5.7](#guruhlar), [6.1](#bank), [5.8](#guruh-nomi) va [5.9–5.10](#guruh-arxivi) mahalliy tekshiruvdan o‘tdi. Haqiqiy sinfni ulashdan oldin ochiq xatolarni tuzatish va [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
 >
-> **Navbatdagi ish — [5.10 · Guruhni o‘chirish](#guruh-arxivi).** Guruhni qachon butunlay o‘chirish mumkinligini va qachon arxivlash kifoya qilishini belgilaymiz.
+> **Navbatdagi ish — [5.11 · Guruhlar bo‘yicha yakuniy sinov](#guruh-arxivi).** Yozilishdan arxivlash va tiklashgacha bo‘lgan jarayonni bir nechta guruhda birgalikda tekshiramiz.
 
 [Holat va dalillar](#holat) · [Saqlanadigan qoidalar](#asos) · [Guruhlar](#guruhlar) · [Savollar banki](#bank) · [Ishga tayyorlash](#tayyorlash) · [Chiqarish qarori](#chiqarish) · [Keyingi imkoniyatlar](#keyin) · [Yangilash tartibi](#yangilash)
 
@@ -10,7 +10,7 @@
 
 | Navbat | Ish | Qachon keyingisiga o‘tamiz |
 |---|---|---|
-| 1 | **5.10–5.11** · Guruhning keyingi holatlari | Arxivlash va o‘chirish bo‘yicha chegaralar kelishilgan. Eski oynalar, a’zolik davrlari va tarix birgalikda tekshirilgan. |
+| 1 | **5.11** · Guruhlarning yakuniy sinovi | Eski oynalar, a’zolik davrlari, tarix, arxiv va o‘chirish chegaralari birgalikda tekshirilgan. |
 | 2 | **6.2–6.9** · Savollar banki | Matn, kalit, tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
 | 3 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
 | 4 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
@@ -21,7 +21,7 @@ Bosqich raqami vazifani bildiradi. Bajarish navbati muammoning ta’siriga qarab
 <a id="holat"></a>
 ## Tekshiruv natijalari va chegaralari
 
-**So‘nggi keng tekshiruv — `97e7714`**, 5.6 yakuni. Quyidagi jadval o‘sha versiyaga tegishli. [5.7](#guruhlar), [6.1](#bank), [5.8](#guruh-nomi) va [5.9](#guruh-arxivi) bo‘yicha o‘zgarishlar va sinovlar alohida qayd etildi.
+**So‘nggi keng tekshiruv — `97e7714`**, 5.6 yakuni. Quyidagi jadval o‘sha versiyaga tegishli. [5.7](#guruhlar), [6.1](#bank), [5.8](#guruh-nomi) va [5.9–5.10](#guruh-arxivi) bo‘yicha o‘zgarishlar va sinovlar alohida qayd etildi.
 
 | Tekshiruv | Natija | Chegarasi |
 |---|---|---|
@@ -99,10 +99,12 @@ Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi
 | Band | Hozir | Qabul mezoni yoki kerakli qaror |
 |---|---|---|
 | **5.9 · Arxiv** | Mahalliy sinovdan o‘tdi. Kutilayotgan ariza, ochiq yoki rejalangan test, faol urinish yoki amaldagi ruxsat arxivlashni to‘xtatadi. | Guruh egasi arxivlaganda eski kod bekor bo‘ladi. A’zolik, qoralamalar, baholar va tarix saqlanadi. Arxivda yangi test e’loni, jadval, a’zolik va ruxsat berish yopiq. Tiklanganda guruh ID si saqlanadi, yangi kod bilan yozilishni o‘qituvchi alohida ochadi. |
-| **5.10 · O‘chirish** | Guruhni butunlay o‘chirish amali yo‘q. | Avval saqlash qoidasini kelishish. Tavsiya — bog‘liq yozuv yoki tarix mavjud bo‘lsa faqat arxivlash. Bo‘sh guruhda ham parallel ariza, kod va eski yaratish tasdig‘ini tekshirish. O‘chirish funksiyasini kiritmaslik ham mumkin. |
-| **5.11 · Yakuniy sinov** | 5.7–5.9 mahalliy sinovdan o‘tdi. 5.10 bo‘yicha qaror qolgan. | Ikki o‘qituvchi, bir xil nomli ikki guruh, bitta o‘quvchi. Yozilish → tasdiq → test → nom almashtirish → qo‘shimcha vaqt → chiqarish → qayta kirish → eski baho → arxiv → tiklash. Eski oyna, uzilish va boshqa guruhdagi faol ruxsat bilan takrorlash. |
+| **5.10 · O‘chirish** | Mahalliy sinovdan o‘tdi. Faqat egasi arxivdagi bo‘sh guruhni alohida tasdiq bilan o‘chiradi. Eski formatda faoliyatni ishonchli tekshirib bo‘lmasa, guruh arxivda qoladi. | A’zo, ariza, qaror tarixi, profil bog‘lanishi, qoralama, test, jadval izi, urinish yoki ruxsat bo‘lsa o‘chirish bloklanadi. Guruh tiklanmaydi. Kod qayta ishlatilmaydi. Eski yaratish so‘rovi guruhni qayta ochmaydi. |
+| **5.11 · Yakuniy sinov** | 5.7–5.10 alohida tekshirildi. Umumiy ssenariy qolgan. | Ikki o‘qituvchi, bir xil nomli ikki guruh, bitta o‘quvchi. Yozilish → tasdiq → test → nom almashtirish → qo‘shimcha vaqt → chiqarish → qayta kirish → eski baho → arxiv → tiklash. Eski oyna, uzilish va boshqa guruhdagi faol ruxsat bilan takrorlash. Tarixli guruh saqlanishini va faqat bo‘sh nusxa o‘chishini tekshirish. |
 
 **5.9 tekshiruvi.** [12 ta sinov](tests/groupArchive.test.mjs) parallel ariza va ruxsat, eski oyna, uzilish, 31 ta testli guruh va baholarni qamraydi. Brauzerda birinchi tasdiq yo‘qolganda qayta so‘rash, qoralama e’lonini cheklash va tiklash tekshirildi. [Ruxsat berish](tests/questionUsage.test.mjs) va yangi urinish uchun tegishli guruh bitta qo‘shimcha hujjat sifatida o‘qiladi. Haqiqiy Firestore’da arxiv so‘rovlari, indekslar va bir vaqtdagi yozuvlarni tekshirish qoladi.
+
+**5.10 tekshiruvi.** [18 ta sinov](tests/groupDeletion.test.mjs) va [qoralama sinovlari](tests/drafts.test.mjs) kechikkan ariza, qoralama, parallel tiklash va uzilgan tasdiqni qamraydi. Brauzerda bekor qilish, qoralamali guruhni saqlash va bo‘sh guruhni o‘chirish tekshirildi. Yaratish tasdig‘i va bekor qilingan koddagi amal tasdig‘i saqlanadi. Bog‘lanishlar faqat o‘chirishda har bir to‘plamdan ko‘pi bilan bitta hujjat manzili orqali tekshiriladi. Haqiqiy Firestore’da parallel yozuvlar va o‘qish sarfini tekshirish qoladi.
 
 <a id="bank"></a>
 ## 6 · Savollar banki

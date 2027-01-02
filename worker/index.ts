@@ -7,6 +7,7 @@ import {
   getUser,
   type Env,
 } from "./auth";
+import { deleteGroup } from "./groupDeletion";
 import { createGroup, listGroups, updateGroup } from "./groups";
 import { type ServiceEnv } from "./google";
 import { createTeacher } from "./users";
@@ -282,11 +283,16 @@ async function route(
     );
   }
 
-  if (pathname === "/api/teacher/group" && request.method === "PATCH") {
+  if (
+    pathname === "/api/teacher/group" &&
+    (request.method === "PATCH" || request.method === "DELETE")
+  ) {
     const teacher = await getUser(request, env, "teacher");
     if (!teacher) {
       return Response.json({ error: "Ruxsat yo'q" }, { status: 401 });
     }
+    if (request.method === "DELETE")
+      return deleteGroup(request, env, teacher.uid);
     return updateGroup(request, env, teacher.uid);
   }
 

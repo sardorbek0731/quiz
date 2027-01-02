@@ -766,7 +766,10 @@ test("a partial selection read is not treated as deletion or a new approval", as
       JSON.parse(init.body).documents.length < 2
     )
       return res;
-    return Response.json((await res.json()).slice(1));
+    // Preserve a leading transaction marker and drop an actual document.
+    const rows = await res.json();
+    rows.splice(rows[0].transaction ? 1 : 0, 1);
+    return Response.json(rows);
   });
   const form = await ok(await openForm(id));
   assert.equal(form.selected, null);

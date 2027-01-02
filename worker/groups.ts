@@ -61,7 +61,7 @@ const newCode = () =>
     (b) => ALPHABET[b % 32],
   ).join("");
 
-const rootOf = (env: Env) =>
+export const rootOf = (env: Env) =>
   `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
 export async function firestore(
@@ -298,6 +298,7 @@ export async function updateGroup(
   if (name instanceof Response) return name;
   const rename = name !== undefined;
   if (
+    body?.confirmDelete !== undefined ||
     typeof oldCode !== "string" ||
     !/^[A-Z2-9]{6}$/.test(oldCode) ||
     typeof open !== "boolean" ||
