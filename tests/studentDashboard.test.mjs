@@ -44,6 +44,24 @@ async function fixture(t) {
   return { ...f, id, group, member, profile, revision, change, join };
 }
 
+test("a name-only change refreshes test labels once without touching an active attempt", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.start(f.id));
+  const before = await dashboard();
+  const path = "groups/" + f.group;
+  const attempt = f.db.get("attempts/" + f.id + "_a");
+  assert.ok(attempt);
+  f.db.put(path, { ...f.db.get(path).fields, name: str("New") });
+  const after = await dashboard(before.memberships);
+  assert.equal(after.groups[0].name, "New");
+  assert.deepEqual(
+    after.tests,
+    before.tests.map((row) => ({ ...row, groupName: "New" })),
+  );
+  assert.equal((await dashboard(after.memberships)).unchanged, true);
+  assert.deepEqual(f.db.get("attempts/" + f.id + "_a"), attempt);
+});
+
 test("removal, joining and approval notify the profile in the same commit, including reapproval", async (t) => {
   const f = await fixture(t);
   const first = await dashboard();

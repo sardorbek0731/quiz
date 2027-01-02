@@ -1,8 +1,8 @@
 # Quiz · Ishga tushirish yo‘l xaritasi
 
-> **Hozirgi holat — ichki sinovga tayyor.** [5.7](#guruhlar) va [6.1](#bank) mahalliy tekshiruvdan o‘tdi. Haqiqiy sinfni ulashdan oldin ochiq xatolarni tuzatish va [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
+> **Hozirgi holat — ichki sinovga tayyor.** [5.7](#guruhlar), [6.1](#bank) va [5.8](#guruh-nomi) mahalliy tekshiruvdan o‘tdi. Haqiqiy sinfni ulashdan oldin ochiq xatolarni tuzatish va [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
 >
-> **Navbatdagi ish — [5.8 · Guruh ma’lumotlari](#guruh-nomi).** Guruh nomi va test qoralamasi sarlavhasida faqat ko‘rinmas belgilar saqlanmasin. Nom o‘zgarganda ro‘yxat, test, qoralama va hisobotdagi bog‘lanishlarni tekshiramiz.
+> **Navbatdagi ish — [5.9 · Guruhni arxivlash](#guruh-arxivi).** Avval arxivlash va qayta tiklashning faol urinishlar, rejalangan testlar, arizalar va ruxsatlarga ta’sirini kelishamiz.
 
 [Holat va dalillar](#holat) · [Saqlanadigan qoidalar](#asos) · [Guruhlar](#guruhlar) · [Savollar banki](#bank) · [Ishga tayyorlash](#tayyorlash) · [Chiqarish qarori](#chiqarish) · [Keyingi imkoniyatlar](#keyin) · [Yangilash tartibi](#yangilash)
 
@@ -10,7 +10,7 @@
 
 | Navbat | Ish | Qachon keyingisiga o‘tamiz |
 |---|---|---|
-| 1 | **5.8–5.11** · Guruh ma’lumotlari va tarixi | Nomlar, eski oynalar va a’zolik davrlari tekshirilgan. Arxivlash va o‘chirish bo‘yicha chegaralar kelishilgan. |
+| 1 | **5.9–5.11** · Guruhning keyingi holatlari | Arxivlash va o‘chirish bo‘yicha chegaralar kelishilgan. Eski oynalar, a’zolik davrlari va tarix birgalikda tekshirilgan. |
 | 2 | **6.2–6.9** · Savollar banki | Matn, kalit, tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
 | 3 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
 | 4 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
@@ -21,7 +21,7 @@ Bosqich raqami vazifani bildiradi. Bajarish navbati muammoning ta’siriga qarab
 <a id="holat"></a>
 ## Tekshiruv natijalari va chegaralari
 
-**So‘nggi keng tekshiruv — `97e7714`**, 5.6 yakuni. Quyidagi jadval o‘sha versiyaga tegishli. [5.7](#guruhlar) va [6.1](#bank) bo‘yicha o‘zgarishlar va sinovlar alohida qayd etildi.
+**So‘nggi keng tekshiruv — `97e7714`**, 5.6 yakuni. Quyidagi jadval o‘sha versiyaga tegishli. [5.7](#guruhlar), [6.1](#bank) va [5.8](#guruh-nomi) bo‘yicha o‘zgarishlar va sinovlar alohida qayd etildi.
 
 | Tekshiruv | Natija | Chegarasi |
 |---|---|---|
@@ -80,19 +80,32 @@ Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi
 **Chegara.** Eski guruhda [a’zolik qarori](worker/members.ts) uchun shu guruhning e’lon qilingan testlari ham o‘qiladi. Eski ma’lumotlar ko‘chirilmadi. Avvalgi versiya umuman saqlamagan ikkinchi so‘rov raqamini ortga qarab aniqlab bo‘lmaydi. 7.4 da haqiqiy indekslarni, 8.6–8.7 da eski yozuvlar bilan versiya almashishini, 9.4 da sarfni tekshiramiz.
 
 <a id="guruh-nomi"></a>
-### 5.8–5.11 · Guruhning keyingi holatlari
+### 5.8 · Guruh ma’lumotlari va ko‘rinadigan nomlar
+
+**Bajarildi.** 8 ta yangi sinov qo‘shildi. Jami **1 034 ta test o‘tdi**, xato va o‘tkazib yuborilgan sinov yo‘q. ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. Asosiy JS hajmi bo‘yicha ogohlantirish saqlanmoqda (965,37 kB, gzip bilan 293,57 kB). Brauzerda Firebase va Firestore mahalliy model bilan almashtirildi.
+
+**Mahalliy tekshiruv.** Ikki brauzer oynasida birinchi tahrirning javobi uzildi. Takroriy so‘rov o‘sha tahrirni tasdiqladi. Eski oynaga `409` qaytdi, kiritilgan matn saqlandi. Qayta tekshirib saqlangach ikkala oynada ham ayni guruh ID’si va kodi qoldi.
+
+| Band | Saqlanadigan qoida | Sinov |
+|---|---|---|
+| **5.8 · Nom almashtirish** | Faqat egasi joriy boshqaruv versiyasi bilan nomni o‘zgartiradi. Kod, yozilish holati, a’zolar, jadval va avvalgi baholar saqlanadi. | [Parallel amallar](tests/enrollment.test.mjs), [hisobot va qoralama](tests/profiles.test.mjs) |
+| **Ro‘yxat va tarix** | O‘quvchi paneli keyingi tekshiruvda yangi nomni testlarda ham ko‘rsatadi. Savol tarixi bank yuklangan paytdagi nomga tayanadi. Bank yangilangach joriy nom chiqadi. Nomlar uchun alohida tarix yaratilmaydi. | [Faol urinish](tests/studentDashboard.test.mjs), [guruh ID’si](tests/testIdentity.test.mjs) |
+| **Nom va sarlavha** | [Umumiy qoida](src/shared/identity.ts) faqat ko‘rinmas belgilarni rad etadi. Eski yozuvlar ommaviy o‘zgartirilmaydi. Nom va sarlavhani tuzatish mumkin. Tekshiruv e’lon oldidan ham takrorlanadi. | [Qoralama](tests/drafts.test.mjs), [e’lon](tests/publication.test.mjs) |
+| **Profil** | Yangi o‘qituvchi va o‘quvchining ismi ko‘rinishi kerak. Eski profilda ism yaroqsiz bo‘lsa, shaxsni tasdiqlashga asos bo‘lmaydi. Faol test va oldingi baho saqlanadi. | [Akkaunt](tests/accounts.test.mjs), [sessiya](tests/session.test.mjs), [a’zolik](tests/profiles.test.mjs) |
+
+<a id="guruh-arxivi"></a>
+### 5.9–5.11 · Guruhning keyingi holatlari
 
 | Band | Hozir | Qabul mezoni yoki kerakli qaror |
 |---|---|---|
-| **5.8 · Guruh ma’lumotlari** | Ko‘rinmas guruh nomi va qoralama sarlavhasi saqlanadi. Guruh nomini almashtirish amali yo‘q. Modelda faqat nomni o‘zgartirganda guruhning yangi nomi keldi, testlarga `unchanged` qaytdi. | Egasi joriy versiya bilan nomni o‘zgartiradi. Ro‘yxat, test, qoralama va hisobot bir xil guruhni ko‘rsatadi. ID saqlanadi. Tarixda qaysi nom ko‘rinishini kelishish. |
 | **5.9 · Arxiv** | Test arxivi bor. Guruh arxivi alohida qaror talab qiladi. | Tavsiya — yangi yozilish va test e’lonini yopish. Faol urinish, kelajak testi, ariza yoki amaldagi ruxsat bo‘lsa, oqibatini ko‘rsatib avval hal qilish. Baholar va tarix saqlanadi. Tiklash eski kodni o‘z-o‘zidan ochmaydi. |
 | **5.10 · O‘chirish** | Guruhni butunlay o‘chirish amali yo‘q. | Avval saqlash qoidasini kelishish. Tavsiya — bog‘liq yozuv yoki tarix mavjud bo‘lsa faqat arxivlash. Bo‘sh guruhda ham parallel ariza, kod va eski yaratish tasdig‘ini tekshirish. O‘chirish funksiyasini kiritmaslik ham mumkin. |
-| **5.11 · Yakuniy sinov** | 5.7 sinovlari bor. Arxiv va o‘chirish bo‘yicha qarorlar kutilmoqda. | Ikki o‘qituvchi, bir xil nomli ikki guruh, bitta o‘quvchi. Yozilish → tasdiq → test → qo‘shimcha vaqt → chiqarish → qayta kirish → eski baho. Eski oyna, uzilish va boshqa guruhdagi faol ruxsat bilan takrorlash. |
-
-**Ochiq xato · 5.8 va 6.2.** Faqat ko‘rinmas `U+200B` belgisidan iborat guruh nomi, qoralama sarlavhasi va savol mavzusi `201` bilan saqlandi. Server shu belgini savol matni yoki variant sifatida `400` bilan rad etdi. 5.8 da guruh nomi va test qoralamasi sarlavhasini yaratish hamda tahrirlashda tekshirish. 6.2 da shu qoidani mavzuga qo‘llash. Profilni o‘qishda ham shunday holat bor-yo‘qligini tekshirish. Eski yozuvlar va haqiqiy ko‘p tilli nomlar saqlansin.
+| **5.11 · Yakuniy sinov** | 5.7 va 5.8 sinovlari bor. Arxiv va o‘chirish bo‘yicha qarorlar kutilmoqda. | Ikki o‘qituvchi, bir xil nomli ikki guruh, bitta o‘quvchi. Yozilish → tasdiq → test → nom almashtirish → qo‘shimcha vaqt → chiqarish → qayta kirish → eski baho. Eski oyna, uzilish va boshqa guruhdagi faol ruxsat bilan takrorlash. |
 
 <a id="bank"></a>
 ## 6 · Savollar banki
+
+**Ochiq xato · 6.2.** Faqat ko‘rinmas `U+200B` belgisidan iborat savol mavzusi `201` bilan saqlandi. Savol matni yoki variant uchun server `400` qaytardi. Mavzuni yaratish va tahrirlashda 5.8 dagi qoidani qo‘llash, eski yozuvlar va ko‘p tilli matnlarni tekshirish kerak.
 
 **6.1 mahalliy sinovdan o‘tdi.** [9 ta yangi sinov](tests/questionCreation.test.mjs) qo‘shildi. Jami **1 026 ta test o‘tdi**, xato va o‘tkazib yuborilgan sinov yo‘q. ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. Asosiy JS hajmi haqidagi ogohlantirish saqlanmoqda (963,58 kB, gzip bilan 292,80 kB).
 

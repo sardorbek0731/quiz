@@ -126,7 +126,11 @@ test("invalid account fields cannot be silently converted into names and passwor
     throw new Error("unexpected account request");
   });
   for (const method of [createTeacher, registerStudent]) {
-    for (const values of [{ name: ["Name"] }, { password: {} }]) {
+    for (const values of [
+      { name: ["Name"] },
+      { name: "\u200b\u200d" },
+      { password: {} },
+    ]) {
       assert.equal(
         (await method(req("", { ...valid, ...values }), env)).status,
         400,

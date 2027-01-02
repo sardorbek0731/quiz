@@ -99,6 +99,10 @@ export function QuestionUsage({
         }}
       >
         <summary>Savol ishlatilgan testlar ({usage.count})</summary>
+        <p>
+          Guruh nomlari savollar ro‘yxati yuklangan vaqtdagi holatda
+          ko‘rsatiladi.
+        </p>
         <ul>
           {page?.items.map((u) => (
             <li key={u.testId}>

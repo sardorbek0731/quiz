@@ -1,3 +1,4 @@
+import { hasVisibleText } from "../src/shared/identity.ts";
 import type { TimingMode } from "./timing";
 import type { ScorePolicy } from "./grades";
 import type { AnalysisMode } from "./analysisPolicy";
@@ -50,8 +51,8 @@ export function parseDraft(body: Record<string, unknown>): Draft | string {
     body.scorePolicy === undefined ? "best" : body.scorePolicy;
   const questionIds = body.questionIds ?? [];
 
-  if (!title || title.length > 100)
-    return "Test nomini kiriting (100 belgigacha)";
+  if (!hasVisibleText(title) || title.length > 100)
+    return "Test nomiga ko‘rinadigan matn kiriting (100 belgigacha).";
   if (typeof groupId !== "string" || (groupId && !isId(groupId))) {
     return "Guruhni tekshiring";
   }

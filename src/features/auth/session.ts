@@ -1,3 +1,4 @@
+import { hasVisibleText } from "../../shared/identity.ts";
 import type { Profile } from "./authContext";
 import type { Rejection } from "../../shared/api";
 
@@ -131,7 +132,7 @@ export function monitorSession(source: Source) {
           }
           // An invalid display field must not unmount an ongoing attempt.
           const name = typeof data.name === "string" ? data.name.trim() : "";
-          const validName = name.length > 0 && name.length <= 60;
+          const validName = hasVisibleText(name) && name.length <= 60;
           const validRevision =
             data.membershipRevision === undefined ||
             typeof data.membershipRevision === "string";

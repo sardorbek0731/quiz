@@ -80,11 +80,12 @@ export async function studentSnapshot(env: Env & ServiceEnv, uid: string) {
     membershipIds.set(id, member.fields.membershipId?.stringValue);
     if (status === "approved")
       versions.push(
-        [
+        JSON.stringify([
           id,
           member.updateTime,
           group.fields?.scheduleRevision?.stringValue ?? "",
-        ].join(":"),
+          group.fields?.name?.stringValue ?? "",
+        ]),
       );
     return [{ id, name: group.fields?.name?.stringValue ?? "", status }];
   });

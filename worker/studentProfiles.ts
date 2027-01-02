@@ -1,7 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeFields } from "./grades";
-import { validLogin } from "../src/shared/identity.ts";
+import { hasVisibleText, validLogin } from "../src/shared/identity.ts";
 import { readUsageDocs } from "./questionUsage";
 
 export function studentIdentity(fields?: GradeFields) {
@@ -9,8 +9,7 @@ export function studentIdentity(fields?: GradeFields) {
   const name = fields.name?.stringValue;
   const login = fields.login?.stringValue;
   if (
-    typeof name !== "string" ||
-    !name.trim() ||
+    !hasVisibleText(name) ||
     name.trim().length > 60 ||
     typeof login !== "string" ||
     !validLogin(login)

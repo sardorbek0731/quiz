@@ -219,6 +219,9 @@ test("a profile with a broken display name cannot crash the active test", async 
   snapshot({ ...student, name: { bad: true } }, false);
   assert.equal(f.last().issue, "invalid");
   assert.equal(typeof f.last().profile?.name, "string");
+  snapshot({ ...student, name: "\u200b\u200d" }, false);
+  assert.equal(f.last().issue, "invalid");
+  assert.equal(f.last().profile.name, "Ism aniqlanmadi");
   snapshot(student, false);
   assert.deepEqual(f.last(), { profile: student });
 });

@@ -1,5 +1,6 @@
 import { accountEvent, accountHistory } from "./accountHistory";
 import {
+  hasVisibleText,
   studentEmail,
   normalizeIdentity,
   validLogin,
@@ -106,7 +107,9 @@ export async function handleUsers(
               Number(document.fields.resetRequestedAt?.integerValue) >
               Date.now() - 86400000,
             uid: document.name.split("/").pop()!,
-            name: document.fields.name?.stringValue ?? "",
+            name: hasVisibleText(document.fields.name?.stringValue)
+              ? document.fields.name.stringValue
+              : "Ism aniqlanmadi",
             login: document.fields.login?.stringValue ?? "",
             role,
             blocked: document.fields.blocked?.booleanValue === true,

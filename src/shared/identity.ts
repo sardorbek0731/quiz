@@ -1,5 +1,16 @@
 const studentDomain = "@student.quiz.local";
 
+// Check for a visible base without removing joiners, accents or direction
+// marks from real names. U+2800 (Braille blank) is a symbol, not a space.
+export function hasVisibleText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /[^\s\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\p{M}\u2800]/u.test(
+      value,
+    )
+  );
+}
+
 export const normalizeIdentity = (value: string) => value.trim().toLowerCase();
 export const validLogin = (value: string) => /^[a-z0-9._]{4,30}$/.test(value);
 export const studentEmail = (login: string) =>

@@ -1,3 +1,4 @@
+import { hasVisibleText } from "../src/shared/identity.ts";
 import { groupActivity, type GroupActivity } from "./groupActivity";
 import { pageKey, readPage, signPage } from "./pageToken";
 import { attemptTimingFields, gradingTime } from "./timing";
@@ -306,7 +307,9 @@ export async function handleMembers(
         revision: document.updateTime,
         membershipId: document.fields?.membershipId?.stringValue,
         uid: document.name.split("/").pop()!,
-        name: document.fields?.name?.stringValue ?? "",
+        name: hasVisibleText(document.fields?.name?.stringValue)
+          ? document.fields.name.stringValue
+          : "Ism aniqlanmadi",
         status: document.fields?.status?.stringValue,
       }));
     if (

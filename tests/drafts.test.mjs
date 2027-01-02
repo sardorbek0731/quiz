@@ -278,6 +278,24 @@ test("a legacy duplicate blocks publication until the repaired question is revie
   await ok(await publish(id));
 });
 
+test("invisible titles cannot create or replace a draft, legacy titles remain repairable", async (t) => {
+  const db = mockFirestore(t);
+  const title = "Matematika · 👩‍🏫 · س\u200cلام";
+  const { id } = await ok(await save({ title }));
+  const row = await ok(await draft(id));
+  assert.equal(row.title, title);
+  for (const bad of ["\u200b", "\u202e\u200d\ufe0f", "\u0301\u2800\u3164"]) {
+    assert.equal((await save({ title: bad })).status, 400);
+    assert.equal((await save({ ...row, title: bad }, id)).status, 400);
+  }
+  assert.deepEqual(await ok(await draft(id)), row);
+  const path = "tests/" + id;
+  db.put(path, { ...db.get(path).fields, title: str("\u200b") });
+  const old = await ok(await draft(id));
+  await ok(await save({ ...old, title }, id));
+  assert.equal((await ok(await draft(id))).title, title);
+});
+
 test("a title alone survives listing and editing, but cannot be published", async (t) => {
   const db = mockFirestore(t);
   const { id } = await ok(await save({ title: " Algebra " }));

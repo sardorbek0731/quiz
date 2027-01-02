@@ -621,6 +621,96 @@ async function management(t) {
     updateGroup(req(group.id, body, "PATCH"), env, owner);
   return { ...f, group, command, send };
 }
+test("renaming preserves enrollment, schedule and creation receipt across a lost reply", async (t) => {
+  const f = await management(t);
+  const path = "groups/" + f.group.id;
+  const code = f.db.get("codes/" + f.group.code);
+  f.db.put(path, {
+    ...f.db.get(path).fields,
+    scheduleRevision: { stringValue: "same" },
+  });
+  const rename = f.command({ name: " Sinf 👩‍🏫 " });
+  assert.equal((await f.send(rename, "other")).status, 404);
+  const send = globalThis.fetch;
+  let writes = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const result = await send(url, init);
+    if (url.endsWith(":commit")) {
+      writes++;
+      throw Error("lost reply");
+    }
+    return result;
+  });
+  const first = await f.send(rename);
+  assert.equal(first.status, 200);
+  const next = await first.json();
+  assert.equal(next.name, "Sinf 👩‍🏫");
+  assert.equal(next.revision, 1);
+  assert.deepEqual(await (await f.send(rename)).json(), next);
+  assert.equal((await f.send({ ...rename, name: "Other" })).status, 409);
+  assert.equal((await f.send(f.command())).status, 409);
+  assert.equal(
+    (await f.send(f.command({ revision: 1, name: next.name }))).status,
+    400,
+  );
+  assert.equal(writes, 1);
+  assert.deepEqual(f.db.get("codes/" + f.group.code), code);
+  assert.equal(f.db.get(path).fields.scheduleRevision.stringValue, "same");
+  assert.deepEqual(await f.list(), [
+    { ...f.group, name: next.name, revision: 1 },
+  ]);
+  assert.equal((await (await f.create()).json()).name, next.name);
+});
+
+test("parallel rename and closing enrollment cannot overwrite one another", async (t) => {
+  const f = await management(t);
+  const actions = [f.command({ name: "New" }), f.command({ joinOpen: false })];
+  const replies = await Promise.all(actions.map((a) => f.send(a)));
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409]);
+  const [group] = await f.list();
+  assert.equal(group.revision, 1);
+  assert.equal(group.name, group.joinOpen ? "New" : "Sinf");
+  const other = actions[replies.findIndex((r) => !r.ok)];
+  assert.equal(
+    (await f.send({ ...other, revision: 1, expectedOpen: group.joinOpen }))
+      .status,
+    200,
+  );
+  assert.deepEqual(await f.list(), [
+    { ...f.group, name: "New", joinOpen: false, revision: 2 },
+  ]);
+});
+
+test("creation and rename require visible group names and one action at a time", async (t) => {
+  const f = await management(t);
+  for (const name of [
+    "\u200b\u2060\u00ad",
+    " \u202e\u200d\ufe0f",
+    "\u0301\u2800\u3164",
+    "\u0000",
+    "s".repeat(61),
+    null,
+    42,
+  ]) {
+    assert.equal(
+      (await f.create(name, "owner", crypto.randomUUID())).status,
+      400,
+    );
+    assert.equal((await f.send(f.command({ name }))).status, 400);
+  }
+  for (const change of [{ joinOpen: false }, { newCode: true }])
+    assert.equal(
+      (await f.send(f.command({ name: "New", ...change }))).status,
+      400,
+    );
+  assert.deepEqual(await f.list(), [f.group]);
+  const path = "groups/" + f.group.id;
+  f.db.put(path, { ...f.db.get(path).fields, name: { stringValue: "\u200b" } });
+  const name = "العَرَبِيَّة · O‘zbek · A\u0301";
+  assert.equal((await f.send(f.command({ name }))).status, 200);
+  assert.equal((await f.list())[0].name, name);
+});
+
 test("close and reopen rejects stale requests without invalidating unrelated schedules", async (t) => {
   const f = await management(t);
   const path = "groups/" + f.group.id;

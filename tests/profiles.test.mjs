@@ -109,6 +109,54 @@ test("roster, report and closing preview follow the current profile by UID", asy
   assert.equal((await ok(await f.reviewClose(f.id))).students[0].name, "Ali");
   assert.equal(f.db.get(f.member).fields.name.stringValue, "a");
 });
+test("rename preserves the roster, published score, draft selection and report", async (t) => {
+  const { updateGroup } = await import("../worker/groups.ts");
+  const f = await fixture(t);
+  const { id } = await ok(await f.save("fixed"));
+  f.patch(f.path, { code: str("ABC234"), joinOpen: { booleanValue: true } });
+  f.db.put("codes/ABC234", { groupId: str(f.group) });
+  await ok(await f.start(f.id));
+  await ok(await f.answer(f.id));
+  await ok(await f.finish(f.id));
+  const result = await f.row();
+  assert.equal(result.score, 1);
+  const roster = await ok(await f.roster());
+  const draft = await ok(await f.draft(id));
+  const before = await f.list();
+  const change = req(
+    f.group,
+    {
+      name: "New",
+      expectedCode: "ABC234",
+      expectedOpen: true,
+      revision: 0,
+      requestId: crypto.randomUUID(),
+    },
+    "PATCH",
+  );
+  await ok(await updateGroup(change, env, "owner"));
+  assert.deepEqual(await f.row(), result);
+  assert.deepEqual(await ok(await f.roster()), roster);
+  assert.deepEqual(await ok(await f.draft(id)), draft);
+  assert.deepEqual(
+    await f.list(),
+    before.map((row) => ({ ...row, groupName: "New" })),
+  );
+});
+
+test("an invisible profile cannot verify a student's identity or change a result", async (t) => {
+  const f = await fixture(t);
+  await ok(await f.start(f.id));
+  await ok(await f.answer(f.id));
+  await ok(await f.finish(f.id));
+  const before = await f.row();
+  f.patch("users/a", { name: str("\u200b") });
+  const after = await f.row();
+  assert.equal(after.profileUnavailable, true);
+  assert.equal(after.score, before.score);
+  assert.equal((await f.change("requestReset")).status, 404);
+});
+
 test("an invalid profile cannot replace a grade or authorize a password request", async (t) => {
   const f = await fixture(t);
   await ok(await f.start(f.id));

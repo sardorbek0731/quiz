@@ -171,6 +171,23 @@ test("partial confirmation reads never create a snapshot or publish the test", a
   f.intact();
 });
 
+test("legacy invisible group names and titles cannot pass final publication review", async (t) => {
+  const f = await fixture(t);
+  const review = await ok(await f.reviewDraft());
+  for (const [path, field] of [
+    ["groups/" + f.original.groupId, "name"],
+    ["tests/" + f.id, "title"],
+  ]) {
+    const fields = f.db.get(path).fields;
+    f.db.put(path, { ...fields, [field]: str("\u200b") });
+    assert.equal((await f.reviewDraft()).ok, false);
+    assert.equal((await f.confirm(review.revision)).ok, false);
+    f.intact();
+    f.db.put(path, fields);
+  }
+  await ok(await f.reviewDraft());
+});
+
 test("group, schedule phase and deadline changes invalidate an open confirmation", async (t) => {
   const f = await fixture(t);
   const review = await ok(await f.reviewDraft());

@@ -43,6 +43,11 @@ test("equal prefixes expand only for distinct IDs, independent of order", () => 
 test("missing group, unassigned draft, partial schedule and unknown count stay distinct", () => {
   const group = groupLabels([first]);
   assert.equal(group(""), "Guruh tanlanmagan");
+  assert.equal(group(first, "\u200b"), group(first));
+  assert.match(
+    sourceLabels([])({ testId: first, title: "\u200b" }),
+    /Test nomi topilmadi/,
+  );
   assert.match(group(first), /topilmadi.*12345678/);
   assert.equal(questionCountLabel(0), "0 ta savol");
   assert.match(questionCountLabel(), /noma’lum/);
@@ -134,6 +139,13 @@ test("question history returns matching owned group IDs and omits foreign group 
   assert.equal(items.find((row) => row.testId === a).groupId, groupId);
   assert.equal(items.find((row) => row.testId === b).groupId, second);
   assert.equal(new Set(items.map(sourceLabels(items))).size, 3);
+  f.db.put("groups/" + second, {
+    teacherId: str(teacher),
+    name: str("Renamed"),
+  });
+  const updated = (await history()).find((row) => row.testId === b);
+  assert.equal(updated.group, "Renamed");
+  assert.equal(updated.groupId, second);
   f.db.put("groups/" + second, {
     teacherId: str("other"),
     name: str("private"),

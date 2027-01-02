@@ -1,4 +1,5 @@
 import {
+  hasVisibleText,
   normalizeIdentity,
   validTeacherEmail,
 } from "../src/shared/identity.ts";
@@ -251,7 +252,7 @@ export async function createTeacher(request: Request, env: Env & ServiceEnv) {
 
   if (!validTeacherEmail(email))
     return fail("O‘qituvchi uchun haqiqiy email kiriting.");
-  if (!name || name.length > 60 || password.length < 8) {
+  if (!hasVisibleText(name) || name.length > 60 || password.length < 8) {
     return Response.json(
       { error: "1–60 belgili ism va kamida 8 belgili parol kerak" },
       { status: 400 },

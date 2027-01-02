@@ -1,4 +1,5 @@
 import {
+  hasVisibleText,
   normalizeIdentity,
   studentEmail,
   validLogin,
@@ -33,7 +34,8 @@ export async function registerStudent(
     .trim()
     .toUpperCase();
 
-  if (!name || name.length > 60) return fail("Ismingizni kiriting");
+  if (!hasVisibleText(name) || name.length > 60)
+    return fail("Ismingizni kiriting");
   if (!validLogin(login)) {
     return fail("Login 4-30 belgi: lotin harflari, raqam, nuqta yoki _");
   }

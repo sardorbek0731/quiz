@@ -1,6 +1,7 @@
 import { useActionState, useEffect, useRef, useState } from "react";
 import { signOut } from "firebase/auth";
 import { groupLabels } from "../../shared/testIdentity";
+import { hasVisibleText } from "../../shared/identity";
 import { creationRequest } from "../../shared/creationRequest";
 import { api } from "../../shared/api";
 import { auth } from "../../shared/firebase";
@@ -21,6 +22,11 @@ interface Group {
 export function TeacherPage() {
   const { profile, user } = useAuth();
   const [groups, setGroups] = useState<Group[] | null>(null);
+  const [rename, setRename] = useState<{
+    id: string;
+    revision: number;
+    value: string;
+  } | null>(null);
   const [loadError, setLoadError] = useState("");
   const changes = useRef(0);
   const [version, setVersion] = useState(0);
@@ -34,7 +40,11 @@ export function TeacherPage() {
         if (!response.ok) throw new Error();
         const data = await response.json();
         if (active && before === changes.current) {
+          if (!Array.isArray(data)) throw Error();
           setGroups(data);
+          setRename((current) =>
+            current && data.some((g) => g.id === current.id) ? current : null,
+          );
           setLoadError("");
         }
       })
@@ -52,6 +62,11 @@ export function TeacherPage() {
       formData: FormData,
     ) => {
       const name = String(formData.get("name") ?? "").trim();
+      if (!hasVisibleText(name))
+        return {
+          name: "",
+          message: "Guruh nomiga ko‘rinadigan matn kiriting.",
+        };
       if (!user || auth.currentUser !== user)
         return { name, message: "Tizimga qayta kiring." };
       const creation = creationRequest("group:" + user.uid + ":" + name, true);
@@ -103,10 +118,12 @@ export function TeacherPage() {
   const [updating, setUpdating] = useState(false);
   async function update(
     { id, name, code, joinOpen, revision }: Group,
-    change: { joinOpen?: boolean; newCode?: boolean },
+    change: { joinOpen: boolean } | { newCode: true } | { name: string },
   ) {
+    if (updating) return;
+    const newName = "name" in change ? change.name : undefined;
     if (
-      change.newCode &&
+      "newCode" in change &&
       !confirm(
         `${groupLabel(id, name)}\nEski kod ishlamay qoladi. Davom etasizmi?`,
       )
@@ -135,6 +152,10 @@ export function TeacherPage() {
         if (
           response.ok &&
           (data?.revision !== revision + 1 ||
+            (newName !== undefined &&
+              (data.name !== newName ||
+                data.code !== code ||
+                data.joinOpen !== joinOpen)) ||
             !data.code ||
             typeof data.joinOpen !== "boolean")
         )
@@ -150,13 +171,16 @@ export function TeacherPage() {
         return setUpdateError(data.error);
       }
       changes.current++;
+      if (newName !== undefined) setRename(null);
       setGroups(
         (current) =>
           current?.map((g) => (g.id === id ? { ...g, ...data } : g)) ?? null,
       );
     } catch {
       setVersion((v) => v + 1);
-      setUpdateError("Server bilan bog'lanib bo'lmadi");
+      setUpdateError(
+        "O‘zgarish tasdiqlanmadi. Guruh holatini qayta tekshiring.",
+      );
     } finally {
       setUpdating(false);
     }
@@ -183,10 +207,13 @@ export function TeacherPage() {
       {result.message && <p role="status">{result.message}</p>}
 
       <h2>Guruhlarim</h2>
-      <button disabled={pending} onClick={() => setVersion((v) => v + 1)}>
+      <button
+        disabled={pending || updating}
+        onClick={() => setVersion((v) => v + 1)}
+      >
         Guruhlarni yangilash
       </button>
-      {updateError && <p>{updateError}</p>}
+      {updateError && <p role="alert">{updateError}</p>}
       {loadError && <p>{loadError}</p>}
       {!groups && !loadError && <p>Yuklanmoqda...</p>}
       <ul>
@@ -194,16 +221,90 @@ export function TeacherPage() {
           <li key={group.id} style={{ overflowWrap: "anywhere" }}>
             {groupLabel(group.id, group.name)}, kod:{" "}
             <strong>{group.code}</strong>
+            {rename?.id === group.id ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const name = rename.value.trim();
+                  if (
+                    rename.revision === group.revision &&
+                    hasVisibleText(name) &&
+                    name !== group.name
+                  )
+                    void update(group, { name });
+                }}
+              >
+                <input
+                  aria-label="Yangi guruh nomi"
+                  value={rename.value}
+                  maxLength={60}
+                  disabled={updating}
+                  onChange={(event) =>
+                    setRename({ ...rename, value: event.target.value })
+                  }
+                />
+                {rename.revision !== group.revision ? (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      setRename({ ...rename, revision: group.revision });
+                      setUpdateError("");
+                    }}
+                  >
+                    Joriy holatni tekshirdim, tahrirni davom ettirish
+                  </button>
+                ) : (
+                  <button
+                    disabled={
+                      updating ||
+                      !hasVisibleText(rename.value) ||
+                      rename.value.trim() === group.name
+                    }
+                  >
+                    Nomni saqlash
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={updating}
+                  onClick={() => {
+                    setRename(null);
+                    setUpdateError("");
+                  }}
+                >
+                  Bekor qilish
+                </button>
+                {!hasVisibleText(rename.value) && (
+                  <p role="status">Ko‘rinadigan nom kiriting.</p>
+                )}
+              </form>
+            ) : (
+              <button
+                disabled={updating || !!rename}
+                onClick={() => {
+                  setUpdateError("");
+                  setRename({
+                    id: group.id,
+                    revision: group.revision,
+                    value: hasVisibleText(group.name) ? group.name : "",
+                  });
+                }}
+              >
+                Nomini o‘zgartirish
+              </button>
+            )}
             <br />
             {group.joinOpen ? "Yozilish ochiq" : "Yozilish yopiq"}{" "}
             <button
-              disabled={updating}
+              disabled={updating || rename?.id === group.id}
               onClick={() => update(group, { joinOpen: !group.joinOpen })}
             >
               {group.joinOpen ? "Yopish" : "Ochish"}
             </button>
             <button
-              disabled={updating}
+              disabled={updating || rename?.id === group.id}
               onClick={() => update(group, { newCode: true })}
             >
               Kodni yangilash

@@ -1,3 +1,4 @@
+import { hasVisibleText } from "../src/shared/identity.ts";
 import type { ServiceEnv } from "./google";
 import {
   checkedFirestoreRows,
@@ -112,7 +113,7 @@ async function selectedQuestions(
 
 function summary(f: Doc["fields"]) {
   return {
-    title: f.title.stringValue!,
+    title: f.title?.stringValue ?? "",
     groupId: f.groupId?.stringValue ?? "",
     duration: f.duration ? Number(f.duration.integerValue) : null,
     opensAt: f.opensAt?.timestampValue ?? "",
@@ -567,11 +568,10 @@ export async function handleTest(
   let committed = false;
   try {
     const group = docs.get(`${root}/groups/${draft.groupId}`)?.fields;
-    if (
-      group?.teacherId?.stringValue !== teacherId ||
-      !group.name?.stringValue?.trim()
-    )
+    if (group?.teacherId?.stringValue !== teacherId)
       return fail("Guruh topilmadi", 404);
+    if (!hasVisibleText(group.name?.stringValue))
+      return fail("E’lon qilishdan oldin guruh nomini tuzating.", 409);
     const content = await publicationContent(draft, teacherId, root, docs);
     if (typeof content === "string") return fail(content, 409);
     const { questions, answers, prints, duplicates } = content;

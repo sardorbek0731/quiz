@@ -1,3 +1,13 @@
+import { hasVisibleText } from "./identity.ts";
+
+export function groupNameLabel(name?: string) {
+  return hasVisibleText(name) ? name : "Guruh nomi topilmadi";
+}
+
+export function testTitleLabel(title?: string) {
+  return hasVisibleText(title) ? title : "Test nomi topilmadi";
+}
+
 // Bir guruh bir nechta testda uchrashi mumkin. Faqat turli IDlarning
 // boshlanishi bir xil bo‘lsa, ikkalasini ham to‘liq ko‘rsatamiz.
 export function idLabels(ids: string[]) {
@@ -17,7 +27,7 @@ export function groupLabels(ids: string[]) {
   const label = idLabels(ids);
   return (id: string, name?: string) =>
     id
-      ? `${name || "Guruh nomi topilmadi"} (guruh ID ${label(id)})`
+      ? `${groupNameLabel(name)} (guruh ID ${label(id)})`
       : "Guruh tanlanmagan";
 }
 
@@ -41,7 +51,7 @@ export function sourceLabels(sources: TestSource[]) {
   const group = groupLabels(sources.map((s) => s.groupId ?? ""));
   return (s: TestSource) =>
     [
-      `“${s.title}”`,
+      `“${testTitleLabel(s.title)}”`,
       `Test ID ${test(s.testId)}`,
       s.groupId ? group(s.groupId, s.group) : s.group,
     ]

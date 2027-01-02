@@ -10,6 +10,7 @@ import {
   entrySchedule,
   questionCountLabel,
   testLabels,
+  testTitleLabel,
 } from "../../shared/testIdentity";
 import { api } from "../../shared/api";
 import {
@@ -281,7 +282,7 @@ export function StudentTests({
             details={identify(review.test.id, review.test)}
             onBack={back}
             onConfirm={() => start(review.test, review.preview)}
-            title={review.test.title}
+            title={testTitleLabel(review.test.title)}
             preview={review.preview}
             changed={
               current?.state !== "resume" ||
@@ -296,7 +297,8 @@ export function StudentTests({
       <ul>
         {tests?.map((test) => (
           <li key={test.id} style={{ overflowWrap: "anywhere" }}>
-            <strong>{test.title}</strong> · {identify(test.id, test)}
+            <strong>{testTitleLabel(test.title)}</strong> ·{" "}
+            {identify(test.id, test)}
             <div>{entrySchedule(test.opensAt, test.closesAt)}</div>
             {questionCountLabel(test.questionCount)} ·{" "}
             {kindLabels[test.testKind]},{" "}
@@ -351,7 +353,7 @@ export function StudentTests({
               <AttemptHistory
                 key={version + "-" + test.attemptId}
                 testId={test.id}
-                testLabel={`“${test.title}” · ${identify(test.id, test)}`}
+                testLabel={`“${testTitleLabel(test.title)}” · ${identify(test.id, test)}`}
                 attemptId={test.attemptId}
                 onViewed={(kind) =>
                   setTests(

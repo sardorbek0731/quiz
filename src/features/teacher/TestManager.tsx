@@ -7,11 +7,14 @@ import {
 } from "react";
 import {
   entrySchedule,
+  groupNameLabel,
+  testTitleLabel,
   idLabels,
   questionCountLabel,
   testLabels,
 } from "../../shared/testIdentity";
 import { api } from "../../shared/api";
+import { hasVisibleText } from "../../shared/identity";
 import { scheduleTestRefresh } from "../../shared/testRefresh";
 import { DraftQuestions, type Selection } from "./DraftQuestions";
 import type { SelectedQuestion } from "./useQuestionBank";
@@ -155,7 +158,9 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
       .then(({ items, next }) => {
         if (!active) return;
         if (before !== changes.current) return reload();
-        setTests(items);
+        setTests(
+          items.map((test) => ({ ...test, title: testTitleLabel(test.title) })),
+        );
         setNextPage(next);
         setListFailed(false);
         if (!archive) cancel = scheduleTestRefresh(items, reload);
@@ -497,6 +502,8 @@ export function TestManager({ groups }: { groups: Group[] | null }) {
   );
 }
 
+const titleError = "Test nomiga ko‘rinadigan matn kiriting.";
+
 function TestForm({
   groups,
   idLabel,
@@ -565,6 +572,11 @@ function TestForm({
       return;
     const edit = testId && !copy;
     const form = new FormData(event.currentTarget);
+    const title = form.get("title");
+    if (!hasVisibleText(title)) {
+      setMessage(titleError);
+      return;
+    }
     const groupId = form.get("groupId");
     if (groupId && !groups.some((g) => g.id === groupId)) {
       setMessage(
@@ -589,7 +601,7 @@ function TestForm({
           },
           body: JSON.stringify({
             revision: edit ? draft?.revision : undefined,
-            title: form.get("title"),
+            title,
             groupId,
             duration: form.get("duration")
               ? Number(form.get("duration"))
@@ -667,7 +679,11 @@ function TestForm({
           aria-label="Test nomi"
           placeholder="Test nomi"
           maxLength={100}
-          defaultValue={draft?.title}
+          defaultValue={hasVisibleText(draft?.title) ? draft.title : ""}
+          onChange={(event) => {
+            if (message === titleError && hasVisibleText(event.target.value))
+              setMessage("");
+          }}
           required
         />
         <label>
@@ -696,7 +712,7 @@ function TestForm({
           )}
           {groups.map((g) => (
             <option key={g.id} value={g.id}>
-              ID {groupIdLabel(g.id)} · {g.name}
+              ID {groupIdLabel(g.id)} · {groupNameLabel(g.name)}
             </option>
           ))}
         </select>

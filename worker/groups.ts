@@ -1,3 +1,4 @@
+import { hasVisibleText } from "../src/shared/identity.ts";
 import type { GradeDoc } from "./grades";
 import { getAccessToken, type ServiceEnv } from "./google";
 import type { Env } from "./auth";
@@ -89,13 +90,8 @@ export async function createGroup(
     name?: unknown;
     requestId?: unknown;
   } | null;
-  const name = (typeof body?.name === "string" ? body.name : "").trim();
-  if (!name || name.length > 60) {
-    return Response.json(
-      { error: "Guruh nomini kiriting (60 belgigacha)" },
-      { status: 400 },
-    );
-  }
+  const name = groupName(body?.name);
+  if (name instanceof Response) return name;
 
   const requestId = body?.requestId;
 
@@ -232,7 +228,7 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
         ? [
             {
               id: document.name.split("/").pop()!,
-              name: document.fields.name.stringValue,
+              name: document.fields.name?.stringValue ?? "",
               code: document.fields.code.stringValue,
               joinOpen: document.fields.joinOpen.booleanValue,
               revision: managementRevision(document.fields),
@@ -240,7 +236,18 @@ export async function listGroups(env: Env & ServiceEnv, teacherId: string) {
           ]
         : [],
     ),
+    { headers: { "Cache-Control": "private, no-store" } },
   );
+}
+
+function groupName(value: unknown) {
+  const name = typeof value === "string" ? value.trim() : "";
+  return hasVisibleText(name) && name.length <= 60
+    ? name
+    : Response.json(
+        { error: "Guruh nomiga ko‘rinadigan matn kiriting (60 belgigacha)." },
+        { status: 400 },
+      );
 }
 
 export async function updateGroup(
@@ -278,20 +285,30 @@ export async function updateGroup(
   const oldCode = body?.expectedCode,
     open = body?.expectedOpen;
   const rotate = body?.newCode === true;
+  const name = body?.name === undefined ? undefined : groupName(body.name);
+  if (name instanceof Response) return name;
+  const rename = name !== undefined;
   if (
     typeof oldCode !== "string" ||
     !/^[A-Z2-9]{6}$/.test(oldCode) ||
     typeof open !== "boolean" ||
     typeof body?.requestId !== "string" ||
     !uuid.test(body.requestId) ||
-    (rotate
-      ? body.joinOpen !== undefined
-      : body.newCode !== undefined || body.joinOpen !== !open)
+    (rename
+      ? body.newCode !== undefined || body.joinOpen !== undefined
+      : rotate
+        ? body.joinOpen !== undefined
+        : body.newCode !== undefined || body.joinOpen !== !open)
   )
     return Response.json({ error: "Amal noto‘g‘ri." }, { status: 400 });
   const root = rootOf(env);
   const paths = [root + "/groups/" + id, root + "/codes/" + oldCode];
-  const operation = [body.requestId, oldCode, open, rotate].join(":");
+  const operation = [
+    body.requestId,
+    oldCode,
+    open,
+    rename ? "rename" : rotate,
+  ].join(":");
   // The last operation confirms a lost reply. Older requests can never run on a later revision.
   let remaining = 3;
   while (true) {
@@ -319,9 +336,13 @@ export async function updateGroup(
         current === revision + 1 &&
         fields.lastManagement?.stringValue === operation &&
         code &&
-        typeof joinOpen === "boolean"
+        typeof joinOpen === "boolean" &&
+        (!rename ||
+          (fields.name?.stringValue === name &&
+            code === oldCode &&
+            joinOpen === open))
       )
-        return Response.json({ code, joinOpen, revision: current });
+        return Response.json({ code, joinOpen, revision: current, name });
       if (current !== revision || code !== oldCode || joinOpen !== open)
         return conflict();
       if (
@@ -333,17 +354,31 @@ export async function updateGroup(
           { error: "Guruh kodi mos emas. O‘zgarish saqlanmadi." },
           { status: 409 },
         );
+      if (rename && fields.name?.stringValue === name)
+        return Response.json(
+          { error: "Guruh nomi o‘zgarmadi." },
+          { status: 400 },
+        );
       if (!remaining) return unavailable();
       remaining--;
-      const next: { code: string; joinOpen: boolean; revision: number } = {
+      const next: {
+        name?: string;
+        code: string;
+        joinOpen: boolean;
+        revision: number;
+      } = {
+        name,
         code: rotate ? newCode() : code,
-        joinOpen: rotate ? open : !open,
+        joinOpen: rotate || rename ? open : !open,
         revision: revision + 1,
       };
       if (rotate && next.code === oldCode) continue;
       const updates = {
-        code: { stringValue: next.code },
-        joinOpen: { booleanValue: next.joinOpen },
+        ...(rename
+          ? { name: { stringValue: name } }
+          : rotate
+            ? { code: { stringValue: next.code } }
+            : { joinOpen: { booleanValue: next.joinOpen } }),
         managementRevision: { integerValue: String(next.revision) },
         lastManagement: { stringValue: operation },
       };
