@@ -2,7 +2,7 @@ import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc } from "./grades";
 import { isId } from "./draft";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, queryRows } from "./groups";
 import {
   historyStore,
   restoreCancellationTime,
@@ -93,7 +93,7 @@ async function readArchive(
       response = await query(true);
     }
   }
-  const rows = await firestoreRows<{ document?: Doc }>(response);
+  const rows = await queryRows(response);
   const docs = rows.flatMap((row) => (row.document ? [row.document] : []));
 
   if (docs.length < limit) {

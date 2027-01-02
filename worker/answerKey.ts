@@ -1,7 +1,7 @@
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, queryRows } from "./groups";
 import type { Env } from "./auth";
-import { list, versionOf, type GradeDoc } from "./grades";
+import { list, versionOf } from "./grades";
 import { gradingKey } from "./evaluation";
 import {
   advance,
@@ -58,7 +58,7 @@ export async function handleKey(
           },
         },
       });
-      const rows = await firestoreRows<{ document?: GradeDoc }>(history);
+      const rows = await queryRows(history);
       const active = test.fields.gradeSet?.stringValue;
       if (
         active &&

@@ -77,7 +77,7 @@ export async function questionPrint(
   return printVersion + (await digest([text, choices.sort()]));
 }
 
-export type Question = { id: string; version?: string | null; print?: string };
+type Question = { id: string; version?: string | null; print?: string };
 export function questionsOf(fields: Fields): Question[] {
   const versions = fields.questionVersions?.mapValue?.fields;
   const prints = fields.questionPrints?.mapValue?.fields;

@@ -1,7 +1,12 @@
 import { isCurrentAttempt, readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
 import { checkAccess, type Env } from "./auth";
-import { orderedDocuments, firestore, firestoreRows } from "./groups";
+import {
+  orderedDocuments,
+  firestore,
+  firestoreRows,
+  queryRows,
+} from "./groups";
 import { allGradesReady } from "./gradeReadiness";
 import { evaluateAnswers, gradingKey, type GradingKey } from "./evaluation";
 import { attemptDeadline, gradingDue } from "./timing";
@@ -89,7 +94,7 @@ async function hasAttempt(
       select: { fields: [{ fieldPath: "status" }] },
     },
   });
-  const rows = await firestoreRows<{ document?: Doc }>(response);
+  const rows = await queryRows(response);
   return rows.some((row) => row.document);
 }
 
@@ -455,7 +460,7 @@ async function releaseNextBatch(
         transaction,
         structuredQuery: attemptsQuery(testId, batchSize + 1),
       });
-      const attempts = await firestoreRows<{ document?: Doc }>(active);
+      const attempts = await queryRows(active);
       pending = attempts.flatMap((r) => r.document ?? []);
     }
     const now = Date.now();

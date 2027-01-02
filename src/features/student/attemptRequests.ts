@@ -27,6 +27,12 @@ async function saveNearDeadline(
   const deadline = performance.now() + remaining;
   const first = send();
   if (remaining <= 0 || remaining > 5000) return first;
+  // A successful status alone does not confirm this choice. Use the
+  // existing retry window for incomplete replies and request timeouts.
+  const temporary = ({ response, data }: Awaited<typeof first>) =>
+    response.status >= 500 ||
+    response.status === 408 ||
+    (response.ok && data?.revision !== changeId);
   let timer: ReturnType<typeof setTimeout>;
   const delay = new Promise<undefined>((resolve) => {
     timer = setTimeout(resolve, Math.min(1000, remaining / 2));
@@ -42,7 +48,7 @@ async function saveNearDeadline(
   // Yangi tanlov yoki bekor qilish esa kutishni darhol to‘xtatadi.
   const early = await Promise.race([
     first.then(
-      (reply) => (reply.response.status >= 500 ? delay : reply),
+      (reply) => (temporary(reply) ? delay : reply),
       () => delay,
     ),
     delay,
@@ -82,7 +88,7 @@ async function saveNearDeadline(
         if (lastTick && performance.now() < deadline) resolve(undefined);
       };
       request.then((reply) => {
-        if (reply.response.status >= 500) failed();
+        if (temporary(reply)) failed();
         else if (reply.response.status >= 400) denied ??= reply;
       }, failed);
     }

@@ -373,6 +373,36 @@ for (const action of ["grant", "reopen"]) {
   );
 }
 
+test("an incomplete permission read cannot disclose answers after a new makeup grant", async (t) => {
+  const f = await fixture(t);
+  await f.submit();
+  f.at("11:00");
+  const preview = await f.review();
+  assert.ok(preview.revision);
+  await ok(await f.retake(f.id, "c", { hours: 1 }));
+  const original = globalThis.fetch;
+  let incomplete;
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (
+      incomplete &&
+      url.endsWith(":runQuery") &&
+      JSON.parse(init.body).structuredQuery.from[0].collectionId ===
+        "permissions"
+    )
+      return Response.json(incomplete);
+    return original(url, init);
+  });
+  for (incomplete of [[], [{}], [{ document: {} }]]) {
+    assert.equal((await f.open(preview)).status, 503);
+    assert.equal(f.fields().analysisOpenedAt, undefined);
+    assert.equal(f.audit(), undefined);
+  }
+  incomplete = null;
+  assert.equal((await f.open(preview)).status, 409);
+  f.at("12:00");
+  await ok(await f.open());
+});
+
 test("a failed commit leaves no audit or exposure, parallel confirmations succeed once", async (t) => {
   const f = await fixture(t);
   await f.submit();

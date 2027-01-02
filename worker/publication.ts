@@ -1,7 +1,7 @@
 import type { Draft } from "./draft";
 import { gradingQuestion } from "./evaluation";
 import type { GradeDoc, GradeValue } from "./grades";
-import { optionError, questionVersion } from "./questions";
+import { questionContentError, questionVersion } from "./questions";
 import { questionPrint, questionText } from "./questionUsage";
 
 // Tekshirilgan savollar va kalitlar aynan shu ko‘rinishda nashr qilinadi.
@@ -33,7 +33,11 @@ export async function publicationContent(
     const checked = gradingQuestion(fields, key.fields.correct);
     if (!checked)
       return `${number}-savolning turi, variantlari yoki javob kaliti yaroqsiz. Savollar bankini tekshiring.`;
-    const invalid = optionError([...checked.options.values()]);
+    const invalid = questionContentError(
+      checked.text,
+      [...checked.options.values()],
+      topic?.stringValue ?? "",
+    );
     if (invalid) return `${number}-savol. ${invalid}`;
     const print = await questionPrint(fields);
     if (!print) return `${number}-savol matni va variantlarini tekshiring.`;

@@ -1,7 +1,9 @@
+import { hasVisibleText } from "../src/shared/identity.ts";
 import type { ServiceEnv } from "./google";
 import {
   firestore,
   firestoreRows,
+  queryRows,
   orderedDocuments,
   writeConflict,
   type DocumentRow,
@@ -29,13 +31,22 @@ const fail = (error: string, status = 400) =>
 const text = (value: string) => ({ stringValue: value });
 const optionId = (index: number) => "abcdef"[index];
 
-export function optionError(options: string[]) {
+export function questionContentError(
+  question: string,
+  options: string[],
+  topic?: string,
+) {
+  // Already published snapshots are reviewed by text and answers alone.
+  if (topic !== undefined && (!hasVisibleText(topic) || topic.length > 60))
+    return "Mavzuni kiriting (60 belgigacha)";
+  if (!hasVisibleText(question) || question.length > 1000)
+    return "Savol matnini kiriting (1000 belgigacha)";
   const invalid = "2 tadan 6 tagacha to'ldirilgan variant kerak";
   if (options.length < 2 || options.length > 6) return invalid;
   const seen = new Map<string, number>();
   for (const [i, option] of options.entries()) {
     const label = questionText(option);
-    if (!label || option.length > 300) return invalid;
+    if (!hasVisibleText(label) || option.length > 300) return invalid;
     const first = seen.get(label);
     if (first !== undefined)
       return `${first + 1}- va ${i + 1}-variantlar bir xil. Turli javoblar kiriting.`;
@@ -213,11 +224,7 @@ export async function createQuestion(
     : [];
   const correct = Array.isArray(body?.correct) ? body.correct : [];
 
-  if (!topic || topic.length > 60)
-    return fail("Mavzuni kiriting (60 belgigacha)");
-  if (!questionText(question) || question.length > 1000)
-    return fail("Savol matnini kiriting");
-  const invalid = optionError(options);
+  const invalid = questionContentError(question, options, topic);
   if (invalid) return fail(invalid);
   if (type !== "single" && type !== "multiple")
     return fail("Savol turi noto'g'ri");
@@ -303,8 +310,8 @@ export function questionDetails(
   return {
     revision,
     version: key ? revision : null,
-    topic: fields.topic.stringValue,
-    text: fields.text.stringValue,
+    topic: fields.topic?.stringValue ?? "",
+    text: fields.text?.stringValue ?? "",
     type: fields.type.stringValue,
     options: list(fields.options).map((v) => ({
       id: v.mapValue?.fields?.id?.stringValue,
@@ -352,7 +359,7 @@ export async function listQuestions(
         },
       },
     });
-    const rows = await firestoreRows<{ document?: GradeDoc }>(response);
+    const rows = await queryRows(response);
     return rows.flatMap(({ document }) =>
       document
         ? [

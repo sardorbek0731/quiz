@@ -1,6 +1,44 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, ok, iso, minute } from "./quiz.mjs";
+import { scheduleTestRefresh } from "../src/shared/testRefresh.ts";
+
+test("a distant teacher refresh respects browser timer limits and can be cancelled on navigation", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0,
+    calls = 0;
+  t.mock.method(performance, "now", () => now);
+  const prior = globalThis.window;
+  globalThis.window = { setTimeout, clearTimeout };
+  t.after(() => {
+    if (prior === undefined) delete globalThis.window;
+    else globalThis.window = prior;
+  });
+  const tick = (ms) => {
+    now += ms;
+    t.mock.timers.tick(ms);
+  };
+  const refresh = () => calls++;
+  assert.equal(
+    scheduleTestRefresh([{}, { refreshInMs: 0 }], refresh),
+    undefined,
+  );
+  const max = 2_147_483_647;
+  const cancel = scheduleTestRefresh(
+    [{ refreshInMs: max + 100 }, { refreshInMs: max + 17 }],
+    refresh,
+  );
+  tick(max);
+  tick(16);
+  assert.equal(calls, 0);
+  tick(1);
+  assert.equal(calls, 1);
+  cancel();
+  const stop = scheduleTestRefresh([{ refreshInMs: 1000 }], refresh);
+  stop();
+  tick(1000);
+  assert.equal(calls, 1);
+});
 
 const summary = async (f, id) =>
   (await ok(await f.all())).find((row) => row.id === id);

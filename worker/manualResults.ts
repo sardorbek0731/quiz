@@ -4,6 +4,7 @@ import {
   orderedDocuments,
   firestore,
   firestoreRows,
+  queryRows,
   type ReadScope,
 } from "./groups";
 import { resultReleased, testWrites } from "./releaseRounds";
@@ -154,7 +155,7 @@ export async function testDocuments(
       );
     }
   }
-  const rows = await firestoreRows<{ document?: ResultDoc }>(response);
+  const rows = await queryRows(response);
   return rows.flatMap(({ document }) => (document ? [document] : []));
 }
 

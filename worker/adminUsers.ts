@@ -9,6 +9,7 @@ import { getAccessToken, type ServiceEnv } from "./google";
 import {
   firestore,
   firestoreRows,
+  queryRows,
   orderedDocuments,
   writeConflict,
 } from "./groups";
@@ -93,7 +94,7 @@ export async function handleUsers(
       structuredQuery: { from: [{ collectionId: "users" }] },
     });
     if (!response.ok) throw new Error("Firestore o'qilmadi");
-    const rows = await firestoreRows<{ document?: Doc }>(response);
+    const rows = await queryRows(response);
 
     const profiles = rows.flatMap(({ document }) => {
       const role = document?.fields.role?.stringValue;

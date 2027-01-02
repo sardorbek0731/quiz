@@ -56,6 +56,54 @@ test("concurrent first saves agree on one ID, fresh requests and other owners re
   assert.equal((await bank("other")).length, 1);
 });
 
+test("create and edit reject invisible or overlong content without changing the saved pair", async (t) => {
+  mockFirestore(t);
+  await ok(await save(crypto.randomUUID()));
+  const before = await bank();
+  const edit = (fields) => {
+    const request = req(before[0].id, { ...body, ...fields }, "PUT");
+    request.headers.set("X-Question-Revision", before[0].revision);
+    return createQuestion(request, env, "owner");
+  };
+  for (const [field, max] of [
+    ["topic", 60],
+    ["text", 1000],
+    ["options", 300],
+  ]) {
+    for (const value of [
+      "\u200b",
+      "\u2800",
+      "\u0301\u2060",
+      "\u0000",
+      "x".repeat(max + 1),
+    ]) {
+      const patch = {
+        [field]: field === "options" ? ["A", value, "C"] : value,
+      };
+      assert.equal((await save(crypto.randomUUID(), patch)).status, 400, field);
+      assert.equal((await edit(patch)).status, 400, field);
+    }
+  }
+  assert.deepEqual(await bank(), before);
+  const valid = {
+    topic: "O‘zbek tili".padEnd(60, "а"),
+    text: "می‌روم".padEnd(1000, "字"),
+    options: ["👩‍🏫", "A\u0301", "x".repeat(300)],
+  };
+  await ok(await edit(valid));
+  await ok(await save(crypto.randomUUID(), valid));
+  const items = await bank();
+  assert.equal(items.length, 2);
+  for (const q of items) {
+    assert.equal(q.topic, valid.topic);
+    assert.equal(q.text, valid.text);
+    assert.deepEqual(
+      q.options.map((o) => o.text),
+      valid.options,
+    );
+  }
+});
+
 test("a missing or malformed request ID never creates a question", async (t) => {
   mockFirestore(t);
   for (const key of [undefined, "", "abc", "-".repeat(36)])

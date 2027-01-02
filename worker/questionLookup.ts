@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows, type ReadScope } from "./groups";
+import { firestore, firestoreRows, queryRows, type ReadScope } from "./groups";
 import {
   list,
   type GradeDoc as Doc,
@@ -40,7 +40,7 @@ export function hasLookup(fields: Fields) {
 }
 
 class MissingIndex extends Error {}
-async function checked<T>(response: Response) {
+async function checkIndex(response: Response) {
   if (response.status === 400) {
     const data = (await response.json()) as
       | { error?: { status?: string; message?: string } }
@@ -53,7 +53,7 @@ async function checked<T>(response: Response) {
       throw new MissingIndex();
     throw new Error("Savollar tarixi so‘rovi bajarilmadi.");
   }
-  return firestoreRows<T>(response);
+  return response;
 }
 
 // Bir xil tranzaksiya yoki readTime da belgilangan testlar jami testlarning
@@ -67,8 +67,8 @@ async function covered(env: Database, scope: ReadScope, owner: unknown) {
         aggregations: [{ alias: "tests", count: {} }],
       },
     });
-    const rows = await checked<{ result?: { aggregateFields?: Fields } }>(
-      response,
+    const rows = await firestoreRows<{ result?: { aggregateFields?: Fields } }>(
+      await checkIndex(response),
     );
     const results = rows.filter((r) => r.result);
     const n = results[0]?.result?.aggregateFields?.tests?.integerValue;
@@ -137,7 +137,7 @@ export async function findTests(
         }),
       },
     });
-    const rows = await checked<{ document?: Doc }>(response);
+    const rows = await queryRows(await checkIndex(response));
     const docs = rows.flatMap((r) => r.document ?? []);
     if (
       docs.some(

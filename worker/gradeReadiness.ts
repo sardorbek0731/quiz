@@ -1,6 +1,6 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, firestoreRows, queryRows } from "./groups";
 import { isCurrentAttempt } from "./attemptId";
 import { analysisModeOf } from "./analysisPolicy";
 import { gradingKey, type GradingKey } from "./evaluation";
@@ -248,7 +248,7 @@ async function checkPages(
         limit,
       },
     });
-    const rows = await firestoreRows<{ document?: Doc }>(response);
+    const rows = await queryRows(response);
     const docs = rows.flatMap((r) => (r.document ? [r.document] : []));
     if (docs.length !== Math.min(size - seen, limit))
       throw new Error("Baholar sahifasi to‘liq emas.");

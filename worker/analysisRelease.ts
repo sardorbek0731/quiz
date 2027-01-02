@@ -1,7 +1,7 @@
 import { effectiveTest, testWrites, releaseStats } from "./releaseRounds";
 import { readGroupKey, type GroupKeyReview } from "./gradeReadiness";
 import { verifiedAnswers, type GradingKey } from "./evaluation";
-import { optionError } from "./questions";
+import { questionContentError } from "./questions";
 import { regradeBlock } from "./regradeGuard";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
@@ -25,7 +25,6 @@ import { analysisLocked, analysisModeOf } from "./analysisPolicy";
 import { questionConflicts } from "./questionConflicts";
 import {
   questionsOf,
-  questionText,
   readUsageDocs,
   savedQuestions,
   usageChange,
@@ -148,8 +147,8 @@ export async function analysisReview(
     try {
       const saved = await savedQuestions(questionsOf(fields), content.fields);
       if (
-        [...questions.values()].some(
-          (q) => !questionText(q.text) || optionError([...q.options.values()]),
+        [...questions.values()].some((q) =>
+          questionContentError(q.text, [...q.options.values()]),
         )
       )
         reason = "Savol matni yoki variantlarini tekshirish kerak.";

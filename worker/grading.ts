@@ -2,7 +2,7 @@ import { effectiveTest } from "./releaseRounds";
 import type { Env } from "./auth";
 import { readAttemptId } from "./attemptId";
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, firestoreRows, queryRows } from "./groups";
 import {
   gradeAttempt,
   markGradeReview,
@@ -82,9 +82,7 @@ async function retry<T>(
 
 async function query(env: WorkerEnv, structuredQuery: unknown) {
   const response = await request(env, "runQuery", { structuredQuery });
-  const rows = await firestoreRows<{ document?: Doc; readTime?: string }>(
-    response,
-  );
+  const rows = await queryRows(response);
   return {
     docs: rows.flatMap((row) => (row.document ? [row.document] : [])),
     readTime: rows.at(-1)?.readTime,

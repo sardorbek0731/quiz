@@ -1,7 +1,7 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc } from "./grades";
-import { firestore, firestoreRows, type ReadScope } from "./groups";
+import { firestore, queryRows, type ReadScope } from "./groups";
 import {
   overlaps,
   readUsageDocs,
@@ -55,7 +55,7 @@ async function outstanding(
             : byTest,
       },
     });
-    const rows = await firestoreRows<{ document?: Doc }>(response);
+    const rows = await queryRows(response);
     return rows.flatMap((r) => (r.document ? [r.document.fields] : []));
   }
   if ("transaction" in scope && ids.length)

@@ -1,8 +1,8 @@
 # Quiz · Ishga tushirish yo‘l xaritasi
 
-> **Hozirgi holat — ichki sinovga tayyor.** [5.1–5.11](#guruh-arxivi) birgalikda va [6.1](#bank) alohida mahalliy tekshiruvdan o‘tdi. Haqiqiy sinfni ulashdan oldin ochiq xatolarni tuzatish va [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
+> **Hozirgi holat — ichki sinovga tayyor.** 1–5-bosqichlar va [6.1–6.2](#bank) bo‘yicha mahalliy tekshiruv yakunlandi. Sinf ulashdan oldin [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
 >
-> **Navbatdagi ish — [6.2 · Savol mavzusi, matni va variantlari](#bank).** Ko‘rinmas mavzuni rad etish, yaratish va tahrirlashdagi matn qoidalarini bir xil tekshirish.
+> **Navbatdagi ish — [6.3 · Javob kaliti](#bank).** Ko‘p javobli savolda bitta yoki barcha variantlarni to‘g‘ri deb belgilash mumkinligini kelishamiz. Yaratish, tahrirlash va qayta baholash qoidalarini solishtiramiz.
 
 [Holat va dalillar](#holat) · [Saqlanadigan qoidalar](#asos) · [Guruhlar](#guruhlar) · [Savollar banki](#bank) · [Ishga tayyorlash](#tayyorlash) · [Chiqarish qarori](#chiqarish) · [Keyingi imkoniyatlar](#keyin) · [Yangilash tartibi](#yangilash)
 
@@ -10,7 +10,7 @@
 
 | Navbat | Ish | Qachon keyingisiga o‘tamiz |
 |---|---|---|
-| 1 | **6.2–6.9** · Savollar banki | Matn, kalit, tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
+| 1 | **6.3–6.9** · Savollar banki | Kalit, tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
 | 2 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
 | 3 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
 | 4 | **12–13** · Qo‘shimcha imkoniyatlar va dizayn | Ustuvorlikni sinfdagi ehtiyoj belgilaydi. Testni bajarishga xalaqit beradigan qulaylik muammolari 11 da hal qilinadi. |
@@ -20,19 +20,27 @@ Bosqich raqami vazifani bildiradi. Bajarish navbati muammoning ta’siriga qarab
 <a id="holat"></a>
 ## Tekshiruv natijalari va chegaralari
 
-**So‘nggi keng tekshiruv — `97e7714`**, 5.6 yakuni. Quyidagi jadval o‘sha versiyaga tegishli. [5.7](#guruhlar), [6.1](#bank), [5.8](#guruh-nomi) va [5.9–5.11](#guruh-arxivi) bo‘yicha o‘zgarishlar va sinovlar alohida qayd etildi.
+**So‘nggi keng tekshiruv — `43e6f39` asosida, shu commitdagi tuzatishlar bilan.** Dastlab 1 073 ta sinov o‘tdi. Qo‘shimcha sinovlarda to‘rtta muammo takrorlandi va tuzatildi. Jadval yakuniy mahalliy holatni ko‘rsatadi.
 
 | Tekshiruv | Natija | Chegarasi |
 |---|---|---|
-| Tarkib va bog‘lanishlar | Gitdagi 184 fayl ro‘yxati ko‘rildi. [React](src/main.tsx) va [Worker](worker/index.ts) kirish nuqtalaridan 64 ta mijoz va 60 ta server TS/TSX fayliga yo‘l bor. | Bog‘lanish borligi fayldagi har bir tarmoq ishlatilishini isbotlamaydi. |
-| Avtomatik sinov | Node 24.16.0 bilan 43 test faylida **1 002 ta o‘tdi**, 0 xato, 0 o‘tkazib yuborildi. | Qamrovga kirgan 79 faylda qatorlar 98,13%. 38 ta React `.tsx` fayli hisobotga kirmagan. [Sinov modeli](tests/firestore.mjs) Google token olishni almashtiradi. |
-| Yig‘ish | ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. | Asosiy JS 961,62 kB, gzip bilan 292,25 kB. Vite hajm haqida ogohlantirdi. |
-| Mahalliy brauzer | Uchala rolning paneli ochildi. O‘quvchi shartlarni ko‘rdi, test boshladi, javob saqlandi. Ikkinchi oynada davom etish to‘xtatildi. Ikki panelda ham **1/1**. Yangi ruxsat berilgach eski baho ochildi. | Ilova va Worker kodi ishlatildi. Akkauntlar sun’iy, Firebase xizmatlari mahalliy modelda. Haqiqiy kirish, ikki qurilma va mobil fon rejimi hali tekshirilmagan. |
-| Aralash yakunlash | 30 va 100 ta bir savolli urinish. Har bir sinovda o‘quvchilarning yarmi qo‘lda topshirdi, qolganini navbat baholadi. **130 ta bahoning hammasi mos keldi.** Javobsiz 33 ta urinishga 0 ball berildi. | Server vaqti boshqarildi. `afterAll` rejimida namuna bahosi avval yashirin, baholashdan so‘ng ochiq. Haqiqiy tarmoq tezligi va sig‘imi o‘lchanmadi. |
+| Tarkib va bog‘lanishlar | 193 fayl, jumladan 127 ta dastur TS/TSX fayli. [React](src/main.tsx) va [Worker](worker/index.ts) orqali barcha dastur modullariga yo‘l bor. Ikki tur faqat o‘z moduli ichida qoldirildi, takroriy hujjat turlari olib tashlandi. | Statik tahlil barcha fayllarni qamradi. Qo‘lda kod ko‘rigi foydalanuvchi amallari va xato yo‘llariga qaratildi. |
+| Avtomatik sinov | Node 24.16.0 bilan 49 faylda **1 088 ta sinov o‘tdi**, 0 xato, 0 o‘tkazib yuborildi. Qamrovga kirgan 82 faylda qatorlar 99,15%, tarmoqlar 92,62%. | 38 ta `.tsx` va 7 ta `.ts` fayl qamrovdan tashqarida. [Worker orqali sinov](tests/workerFlow.test.mjs) guruh ochishdan bahoni e’lon qilish va tarixgacha boradi. Auth va Firestore mahalliy modelda. |
+| Yig‘ish | ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. | Asosiy JS 967,07 kB, gzip bilan 294,16 kB. Vite hajm haqida ogohlantirdi. 9.12 da rollar bo‘yicha yuklashni o‘lchaymiz. |
+| Mahalliy brauzer | Uchala panel ochildi. Javobsiz savol haqida ogohlantirish chiqdi. Tanlov saqlandi. Ikkinchi oynadan davom ettirish to‘xtatildi. O‘quvchi va o‘qituvchida **1/1**. Ko‘rinmas mavzu rad etildi, tuzatilgach bitta savol yaratildi. | React ekranlari va Worker mahalliy sinov akkauntlari bilan ishladi. Haqiqiy kirish, mobil fon rejimi va ikki qurilma sinovi qoladi. |
+| Aralash yakunlash | 30 va 100 ta bir savolli urinishdan 65 tasini o‘quvchilar topshirdi, 65 tasini navbat yakunladi. **130/130** baho mos keldi. 44 ta bo‘sh javob 0 ball oldi. | `afterAll` rejimi, vaqt boshqarildi. Haqiqiy tarmoq sig‘imi o‘lchanmadi. |
+| 100 ta savol | Eskirgan qoralama to‘xtatildi. Tasdiqlab e’lon qilingach, savolni bankdan o‘chirish nusxaga ta’sir qilmadi. Kalit tuzatilgach 100 ball 99 ga tushdi. Tarixda 99 ball, tahlilda 100 savol. | Qo‘shimcha mahalliy sinov. 6.9 da qolgan holatlar bilan birga takrorlanadi. |
+
+**Tekshiruvda tuzatilgan holatlar**
+
+- [Tahlilni ochish](tests/analysis.test.mjs) paytida ruxsatlar chala o‘qilsa, server tahlilni yopiq saqlaydi. Yangi ruxsat mavjud bo‘lsa eski tasdiq bilan javoblar ochilmaydi. `runQuery` javoblari uchun [umumiy tekshiruv](worker/groups.ts) ishlatiladi.
+- [Oxirgi javob](tests/attemptRequests.test.mjs) uchun `408` yoki tanlov versiyasini tasdiqlamaydigan `200` kelsa, muddat ichida ayni tanlovni qayta yuborish imkoniyati saqlanadi.
+- [Google xizmat tokeni](tests/google.test.mjs) bo‘sh bo‘lsa saqlanmaydi. Amal muddati, xatodan keyin tiklanish va bitta HTTP so‘rovidagi parallel o‘qishlar vaqtinchalik kalit bilan tekshirildi.
+- [6.2](#bank) da savol mavzusi, matni va variantlarini saqlash va nashr qilish tekshiruvi birlashtirildi.
 
 ### Ro‘yxatlarni ochishdagi o‘qishlar
 
-Quyida mahalliy model qaytargan hujjatlar sanalgan. Bo‘sh so‘rovlar, indekslar, Auth va tarmoq sarfi alohida o‘lchanadi. Bu sonlardan tarif narxini bevosita chiqarib bo‘lmaydi.
+Avvalgi o‘lchovlarda mahalliy model qaytargan hujjatlar sanalgan. Bo‘sh so‘rovlar, indekslar, Auth va tarmoq sarfi alohida o‘lchanadi. Bu sonlardan tarif narxini bevosita chiqarib bo‘lmaydi.
 
 | Amal | Kuzatuv | Qaysi qarorga ta’sir qiladi |
 |---|---|---|
@@ -112,7 +120,7 @@ Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi
 <a id="bank"></a>
 ## 6 · Savollar banki
 
-**Ochiq xato · 6.2.** Faqat ko‘rinmas `U+200B` belgisidan iborat savol mavzusi `201` bilan saqlandi. Savol matni yoki variant uchun server `400` qaytardi. Mavzuni yaratish va tahrirlashda 5.8 dagi qoidani qo‘llash, eski yozuvlar va ko‘p tilli matnlarni tekshirish kerak.
+**6.2 mahalliy sinovdan o‘tdi.** [Yaratish va tahrirlash](tests/questionCreation.test.mjs) ko‘rinmas belgilar, chegara uzunliklari, ko‘p tilli matn va emoji bilan tekshirildi. [Nashrdan oldin](tests/publication.test.mjs) yaroqsiz eski savol tuzatish uchun bankda qoladi. Avval e’lon qilingan testlar qayta yozilmaydi.
 
 **6.1 mahalliy sinovdan o‘tdi.** [9 ta yangi sinov](tests/questionCreation.test.mjs) qo‘shildi. Jami **1 026 ta test o‘tdi**, xato va o‘tkazib yuborilgan sinov yo‘q. ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. Asosiy JS hajmi haqidagi ogohlantirish saqlanmoqda (963,58 kB, gzip bilan 292,80 kB).
 
@@ -125,7 +133,8 @@ Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi
 | Band | Hozirgi holat va ishning tugash mezoni |
 |---|---|
 | **6.1 · Bajarildi** | [Server](worker/questions.ts) o‘qituvchi va so‘rov raqamidan doim bir xil savol ID sini hosil qiladi. Savol va kalit birga yoziladi. Tasdiq noaniq bo‘lsa, ikkala hujjatning egasi va mazmuni tekshiriladi. ID hisoblash tartibi va o‘chirilgan savol belgisi saqlansin. |
-| **6.2–6.3 · Matn va kalit** | 2–6 turli variant, yaroqli indekslar va bitta javobli turda aynan bir kalit tekshiriladi. Ko‘p javobli turda barcha to‘g‘ri variantlar aniq tanlansa 1 ball. Bitta yoki hamma variant to‘g‘ri bo‘lishiga ruxsat berishni kelishish. 6.2 da faqat ko‘rinmas belgidan iborat mavzuni rad etish. Mavzu, matn va variant chegaralarini tahrirda ham sinash. |
+| **6.2 · Bajarildi** | [Umumiy qoida](worker/questions.ts) mavzu uchun 60, savol matni uchun 1 000, har bir variant uchun 300 belgi chegarasini tekshiradi. Har maydonda ko‘rinadigan matn bo‘lishi shart. |
+| **6.3 · Javob kaliti** | 2–6 turli variant, yaroqli indekslar va bitta javobli turda aynan bir kalit tekshiriladi. Ko‘p javobli turda barcha to‘g‘ri variantlar aniq tanlansa 1 ball. Hozir bitta yoki hamma variant to‘g‘ri bo‘lishi mumkin. Shu qoidani saqlashni kelishish. |
 | **6.4–6.5 · Tahrir va o‘chirish** | Savol va kalit versiyasi birga tekshiriladi. O‘chirilgan savolda egasining belgisi qoladi. Ikki oyna, eskirgan qoralama va nashr qilingan nusxani birga sinash. O‘zgargan tanlov tasdiqsiz e’lon qilinmasin, avvalgi test bahosi o‘zgarmasin. |
 | **6.6–6.7 · Nusxa va tarix** | [E’lon oldi tekshiruvi](worker/publication.ts) va [foydalanish tarixi](worker/questionUsage.ts) bor. Variant tartibi almashgan nusxa, zid kalit, ochilgan tahlil, nazorat va mashq testlari bilan sinash. Chala tarixni «ishlatilmagan» deb ko‘rsatmaslik. |
 | **6.8 · Mavzu va qidiruv** | [Bank](src/features/teacher/useQuestionBank.ts) talab bo‘yicha ochiladi, ochilgach to‘liq olinadi. Qidiruv, mavzu va sahifalashni serverda bog‘lash. Sahifalar orasida qoralama tanlovi, versiya va tartib saqlansin. 1 000 savolda qayta o‘lchash. |
@@ -187,7 +196,7 @@ Quyidagilar tavsiya etilgan qabul shartlari. Har biriga tekshirilgan versiya, mu
 | **11.7–11.9** | Aloqani oxirgi javob paytida uzish, sekin ulanish, 9 dagi yuklama, faol urinish vaqtida yangi versiyaga o‘tish va avvalgisiga qaytish. | Tasdiqlangan javob va baho saqlanadi. Tasdiqsiz tanlov holati ko‘rinadi. Qayta ulanish ortiqcha urinish ochmaydi. Navbat qolgan ishni tugatadi. |
 | **11.10** | Kichik sinf oldidan 5–10-bosqichlar dalillarini ko‘rish, so‘ng bitta o‘qituvchi va kichik sinf bilan nazorat darsi. | Kuzatilgan sarf, kechikish, muammo va qaytish tartibi qayd etiladi. Natijalar qayta solishtirilgach ko‘lam oshiriladi. |
 
-**Kichik sinfgacha** — tasdiqlangan asosiy xatolar yopilgan, vakolatlar va zaxiradan tiklash tekshirilgan, sinf hajmi o‘lchovga mos, 11.1–11.9 o‘tgan bo‘lsin. Hali qo‘shilmagan arxiv, o‘chirish, import yoki dizayn bo‘yicha qarorlarni alohida qoldirish mumkin.
+**Kichik sinfgacha** — tasdiqlangan asosiy xatolar yopilgan, vakolatlar va zaxiradan tiklash tekshirilgan, sinf hajmi o‘lchovga mos, 11.1–11.9 o‘tgan bo‘lsin. Import va dizayn bo‘yicha qarorlarni alohida qoldirish mumkin.
 
 **To‘xtash sharti** — bitta tasdiqlangan javob yo‘qolsa, baho mos kelmasa, ruxsatsiz amal bajarilsa yoki yopiq ma’lumot ko‘rinsa, yangi sinflarni ulamaymiz. Faol ishlarni himoyalaymiz, ta’sirlangan yozuvlarni aniqlaymiz, sababni tuzatib aynan o‘sha ssenariyni qayta sinaymiz.
 
@@ -209,10 +218,11 @@ Quyidagilar tavsiya etilgan qabul shartlari. Har biriga tekshirilgan versiya, mu
 1. **Ish boshida** `git status -sb` va `git log -1 --oneline -- . ':(exclude)ROADMAP.md'` bilan kod versiyasini tekshiramiz. Quyidagi buyruq oxirgi keng tekshiruvdan keyingi farqni ko‘rsatadi. Yangi va saqlanmagan fayllarni ham hisobga olamiz.
 
    ```powershell
-   git diff --name-status 97e7714 -- . ':(exclude)ROADMAP.md'
+   $baseline = git log -1 --format=%H -G'^[*][*]So.* keng tekshiruv ' -- ROADMAP.md
+   git diff --name-status $baseline -- . ':(exclude)ROADMAP.md'
    ```
 
-2. **Farq bo‘lsa** ta’sirlangan qoidalarni qayta tekshiramiz. Eski o‘lchov o‘z versiyasiga tegishli qoladi. Xizmat sozlamalari Gitdan tashqarida o‘zgarsa, muhit dalilini ham yangilaymiz. Keng tekshiruv qaytarilgandagina tayanch versiya va buyruqdagi ID ni almashtiramiz.
+2. **Farq bo‘lsa** ta’sirlangan qoidalarni qayta tekshiramiz. Eski o‘lchov o‘z versiyasiga tegishli qoladi. Xizmat sozlamalari Gitdan tashqarida o‘zgarsa, muhit dalilini ham yangilaymiz. Keng tekshiruv qaytarilgandagina «So‘nggi keng tekshiruv» satrini yangilaymiz. Buyruq shu satr o‘zgargan oxirgi commitni oladi.
 3. **Bitta muammo bir joyda yuritiladi.** Tuzatilgan holatni qayta yozmaymiz. 5.7 va 6.1 dagi takrorlar 8.4 uchun ham dalil. 9 da shu ishlardan keyingi sarfni solishtiramiz. Yangidan topilgan holatni tegishli bandga qo‘shamiz. Raqamni boshqa ma’noda ishlatmaymiz.
 4. **Bandni yopishdan oldin** xatoni ko‘rsatadigan sinov, odatiy holat va tegishli qo‘shni jarayonlar tekshiriladi. Kod o‘zgarsa `npm test`, `npm run lint`, `npm run build`, `git diff --check` va o‘zgarishlar ko‘rigi bajariladi. Worker o‘zgarsa lokal yig‘ish, ekran o‘zgarsa brauzer sinovi qo‘shiladi. Tekshirilmagan muhit ochiq ko‘rsatiladi.
 5. **Yakunida** yuqoridagi birinchi ishni almashtiramiz. Bajarilgan bandni qisqartirib, saqlanadigan qoida va sinovga havola qoldiramiz. Shu bosqichning kodi, sinovlari va reja yangilanishi bitta alohida commitga kiradi. Tafsilotlar Git tarixida qoladi. Push alohida kelishiladi.

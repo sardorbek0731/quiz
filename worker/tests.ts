@@ -3,7 +3,8 @@ import type { ServiceEnv } from "./google";
 import {
   checkedFirestoreRows,
   firestore,
-  firestoreRows,
+  queryRows,
+  rootOf,
   scheduleChange,
   writeConflict,
 } from "./groups";
@@ -30,23 +31,17 @@ import {
   usageChange,
 } from "./questionUsage";
 import { questionLookupKeys } from "./questionLookup";
-import { gradeRequirements, scorePolicyOf, historyPageSize } from "./grades";
+import {
+  gradeRequirements,
+  scorePolicyOf,
+  historyPageSize,
+  type GradeDoc as Doc,
+  type GradeValue as Value,
+} from "./grades";
 
-const rootOf = (env: Env) =>
-  `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 const text = (value: string) => ({ stringValue: value });
-
-type Value = {
-  stringValue?: string;
-  timestampValue?: string;
-  arrayValue?: { values?: Value[] };
-  mapValue?: { fields: Record<string, Value> };
-  integerValue?: string;
-  booleanValue?: boolean;
-};
-type Doc = { name: string; updateTime: string; fields: Record<string, Value> };
 
 async function read(
   env: Env & ServiceEnv,
@@ -444,18 +439,16 @@ export async function listTests(
       throw new Error("Testlar ro‘yxati olinmadi.");
     // IN uchun indeks yetishmasa ham arxivni yuklamaymiz. Uchala
     // holatni ayni vaqtda o‘qish test takrorlanishi yoki tushib qolishidan saqlaydi.
-    const first = await firestoreRows<Row>(await query(statuses[0]));
+    const first = await queryRows(await query(statuses[0]));
     const readTime = first.at(-1)?.readTime;
     if (!readTime) throw new Error("Ro‘yxat vaqti olinmadi.");
     const rest = await Promise.all(
       statuses
         .slice(1)
-        .map(async (status) =>
-          firestoreRows<Row>(await query(status, readTime)),
-        ),
+        .map(async (status) => queryRows(await query(status, readTime))),
     );
     rows = [...first, ...rest.flat()];
-  } else rows = await firestoreRows<Row>(response);
+  } else rows = await queryRows(response);
   const docs = rows.flatMap(({ document }) =>
     document ? [effectiveTest(document)] : [],
   );

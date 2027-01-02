@@ -1,6 +1,11 @@
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
-import { firestore, orderedDocuments, firestoreRows } from "./groups";
+import {
+  firestore,
+  orderedDocuments,
+  firestoreRows,
+  queryRows,
+} from "./groups";
 import { attemptIdOf, belongsTo } from "./attemptId";
 import {
   attemptNumberOf,
@@ -11,7 +16,6 @@ import {
   scorePolicyOf,
   versionOf,
   type GradeFields as Fields,
-  type GradeDoc as Doc,
 } from "./grades";
 
 export function gradeDetails(fields: Fields) {
@@ -179,7 +183,7 @@ export async function releasedHistory(
       },
     },
   });
-  const rows = await firestoreRows<{ document?: Doc }>(response);
+  const rows = await queryRows(response);
   return rows.flatMap((row) => (row.document ? [row.document.fields] : []));
 }
 

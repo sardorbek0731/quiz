@@ -3,7 +3,7 @@ import { effectiveTest } from "./releaseRounds";
 import type { Env } from "./auth";
 import type { ServiceEnv } from "./google";
 import type { GradeDoc as Doc, GradeFields as Fields } from "./grades";
-import { firestore, firestoreRows } from "./groups";
+import { firestore, firestoreRows, queryRows } from "./groups";
 
 type Database = Env & ServiceEnv;
 
@@ -33,7 +33,7 @@ export async function restoreCancellationTime(
       limit: 2,
     },
   });
-  const rows = await firestoreRows<{ document?: Doc }>(response);
+  const rows = await queryRows(response);
   const entries = rows.flatMap((row) => row.document ?? []);
   const at = entries[0]?.fields.at;
   if (
@@ -131,7 +131,7 @@ export function historyReader(
         return batches.flat();
       }
     }
-    const rows = await firestoreRows<{ document?: Doc }>(response);
+    const rows = await queryRows(response);
     return rows.flatMap(({ document }) => (document ? [document] : []));
   }
 

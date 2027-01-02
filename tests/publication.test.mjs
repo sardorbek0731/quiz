@@ -81,6 +81,25 @@ async function fixture(t) {
   };
 }
 
+test("unusable legacy bank text stays editable but cannot be published", async (t) => {
+  const f = await fixture(t);
+  const fields = f.db.get("questions/" + f.q).fields;
+  for (const field of [
+    fields.topic,
+    fields.text,
+    fields.options.arrayValue.values[0].mapValue.fields.text,
+  ]) {
+    const original = field.stringValue;
+    field.stringValue = "\u2800";
+    assert.equal((await ok(await listQuestions(env, teacher))).length, 1);
+    assert.equal((await f.reviewDraft()).ok, false);
+    f.intact();
+    field.stringValue = original;
+  }
+  const review = await ok(await f.reviewDraft());
+  await ok(await f.confirm(review.revision));
+});
+
 test("publication review is read-only, complete and bound to this teacher's exact draft", async (t) => {
   const f = await fixture(t);
   const check = await f.reviewDraft();

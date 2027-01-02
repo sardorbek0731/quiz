@@ -349,7 +349,7 @@ export default {
     env: Env & ServiceEnv & Limits,
   ): Promise<Response> {
     try {
-      return await route(request, env);
+      return await route(request, { ...env, tokenScope: {} });
     } catch (error) {
       if (error instanceof SessionRejected)
         return Response.json(

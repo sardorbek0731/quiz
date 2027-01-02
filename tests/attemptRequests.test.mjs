@@ -109,7 +109,20 @@ test("a failed retry cannot discard a successful original PUT", async (t) => {
   await saving;
 });
 
-for (const failure of ["503", "offline"]) {
+for (const failure of [
+  "503",
+  "offline",
+  "408",
+  "missing revision",
+  "wrong revision",
+]) {
+  function fail(call) {
+    if (failure === "offline") call.reject(new TypeError("Failed to fetch"));
+    else if (failure === "wrong revision")
+      call.resolve(Response.json({ revision: "old" }));
+    else call.resolve(Response.json({}, { status: Number(failure) || 200 }));
+  }
+
   test(
     "a fast " + failure + " still gets a retry in the last 400 ms",
     async (t) => {
@@ -120,9 +133,7 @@ for (const failure of ["503", "offline"]) {
       const outcome = saving.catch((error) => error);
       elapsed = 50;
       await tick(50);
-      if (failure === "503")
-        calls[0].resolve(Response.json({}, { status: 503 }));
-      else calls[0].reject(new TypeError("Failed to fetch"));
+      fail(calls[0]);
       await tick(0);
       elapsed = 200;
       await tick(150);
@@ -141,10 +152,6 @@ for (const failure of ["503", "offline"]) {
       const { calls, requests, save, tick } = lastAnswer(t, 2500);
       const id = crypto.randomUUID();
       const saving = save(id);
-      const fail = (call) => {
-        if (failure === "503") call.resolve(Response.json({}, { status: 503 }));
-        else call.reject(new TypeError("Failed to fetch"));
-      };
       await tick(1000);
       assert.equal(calls.length, 2);
       await tick(250);

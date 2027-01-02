@@ -6,7 +6,12 @@ import {
   isCurrentAttempt,
 } from "./attemptId";
 import type { ServiceEnv } from "./google";
-import { orderedDocuments, firestore, firestoreRows } from "./groups";
+import {
+  orderedDocuments,
+  firestore,
+  firestoreRows,
+  queryRows,
+} from "./groups";
 import { effectiveTest, resultReleased, testWrites } from "./releaseRounds";
 import { evaluateAnswers, gradingKey, verifiedAnswers } from "./evaluation";
 import {
@@ -67,7 +72,7 @@ type Job = {
   expectedDigest?: string;
   confirmedAt?: string;
 };
-export type State = {
+type State = {
   readTime: string;
   root: string;
   test: Doc;
@@ -366,7 +371,7 @@ async function page(env: WorkerEnv, job: Job) {
     },
   });
   if (!result.ok) throw new Error("Urinishlar o‘qilmadi");
-  const rows = await firestoreRows<{ document?: Doc }>(result);
+  const rows = await queryRows(result);
   return rows.flatMap((r) => (r.document ? [r.document] : []));
 }
 
@@ -605,7 +610,7 @@ export async function resumeRegrading(env: WorkerEnv) {
     },
   });
   if (!response.ok) throw new Error("Qayta baholash navbati o‘qilmadi");
-  const rows = await firestoreRows<{ document?: Doc }>(response);
+  const rows = await queryRows(response);
   const results = await Promise.allSettled(
     rows.map(async (row) => {
       const id = row.document?.fields.testId?.stringValue;
