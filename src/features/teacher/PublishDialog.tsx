@@ -23,6 +23,7 @@ export interface PublicationReview {
   scorePolicy: ScorePolicy;
   analysisMode: AnalysisMode;
   duplicates: number[][];
+  allCorrect?: number[];
   sources: ExposureSource[];
   error?: string;
 }
@@ -47,7 +48,10 @@ export function PublishDialog({
     ref.current?.showModal();
   }, []);
   const sourceLabel = sourceLabels(review.sources);
-  const warnings = review.duplicates.length > 0 || review.sources.length > 0;
+  const warnings =
+    review.duplicates.length > 0 ||
+    review.sources.length > 0 ||
+    !!review.allCorrect?.length;
   const date = new Intl.DateTimeFormat("uz-UZ", {
     year: "numeric",
     month: "2-digit",
@@ -101,6 +105,15 @@ export function PublishDialog({
             ". Test tugagach alohida ochiladi."}
         </li>
       </ul>
+      {!!review.allCorrect?.length && (
+        <p>
+          <strong>
+            Barcha variantlari to‘g‘ri bo‘lgan savollar —{" "}
+            {review.allCorrect.join(", ")}.
+          </strong>{" "}
+          E’lon qilishdan oldin kalitni tekshiring.
+        </p>
+      )}
       {review.duplicates.length > 0 && (
         <section>
           <strong>Test ichida takrorlangan savollar</strong>

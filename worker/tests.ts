@@ -606,6 +606,7 @@ export async function handleTest(
       questionCount: ids.length,
       opensNow: Date.parse(draft.opensAt) <= Date.now(),
       duplicates,
+      allCorrect: content.allCorrect,
       sources: exposure.sources,
     };
     const confirmation = await signText(

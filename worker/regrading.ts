@@ -1,3 +1,4 @@
+import { questionText } from "./questionUsage";
 import type { Env } from "./auth";
 import {
   attemptIdOf,
@@ -13,7 +14,12 @@ import {
   queryRows,
 } from "./groups";
 import { effectiveTest, resultReleased, testWrites } from "./releaseRounds";
-import { evaluateAnswers, gradingKey, verifiedAnswers } from "./evaluation";
+import {
+  evaluateAnswers,
+  gradingKey,
+  verifiedAnswers,
+  type GradingKey,
+} from "./evaluation";
 import {
   attemptChange,
   currentGrade,
@@ -54,6 +60,7 @@ type Job = {
   testId: string;
   teacherId: string;
   questionId: string;
+  copies?: string[];
   before: string[];
   correct: string[];
   reason: string;
@@ -140,6 +147,7 @@ export function describeJob(job: Job) {
     id: job.id,
     phase: job.phase,
     questionId: job.questionId,
+    copies: job.copies,
     before: job.before,
     correct: job.correct,
     reason: job.reason,
@@ -163,6 +171,7 @@ export function newPreview(
     testId,
     teacherId,
     questionId,
+    copies: [],
     correct,
     reason,
     before: strings(state.key.fields.answers.mapValue?.fields?.[questionId]),
@@ -255,6 +264,7 @@ function audit(root: string, job: Job) {
         testId: text(job.testId),
         teacherId: text(job.teacherId),
         questionId: text(job.questionId),
+        ...(job.copies?.length && { copies: array(job.copies) }),
         before: array(job.before),
         after: array(job.correct),
         reason: text(job.reason),
@@ -500,15 +510,62 @@ function activate(state: State, job: Job, keys: Fields) {
   ];
 }
 
+// Use the published snapshot only. Option IDs belong to each individual
+// question, so copies may need different letters for the same answer.
+function linkedKeys(active: GradingKey, job: Job) {
+  const source = active.get(job.questionId);
+  if (!source) return;
+  const label = questionText(source.text);
+  const options = [...source.options.values()].map((v) => questionText(v));
+  const selected = job.correct.map((id) =>
+    questionText(source.options.get(id)),
+  );
+  const updates: Fields = { [job.questionId]: array(job.correct) };
+  for (const [id, q] of active) {
+    if (
+      id === job.questionId ||
+      questionText(q.text) !== label ||
+      q.options.size !== options.length
+    )
+      continue;
+    const byLabel = new Map(
+      [...q.options].map(([key, value]) => [questionText(value), key]),
+    );
+    if (!options.every((v) => byLabel.has(v))) continue;
+    // A legacy mixed pair requires the extra confirmation shown when
+    // editing the multiple-choice copy. Never bypass it via the radio copy.
+    if (source.type === "single" && q.type === "multiple")
+      return "Bu savolning ko‘p javobli nusxasi bor. Tuzatishni o‘sha nusxadan boshlang va bitta javobni tasdiqlang.";
+    if (
+      byLabel.size !== options.length ||
+      new Set(options).size !== options.length ||
+      (q.type === "single" && selected.length !== 1)
+    )
+      return;
+    updates[id] = array(selected.map((v) => byLabel.get(v)!));
+  }
+  return updates;
+}
+
 export async function advance(env: WorkerEnv, state: State, job: Job) {
   if (job.phase !== "previewing" && job.phase !== "running") return stale;
   if (!fresh(state, job)) return invalidate(env, state, job);
-  const keys = {
-    ...state.key.fields.answers?.mapValue?.fields,
-    [job.questionId]: array(job.correct),
-  };
   const test = state.test.fields;
   const active = gradingKey(test, state.key.fields, state.content.fields);
+  const updates = active && linkedKeys(active, job);
+  if (!updates || typeof updates === "string")
+    return invalidate(
+      env,
+      state,
+      job,
+      updates ??
+        "Savollar yoki takroriy nusxalar kaliti mos emas. Eski baholar saqlandi.",
+    );
+  const copies = Object.keys(updates).filter((id) => id !== job.questionId);
+  if (job.phase === "previewing" && !job.digest) job.copies = copies;
+  else if (JSON.stringify(job.copies ?? []) !== JSON.stringify(copies))
+    return invalidate(env, state, job);
+  const keys = { ...state.key.fields.answers?.mapValue?.fields, ...updates };
   const proposed = gradingKey(
     test,
     { ...state.key.fields, answers: { mapValue: { fields: keys } } },

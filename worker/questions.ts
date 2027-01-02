@@ -1,3 +1,4 @@
+import { keyPolicy, multipleHint } from "../src/shared/keyPolicy.ts";
 import { hasVisibleText } from "../src/shared/identity.ts";
 import type { ServiceEnv } from "./google";
 import {
@@ -235,8 +236,11 @@ export async function createQuestion(
   ) {
     return fail("To'g'ri javobni belgilang");
   }
-  if (type === "single" && correct.length !== 1)
-    return fail("Bitta to'g'ri javob belgilang");
+  const policy = keyPolicy(type, correct.length, options.length);
+  if (policy === "invalid") return fail("Bitta to'g'ri javob belgilang");
+  if (policy === "one") return fail(multipleHint);
+  if (policy === "all" && body?.confirmAll !== true)
+    return fail("Barcha variantlar to‘g‘riligini tasdiqlang.");
 
   const target = await writeTarget(request, env, teacherId);
   if (target instanceof Response) return target;

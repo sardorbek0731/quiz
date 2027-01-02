@@ -1,3 +1,5 @@
+import { hasVisibleText } from "../../shared/identity";
+import { keyPolicy } from "../../shared/keyPolicy";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api";
 
@@ -9,6 +11,7 @@ interface Question {
   correct: string[];
 }
 interface Job {
+  copies?: string[];
   id: string;
   phase: "previewing" | "ready" | "running" | "done" | "stale";
   questionId: string;
@@ -37,6 +40,7 @@ interface KeyData {
   job?: Job;
   historyUnavailable?: boolean;
   history: {
+    copies?: string[];
     questionId: string;
     before: string[];
     after: string[];
@@ -184,6 +188,15 @@ export function AnswerKey({
             {choices(question, active.before)} →{" "}
             {choices(question, active.correct)}
           </p>
+          {!!active.copies?.length && (
+            <p role="alert">
+              Shu kalit quyidagi savollarga ham qo‘llanadi —{" "}
+              {active.copies
+                .map((id) => data!.questions.findIndex((q) => q.id === id) + 1)
+                .join(", ")}
+              . Variantlar matniga qarab moslanadi.
+            </p>
+          )}
           <p>Sabab — {active.reason}</p>
           {report && (
             <ul>
@@ -290,20 +303,37 @@ export function AnswerKey({
                   </p>
                   <button
                     disabled={
-                      !reason.trim() ||
+                      !hasVisibleText(reason) ||
                       !draft.correct.length ||
                       (draft.correct.length === q.correct.length &&
                         draft.correct.every((id) => q.correct.includes(id)))
                     }
-                    onClick={() =>
-                      act({
+                    onClick={() => {
+                      const policy = keyPolicy(
+                        q.type,
+                        draft.correct.length,
+                        q.options.length,
+                      );
+                      const confirmException =
+                        policy === "one" || policy === "all";
+                      if (
+                        confirmException &&
+                        !confirm(
+                          policy === "one"
+                            ? "Ko‘p javobli savolda faqat bitta javob to‘g‘ri bo‘ladi. Tasdiqlaysizmi?"
+                            : "Barcha variantlar to‘g‘ri bo‘ladi. Tasdiqlaysizmi?",
+                        )
+                      )
+                        return;
+                      void act({
                         action: "preview",
+                        confirmException,
                         questionId: q.id,
                         correct: draft.correct,
                         reason,
                         revision: data.revision,
-                      })
-                    }
+                      });
+                    }}
                   >
                     Ta’sirini tekshirish
                   </button>
@@ -368,6 +398,17 @@ export function AnswerKey({
                     {q?.text} — {choices(q, item.before)} →{" "}
                     {choices(q, item.after)}
                   </p>
+                  {!!item.copies?.length && (
+                    <p>
+                      Birga ko‘rilgan nusxalar —{" "}
+                      {item.copies
+                        .map(
+                          (id) =>
+                            data.questions.findIndex((q) => q.id === id) + 1,
+                        )
+                        .join(", ")}
+                    </p>
+                  )}
                   {item.reason && <p>{item.reason}</p>}
                   {item.count && <p>Urinishlar — {item.count}</p>}
                 </li>

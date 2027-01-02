@@ -259,6 +259,140 @@ test("reordered equivalent choices warn once and keep all question positions aft
   assert.equal((await ok(await f.finish(f.id))).total, 4);
 });
 
+test("duplicate corrections follow option text, report both copies and activate together", async (t) => {
+  const { handleKey } = await import("../worker/answerKey.ts");
+  const f = await fixture(t);
+  const copy = await f.add("Ｑ", ["B", "A"], [0]);
+  await ok(await f.select([f.q, copy]));
+  await ok(await f.publish(f.id));
+  f.at("10:10");
+  const attempt = await ok(await f.start(f.id));
+  const { saveAnswer } = await import("../worker/attempts.ts");
+  for (const [questionId, option] of [
+    [f.q, "b"],
+    [copy, "a"],
+  ])
+    await ok(
+      await saveAnswer(
+        req(
+          f.id,
+          { questionId, optionIds: [option] },
+          "PUT",
+          "",
+          attempt.attemptId,
+        ),
+        env,
+        "a",
+      ),
+    );
+  assert.equal((await ok(await f.finish(f.id))).score, 2);
+  f.at("11:01");
+  const key = async (body) =>
+    ok(await handleKey(req(f.id, body, body ? "POST" : "GET"), env, teacher));
+  const job = await key({
+    action: "preview",
+    questionId: f.q,
+    correct: ["a"],
+    revision: (await key()).revision,
+    reason: "Correction",
+  });
+  const advance = () => key({ action: "advance", jobId: job.id });
+  const ready = await advance();
+  assert.deepEqual(ready.copies, [copy]);
+  assert.equal((await key()).version, 1);
+  await key({ action: "confirm", jobId: job.id, revision: ready.revision });
+  await advance();
+  await advance();
+  const updated = await key();
+  assert.deepEqual(
+    updated.questions.map((q) => q.correct),
+    [["a"], ["b"]],
+  );
+  assert.deepEqual(updated.history[0].copies, [copy]);
+  assert.equal((await ok(await f.start(f.id, "a", "&result=1"))).score, 0);
+});
+
+test("all-correct questions are flagged on the signed review and score only exact answers", async (t) => {
+  const f = await fixture(t);
+  const { id } = await ok(
+    await createQuestion(
+      newQuestionRequest({
+        type: "multiple",
+        topic: "T",
+        text: "Both",
+        options: ["A", "B"],
+        correct: [0, 1],
+        confirmAll: true,
+      }),
+      env,
+      teacher,
+    ),
+  );
+  await ok(await f.select([f.q, id]));
+  const review = await ok(await f.reviewDraft());
+  assert.deepEqual(review.allCorrect, [2]);
+  assert.equal((await f.confirm()).status, 409);
+  await ok(await f.confirm(review.revision));
+  f.at("10:10");
+  const { saveAnswer } = await import("../worker/attempts.ts");
+  for (const [uid, optionIds, score] of [
+    ["a", ["b", "a"], 1],
+    ["b", ["a"], 0],
+  ]) {
+    const attempt = await ok(await f.start(f.id, uid));
+    assert.equal(attempt.questions.find((q) => q.id === id).correct, undefined);
+    assert.equal(attempt.allCorrect, undefined);
+    await ok(
+      await saveAnswer(
+        req(f.id, { questionId: id, optionIds }, "PUT", "", attempt.attemptId),
+        env,
+        uid,
+      ),
+    );
+    assert.equal((await ok(await f.finish(f.id, uid))).score, score);
+  }
+});
+
+test("legacy mixed copies cannot bypass single-answer consent", async (t) => {
+  const { handleKey } = await import("../worker/answerKey.ts");
+  const f = await fixture(t);
+  const copy = await f.add("Q", ["B", "A"], [0]);
+  await ok(await f.select([f.q, copy]));
+  await ok(await f.publish(f.id));
+  f.db.get(
+    "testContent/" + f.id,
+  ).fields.questions.arrayValue.values[1].mapValue.fields.type =
+    str("multiple");
+  f.at("11:01");
+  const { revision } = await ok(
+    await handleKey(req(f.id, undefined, "GET"), env, teacher),
+  );
+  const change = (questionId, correct, confirmException) =>
+    handleKey(
+      req(f.id, {
+        action: "preview",
+        revision,
+        questionId,
+        correct,
+        confirmException,
+        reason: "Review",
+      }),
+      env,
+      teacher,
+    );
+  assert.equal((await change(f.q, ["a"])).status, 409);
+  assert.equal((await change(copy, ["b"])).status, 400);
+  assert.equal((await change(copy, ["a", "b"], true)).status, 409);
+  assert.deepEqual((await ok(await change(copy, ["b"], true))).copies, [f.q]);
+});
+
+test("legacy one-answer multiple stays in bank but cannot be newly published", async (t) => {
+  const f = await fixture(t);
+  f.db.get("questions/" + f.q).fields.type = str("multiple");
+  assert.equal((await f.reviewDraft()).status, 409);
+  f.intact();
+});
+
 test("identical visible questions with opposing answers cannot be overridden", async (t) => {
   const f = await fixture(t);
   const copy = await f.add("Q", ["B", "A"], [1]);

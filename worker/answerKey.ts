@@ -1,3 +1,5 @@
+import { hasVisibleText } from "../src/shared/identity.ts";
+import { keyPolicy } from "../src/shared/keyPolicy.ts";
 import type { ServiceEnv } from "./google";
 import { firestore, queryRows } from "./groups";
 import type { Env } from "./auth";
@@ -84,6 +86,7 @@ export async function handleKey(
           return [
             {
               questionId: fields.questionId.stringValue,
+              copies: list(fields.copies).map((v) => v.stringValue),
               before: list(fields.before).map((v) => v.stringValue),
               after: list(fields.after).map((v) => v.stringValue),
               reason: fields.reason?.stringValue,
@@ -171,14 +174,11 @@ export async function handleKey(
     !Array.isArray(correct) ||
     !correct.length ||
     correct.length !== new Set(correct).size ||
-    !correct.every(
-      (id) => typeof id === "string" && question.options.has(id),
-    ) ||
-    (question.type === "single" && correct.length !== 1)
+    !correct.every((id) => typeof id === "string" && question.options.has(id))
   )
     return fail("To‘g‘ri javobni belgilang.");
   const explanation = typeof body.reason === "string" ? body.reason.trim() : "";
-  if (!explanation || explanation.length > 500)
+  if (!hasVisibleText(explanation) || explanation.length > 500)
     return fail("Tuzatish sababini kiriting (500 belgigacha).");
   const preview = newPreview(
     state,
@@ -193,6 +193,16 @@ export async function handleKey(
     preview.before.every((id) => correct.includes(id))
   )
     return fail("Kalit o‘zgarmagan.");
+  const policy = keyPolicy(
+    question.type,
+    correct.length,
+    question.options.size,
+  );
+  if (policy === "invalid") return fail("Bitta to‘g‘ri javobni belgilang.");
+  if ((policy === "one" || policy === "all") && body.confirmException !== true)
+    return fail(
+      "Bitta yoki barcha variantlar to‘g‘ri ekanini alohida tasdiqlang.",
+    );
   const error = await advance(env, state, preview);
   if (error instanceof Response) return error;
   return error ? fail(error, 409) : Response.json(describeJob(preview));

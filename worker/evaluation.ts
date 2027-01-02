@@ -1,3 +1,4 @@
+import { keyPolicy } from "../src/shared/keyPolicy.ts";
 import {
   keyMatches,
   list,
@@ -45,7 +46,7 @@ export function gradingQuestion(q: Fields, key?: Value): Question | undefined {
   const correct = ids(key);
   if (
     !correct?.length ||
-    (type === "single" && correct.length !== 1) ||
+    keyPolicy(type, correct.length, options.size) === "invalid" ||
     correct.some((value) => !options.has(value))
   )
     return;

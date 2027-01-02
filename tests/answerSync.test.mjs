@@ -496,6 +496,7 @@ async function twoQuestions(t, start = "10:05") {
         type: "multiple",
         options: ["A", "B"],
         correct: [0, 1],
+        confirmAll: true,
       }),
       env,
       "owner",

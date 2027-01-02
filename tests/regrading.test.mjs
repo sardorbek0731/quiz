@@ -335,6 +335,13 @@ test("cron never confirms an unapproved preview and cannot cancel a running corr
 });
 const sheet = (id, uid = "a") => "attempts/" + id + "_" + uid;
 
+test("invisible correction reasons cannot start a job", async (t) => {
+  const f = await prepare(t);
+  for (const reason of ["\u200b", "\u2800", "\u0301"])
+    assert.equal((await f.post({ ...f.draft, reason })).status, 400);
+  assert.equal((await f.read()).job, undefined);
+});
+
 test("multiple answers compare by option IDs, ignoring order but not missing choices", async (t) => {
   const f = await prepare(t, "instant", false);
   const content = f.db.get("testContent/" + f.id).fields;
@@ -357,13 +364,21 @@ test("multiple answers compare by option IDs, ignoring order but not missing cho
   assert.equal((await ok(await f.finish(f.id))).score, 0);
   await f.answer("b", "b");
   f.at("11:01");
-  const job = await f.preview({ correct: ["b", "a"] });
+  assert.equal((await f.post(f.draft)).status, 400);
+  assert.equal((await f.post({ ...f.draft, correct: ["b", "a"] })).status, 400);
+  const job = await f.preview({ correct: ["b", "a"], confirmException: true });
   assert.equal(job.report.increased, 1);
   assert.equal(job.report.decreased, 1);
   await f.run(job);
   assert.equal((await f.view()).score, 1);
   assert.equal((await f.view("b")).score, 0);
   const key = await f.read();
+  const correction = await f.preview({
+    correct: ["a"],
+    revision: key.revision,
+    confirmException: true,
+  });
+  assert.equal(correction.phase, "ready");
   assert.equal(
     (await f.post({ ...f.draft, correct: ["a", "b"], revision: key.revision }))
       .status,

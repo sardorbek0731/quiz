@@ -1,3 +1,4 @@
+import { keyPolicy, multipleHint } from "../../shared/keyPolicy";
 import { useState } from "react";
 import { api } from "../../shared/api";
 import { creationRequest } from "../../shared/creationRequest";
@@ -112,6 +113,16 @@ export function QuestionBank() {
 
   async function save() {
     if (!correct.length) return setMessage("To'g'ri javobni belgilang");
+    const policy = keyPolicy(type, correct.length, options.length);
+    if (policy === "one") return setMessage(multipleHint);
+    const confirmAll = policy === "all";
+    if (
+      confirmAll &&
+      !confirm(
+        "Barcha variantlar to‘g‘ri deb belgilangan. Shu kalitni saqlaysizmi?",
+      )
+    )
+      return;
     if (!user || auth.currentUser !== user)
       return setMessage("Tizimga qayta kiring.");
     // Keep one outstanding save per teacher in this tab, even when the
@@ -135,7 +146,14 @@ export function QuestionBank() {
             ...(creation && { "X-Question-Request": creation.requestId }),
             ...(editing && { "X-Question-Revision": editing.revision }),
           },
-          body: JSON.stringify({ topic, text, type, options, correct }),
+          body: JSON.stringify({
+            topic,
+            text,
+            type,
+            options,
+            correct,
+            confirmAll,
+          }),
         },
       );
       if (response.ok) {

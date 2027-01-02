@@ -1,3 +1,4 @@
+import { keyPolicy, multipleHint } from "../src/shared/keyPolicy.ts";
 import type { Draft } from "./draft";
 import { gradingQuestion } from "./evaluation";
 import type { GradeDoc, GradeValue } from "./grades";
@@ -12,6 +13,7 @@ export async function publicationContent(
   docs: ReadonlyMap<string, GradeDoc>,
 ) {
   const questions: GradeValue[] = [];
+  const allCorrect: number[] = [];
   const answers: Record<string, GradeValue> = {};
   const prints: Record<string, GradeValue> = {};
   const seen = new Map<string, { numbers: number[]; answer: string }>();
@@ -33,6 +35,13 @@ export async function publicationContent(
     const checked = gradingQuestion(fields, key.fields.correct);
     if (!checked)
       return `${number}-savolning turi, variantlari yoki javob kaliti yaroqsiz. Savollar bankini tekshiring.`;
+    const policy = keyPolicy(
+      checked.type,
+      checked.correct.length,
+      checked.options.size,
+    );
+    if (policy === "one") return `${number}-savol. ${multipleHint}`;
+    if (policy === "all") allCorrect.push(number);
     const invalid = questionContentError(
       checked.text,
       [...checked.options.values()],
@@ -61,5 +70,5 @@ export async function publicationContent(
   const duplicates = [...seen.values()]
     .filter((group) => group.numbers.length > 1)
     .map((group) => group.numbers);
-  return { questions, answers, prints, duplicates };
+  return { questions, answers, prints, duplicates, allCorrect };
 }

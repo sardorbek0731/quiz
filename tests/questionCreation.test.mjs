@@ -111,19 +111,40 @@ test("a missing or malformed request ID never creates a question", async (t) => 
   assert.deepEqual(await bank(), []);
 });
 
+test("multiple keys require two answers and explicit all-answer consent on create and edit", async (t) => {
+  mockFirestore(t);
+  const key = crypto.randomUUID();
+  for (const correct of [[0], [1, 1], [0, 3], [0, "1"], [0, 1, 2]])
+    assert.equal((await save(key, { correct })).status, 400);
+  assert.deepEqual(await bank(), []);
+  const all = { correct: [0, 1, 2], confirmAll: true };
+  await ok(await save(key, all));
+  const [q] = await bank();
+  const edit = (fields) => {
+    const r = req(q.id, { ...body, ...fields }, "PUT");
+    r.headers.set("X-Question-Revision", q.revision);
+    return createQuestion(r, env, "owner");
+  };
+  assert.equal((await edit({ correct: [1], confirmAll: true })).status, 400);
+  assert.equal((await edit({ ...all, confirmAll: "true" })).status, 400);
+  assert.deepEqual(await bank(), [q]);
+  assert.equal((await ok(await save(key, { ...all }))).resumed, true);
+  await ok(await edit({ ...all, text: "New" }));
+});
+
 test("different payloads racing on one request ID cannot mix a question and key", async (t) => {
   mockFirestore(t);
   const key = crypto.randomUUID();
   const responses = await Promise.all([
-    save(key, { text: "First", correct: [0] }),
-    save(key, { text: "Second", correct: [1] }),
+    save(key, { text: "First", correct: [0, 2] }),
+    save(key, { text: "Second", correct: [1, 2] }),
   ]);
   assert.deepEqual(responses.map((r) => r.status).sort(), [201, 409]);
   const questions = await bank();
   assert.equal(questions.length, 1);
   const first = responses[0].status === 201;
   assert.equal(questions[0].text, first ? "First" : "Second");
-  assert.deepEqual(questions[0].correct, first ? ["a"] : ["b"]);
+  assert.deepEqual(questions[0].correct, first ? ["a", "c"] : ["b", "c"]);
 });
 
 test("a changed payload, later edit or deletion cannot be undone by an old create", async (t) => {
@@ -135,12 +156,12 @@ test("a changed payload, later edit or deletion cannot be undone by an old creat
     { topic: "New" },
     { text: "Q2" },
     { options: ["B", "A", "C"] },
-    { correct: [1] },
+    { correct: [1, 2] },
     { type: "single", correct: [0] },
   ])
     assert.equal((await save(key, change)).status, 409);
   assert.deepEqual(await bank(), original);
-  const edit = req(id, { ...body, correct: [1] }, "PUT");
+  const edit = req(id, { ...body, correct: [1, 2] }, "PUT");
   edit.headers.set("X-Question-Revision", original[0].revision);
   await ok(await createQuestion(edit, env, "owner"));
   const edited = await bank();
