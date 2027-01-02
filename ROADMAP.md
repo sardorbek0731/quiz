@@ -1,8 +1,8 @@
 # Quiz · Ishga tushirish yo‘l xaritasi
 
-> **Hozirgi holat — ichki sinovga tayyor.** 1–5-bosqichlar va [6.1–6.8](#bank) bo‘yicha mahalliy tekshiruv yakunlandi. Sinf ulashdan oldin [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
+> **Hozirgi holat — ichki sinovga tayyor.** 1–6-bosqichlar bo‘yicha mahalliy tekshiruv yakunlandi. Sinf ulashdan oldin [ishga tushirish shartlarini](#chiqarish) alohida Firebase va Cloudflare muhitida tekshirish kerak.
 >
-> **Navbatdagi ish — [6.9 · Savollar bankining yakuniy sinovi](#bank).** 1 va 100 savol bilan qoralamadan tahlilgacha bo‘lgan jarayonni tekshiramiz.
+> **Navbatdagi ish — [7.1–7.3 · Uch rol vakolatlari](#tayyorlash).** Administrator, ikki o‘qituvchi va ikki o‘quvchi uchun ruxsat etilgan va rad etilishi kerak bo‘lgan amallarni solishtiramiz.
 
 [Holat va dalillar](#holat) · [Saqlanadigan qoidalar](#asos) · [Guruhlar](#guruhlar) · [Savollar banki](#bank) · [Ishga tayyorlash](#tayyorlash) · [Chiqarish qarori](#chiqarish) · [Keyingi imkoniyatlar](#keyin) · [Yangilash tartibi](#yangilash)
 
@@ -10,8 +10,8 @@
 
 | Navbat | Ish | Qachon keyingisiga o‘tamiz |
 |---|---|---|
-| 1 | **6.9** · Savollar banki | Tahrir, o‘chirish va qidiruv tekshirilgan. Bankdagi o‘zgarishlar e’lon qilingan test nusxasini buzmaydi. |
-| 2 | **7–10** · Vakolat, tiklanish, sig‘im va kod sifati | Alohida sinov muhitida ruxsat, tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
+| 1 | **7** · Vakolatlar va ma’lumotlarni himoyalash | Uch rol uchun server va Firestore ruxsatlari alohida sinov muhitida tekshirilgan. |
+| 2 | **8–10** · Tiklanish, sig‘im va kod sifati | Alohida sinov muhitida tiklash, yuklama va yangilanish mezonlari bajarilgan. Avtomatik tekshiruvni imkon qadar erta yoqamiz. |
 | 3 | **11** · Qurilmalar va kichik sinf | Birinchi sinfdagi dalillarga qarab ko‘lamni oshirish yoki to‘xtash haqida qaror qilamiz. |
 | 4 | **12–13** · Qo‘shimcha imkoniyatlar, [yangi nom, logo va sahifalar](#dizayn) | Ustuvorlikni sinfdagi ehtiyoj belgilaydi. Testni bajarishga xalaqit beradigan qulaylik muammolari 11 da hal qilinadi. |
 
@@ -29,7 +29,7 @@ Bosqich raqami vazifani bildiradi. Bajarish navbati muammoning ta’siriga qarab
 | Yig‘ish | ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. | Asosiy JS 967,07 kB, gzip bilan 294,16 kB. Vite hajm haqida ogohlantirdi. 9.12 da rollar bo‘yicha yuklashni o‘lchaymiz. |
 | Mahalliy brauzer | Uchala panel ochildi. Javobsiz savol haqida ogohlantirish chiqdi. Tanlov saqlandi. Ikkinchi oynadan davom ettirish to‘xtatildi. O‘quvchi va o‘qituvchida **1/1**. Ko‘rinmas mavzu rad etildi, tuzatilgach bitta savol yaratildi. | React ekranlari va Worker mahalliy sinov akkauntlari bilan ishladi. Haqiqiy kirish, mobil fon rejimi va ikki qurilma sinovi qoladi. |
 | Aralash yakunlash | 30 va 100 ta bir savolli urinishdan 65 tasini o‘quvchilar topshirdi, 65 tasini navbat yakunladi. **130/130** baho mos keldi. 44 ta bo‘sh javob 0 ball oldi. | `afterAll` rejimi, vaqt boshqarildi. Haqiqiy tarmoq sig‘imi o‘lchanmadi. |
-| 100 ta savol | Eskirgan qoralama to‘xtatildi. Tasdiqlab e’lon qilingach, savolni bankdan o‘chirish nusxaga ta’sir qilmadi. Kalit tuzatilgach 100 ball 99 ga tushdi. Tarixda 99 ball, tahlilda 100 savol. | Qo‘shimcha mahalliy sinov. 6.9 da qolgan holatlar bilan birga takrorlanadi. |
+| 100 ta savol | Eskirgan qoralama to‘xtatildi. Tasdiqlab e’lon qilingach, savolni bankdan o‘chirish nusxaga ta’sir qilmadi. Kalit tuzatilgach 100 ball 99 ga tushdi. Tarixda 99 ball, tahlilda 100 savol. | [6.9 da avtomatik sinovga kiritildi](tests/bankLifecycle.test.mjs). |
 
 **Tekshiruvda tuzatilgan holatlar**
 
@@ -120,7 +120,11 @@ Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi
 <a id="bank"></a>
 ## 6 · Savollar banki
 
-**6.8 mahalliy sinovdan o‘tdi.** 1 135 ta sinov o‘tdi, xato va o‘tkazib yuborilgan sinov yo‘q. ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. Asosiy JS hajmi bo‘yicha ogohlantirish saqlanmoqda (982,44 kB, gzip bilan 299,03 kB).
+**6.9 mahalliy sinovdan o‘tdi.** 1 143 ta sinov o‘tdi, xato va o‘tkazib yuborilgan sinov yo‘q. ESLint, TypeScript, Vite va Worker’ni yuklamasdan yig‘ish o‘tdi. Asosiy JS hajmi bo‘yicha ogohlantirish saqlanmoqda (982,62 kB, gzip bilan 299,13 kB).
+
+**[Yakuniy tekshiruv](tests/bankLifecycle.test.mjs).** 1 va 100 savolli testlarda takroriy yaratish, sahifalash, indeks tayyorlash, eskirgan tahrir va qayta tasdiq tekshirildi. 100 savolli qoralamada o‘chirilgan 51-savol almashtirildi, tartib saqlandi. Faol urinishda bankdan o‘chirish nashr nusxasini o‘zgartirmadi. Kalit tuzatilgach avvalgi ball hisoblash tugaguncha ko‘rindi. So‘ng 1 → 0 va 100 → 99 o‘zgarishlari natija, tarix va tahlilda mos keldi.
+
+**Tuzatilgan holatlar.** Bank, qoralama va nashr endi [bitta tekshiruv](worker/questions.ts) bilan eski savolning yaroqliligini aniqlaydi. Xato savol tahrir uchun ochiq qoladi. [Tarix](tests/questionUsage.test.mjs) chala javobda qayta urinadi. Chrome’da mahalliy javoblar bilan qidiruvdan keyin yolg‘on saqlash ogohlantirishi chiqmasligi va kechikkan javob o‘chirilgan qatorni qaytarmasligi tekshirildi. Haqiqiy tarmoq va Firestore bilan takrorlash 8–9 da qoladi.
 
 **Tarix va indeks.** [Mahalliy sinovda](tests/questionUsage.test.mjs) bitta mazmun kaliti yo‘qolganda ham ochilgan tahlil aniqlandi. 100 savolli nashrda mazmun bo‘yicha 7 ta qidiruv so‘rovi oxirgi savolga tegishli 1 ta testni qaytardi. Bu faqat qidiruv o‘lchovi. Eski indekslarda kengroq o‘qish ishlaydi. Yangilashdan keyin bankdagi «Eski testlar indeksini tayyorlash» orqali indeksni tiklash va o‘tkazib yuborilgan yozuvlarni tekshirish kerak. Yangi indeksda bir juft kalitning ikkalasi ham yo‘qolib, versiya belgisi saqlansa, tor qidiruv yozuvni o‘tkazib yuborishi mumkin. 8–9 da to‘liq tekshiruv bilan solishtirish va haqiqiy sarfni o‘lchash kerak.
 
@@ -158,7 +162,7 @@ Brauzerdagi sinovlar va qo‘shimcha o‘lchovlar doimiy testlar soniga kirmaydi
 | **6.6 · Bajarildi** | [Bank](worker/bankCopies.ts) yaratish va tahrirda topilgan nusxani tasdiqlatadi. [Qoralama](src/features/teacher/DraftQuestions.tsx) takror, zid kalit va taxminiy o‘xshashlikni ajratadi. [Nashr](worker/publication.ts) zid kalitni to‘xtatadi. Nazoratda takroriy ball uchun alohida rozilik kerak. O‘xshash savollar mustaqil baholanadi. |
 | **6.7 · Bajarildi** | [Tarix](worker/questionUsage.ts) qoralama, nashr va bekor qilingan testlarni alohida sanaydi. Avvalgi mazmun, ochilgan tahlil va noma’lum versiya ajratildi. [Bank](src/features/teacher/QuestionUsage.tsx) chala tarixni belgilaydi, eskirgan sahifani yangilashni taklif qiladi. Nazorat, mashq, qayta ruxsat va 10 tadan sahifalash tekshirildi. |
 | **6.8 · Bajarildi** | [Bank va qoralama](src/features/teacher/BankControls.tsx) so‘z boshidan qidiradi, mavzu va tur bo‘yicha filtrlaydi. [Tanlov](src/features/teacher/useQuestionBank.ts) sahifadan alohida saqlanadi. 100 ta tanlov, versiyalar, sahifadan tashqaridagi nusxa, eski indeks va parallel tahrir tekshirildi. |
-| **6.9 · Yakuniy sinov** | Yaratish → tanlash → parallel tahrir yoki o‘chirish → qayta tasdiq → e’lon → urinish → kalitni tuzatish → qayta baholash → tahlil. 1 va 100 savol bilan baho, tarix va eski test nusxasini solishtirish. |
+| **6.9 · Bajarildi** | [1 va 100 savolli sinovlar](tests/bankLifecycle.test.mjs) bankdagi tahrir, qoralama, nashr nusxasi, urinish, kalit tuzatishi, qayta baholash, tarix va tahlilni birgalikda tekshiradi. |
 
 <a id="tayyorlash"></a>
 ## 7–10 · Ishga tayyorlash

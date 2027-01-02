@@ -1531,6 +1531,34 @@ test("a missing content lookup term cannot hide a disclosed copy or bypass revie
   assert.equal((await briefBank()).needsIndex, false);
 });
 
+test("history retries an incomplete question/key read instead of invalidating a valid bank page", async (t) => {
+  const f = await fixture(t);
+  const bank = await briefBank();
+  const row = bank.questions[0];
+  const read = () => historyPage(row, bank.snapshot);
+  const send = globalThis.fetch;
+  let mode;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const response = await send(url, init);
+    if (
+      !mode ||
+      !JSON.parse(init.body).documents?.some((path) =>
+        path.endsWith("/questions/" + f.qid),
+      )
+    )
+      return response;
+    const rows = await response.json();
+    if (mode === "duplicate") rows.push(rows[0]);
+    else if (mode === "time") delete rows[0].readTime;
+    else rows.splice(mode === "question" ? 1 : 0, 1);
+    return Response.json(rows);
+  });
+  for (mode of ["question", "key", "duplicate", "time"])
+    assert.equal((await read()).status, 503, mode);
+  mode = null;
+  assert.equal((await ok(await read())).items[0].testId, f.id);
+});
+
 test("practice disclosures, previous content and draft links have separate counts", async (t) => {
   const f = await fixture(t, "practice");
   await ok(await f.open());

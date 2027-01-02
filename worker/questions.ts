@@ -7,6 +7,7 @@ import {
   type ExpectedQuestion,
 } from "./bankCopies";
 import { keyPolicy, multipleHint } from "../src/shared/keyPolicy.ts";
+import { gradingQuestion } from "./evaluation";
 import { hasVisibleText } from "../src/shared/identity.ts";
 import type { ServiceEnv } from "./google";
 import {
@@ -31,7 +32,7 @@ import {
 } from "./questionUsage";
 import { findTests, hasLookup, questionLookupKeys } from "./questionLookup";
 import { pageKey, signPage, readPage } from "./pageToken";
-import { list, type GradeDoc } from "./grades";
+import { list, type GradeDoc, type GradeValue } from "./grades";
 import { testWrites } from "./releaseRounds";
 
 const fail = (error: string, status = 400) =>
@@ -59,6 +60,34 @@ export function questionContentError(
       return `${first + 1}- va ${i + 1}-variantlar bir xil. Turli javoblar kiriting.`;
     seen.set(label, i);
   }
+}
+
+// Eski savolni tahrirlash mumkin. Bank, qoralama va yangi nashr
+// uning yaroqliligini bir xil tekshiradi. Tarixiy baholash mustaqil.
+export function checkBankQuestion(
+  fields: GradeDoc["fields"],
+  correct?: GradeValue,
+) {
+  const checked = gradingQuestion(fields, correct);
+  if (!checked)
+    return {
+      issue: correct
+        ? "Savol turi, variantlari yoki javob kaliti yaroqsiz."
+        : "Javob kaliti topilmadi.",
+    };
+  const policy = keyPolicy(
+    checked.type,
+    checked.correct.length,
+    checked.options.size,
+  );
+  if (policy === "one") return { issue: multipleHint };
+  const issue = questionContentError(
+    checked.text,
+    [...checked.options.values()],
+    fields.topic?.stringValue ?? "",
+  );
+  if (issue) return { issue };
+  return { checked, allCorrect: policy === "all" };
 }
 
 const conflict = () =>
@@ -452,14 +481,15 @@ export function questionDetails(
   const { fields } = question;
   const revision = questionVersion(question, key);
   return {
+    issue: checkBankQuestion(fields, key?.fields.correct).issue,
     revision,
     version: key ? revision : null,
     topic: fields.topic?.stringValue ?? "",
     text: fields.text?.stringValue ?? "",
-    type: fields.type.stringValue,
+    type: fields.type?.stringValue ?? "",
     options: list(fields.options).map((v) => ({
-      id: v.mapValue?.fields?.id?.stringValue,
-      text: v.mapValue?.fields?.text?.stringValue,
+      id: v.mapValue?.fields?.id?.stringValue ?? "",
+      text: v.mapValue?.fields?.text?.stringValue ?? "",
     })),
     correct: list(key?.fields.correct).map((v) => v.stringValue),
   };
@@ -615,33 +645,28 @@ export async function questionHistory(
   const q = root + "questions/" + id,
     k = root + "answerKeys/" + id;
   try {
-    const rows = await firestoreRows<{
-      found?: GradeDoc;
-      missing?: string;
-      readTime?: string;
-    }>(
+    const rows = await firestoreRows<DocumentRow>(
       await firestore(env, "batchGet", {
         documents: [q, k],
         mask: { fieldPaths: ["teacherId", "text", "options", "bankRevision"] },
       }),
     );
-    const question = rows.find((row) => row.found?.name === q)?.found;
-    const key = rows.find((row) => row.found?.name === k)?.found;
+    const pair = orderedDocuments([q, k], rows);
+    const now = Date.parse(rows[0]?.readTime ?? "");
+    if (!pair || !Number.isFinite(now))
+      throw Error("Tarix so‘rovi to‘liq emas.");
+    const question = pair[0].found;
+    const key = pair[1].found;
     if (
       question?.fields.teacherId?.stringValue !== teacherId ||
       (key && key.fields.teacherId?.stringValue !== teacherId)
     )
       return fail("Savol topilmadi.", 404);
     const revision = questionVersion(question, key);
-    if (
-      !rows[0]?.readTime ||
-      (!key && !rows.some((r) => r.missing === k)) ||
-      request.headers.get("X-Question-Revision") !== revision
-    )
-      return stale();
+    if (request.headers.get("X-Question-Revision") !== revision) return stale();
     const scope = await readPage<{ readTime: string }>(
       await bankKey(env, teacherId),
-      Date.parse(rows[0].readTime),
+      now,
       request.headers.get("X-Usage-Snapshot"),
     );
     if (!scope) return stale();

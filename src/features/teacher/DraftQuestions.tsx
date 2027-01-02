@@ -12,6 +12,12 @@ export interface Selection {
   version?: string;
 }
 
+function usableQuestion(
+  q?: SelectedQuestion,
+): q is SelectedQuestion & { version: string } {
+  return !!(q?.version && q.correct.length && !q.issue);
+}
+
 function revisionNotice(before: string, after: string) {
   const [q, k] = before.split("|");
   const [nextQ, nextK] = after.split("|");
@@ -62,7 +68,7 @@ export function DraftQuestions({
   const available = full?.questions.filter((q) => !ids.has(q.id)) ?? [];
   const rows = selected.map((item) => {
     const question = bank.get(item.id);
-    const usable = question?.version && question.correct.length;
+    const usable = usableQuestion(question);
     const approved = !!usable && question?.version === item.version;
     return { item, question, usable, approved };
   });
@@ -86,7 +92,7 @@ export function DraftQuestions({
 
   function choose(id: string, index = selected.length) {
     const q = bank.get(id);
-    if (!q?.version || !q.correct.length) return;
+    if (!usableQuestion(q)) return;
     const next = [...selected];
     next[index] = { id, version: q.version };
     onChange(next);
@@ -165,8 +171,8 @@ export function DraftQuestions({
                 )}
                 {!usable ? (
                   <p>
-                    Javob kaliti topilmadi. Savolni bankda tuzating yoki
-                    almashtiring.
+                    {question.issue ?? "Javob kaliti topilmadi."} Savolni bankda
+                    tuzating yoki almashtiring.
                   </p>
                 ) : (
                   !approved && (
@@ -206,11 +212,7 @@ export function DraftQuestions({
               >
                 <option value="">Almashtirish</option>
                 {available.map((q) => (
-                  <option
-                    key={q.id}
-                    value={q.id}
-                    disabled={!q.version || !q.correct.length}
-                  >
+                  <option key={q.id} value={q.id} disabled={!usableQuestion(q)}>
                     {q.topic} — {q.text}
                   </option>
                 ))}
@@ -251,9 +253,7 @@ export function DraftQuestions({
           <div key={q.id}>
             <button
               type="button"
-              disabled={
-                selected.length >= 100 || !q.version || !q.correct.length
-              }
+              disabled={selected.length >= 100 || !usableQuestion(q)}
               onClick={() => choose(q.id)}
             >
               Qo'shish
@@ -265,7 +265,9 @@ export function DraftQuestions({
               question={q}
               snapshot={full.snapshot}
             />
-            {(!q.version || !q.correct.length) && " (kalit topilmadi)"}
+            {!usableQuestion(q) && (
+              <span> {q.issue ?? "Javob kaliti topilmadi."}</span>
+            )}
           </div>
         ))}
     </section>

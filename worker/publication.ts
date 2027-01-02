@@ -1,8 +1,6 @@
-import { keyPolicy, multipleHint } from "../src/shared/keyPolicy.ts";
 import type { Draft } from "./draft";
-import { gradingQuestion } from "./evaluation";
 import type { GradeDoc, GradeValue } from "./grades";
-import { questionContentError, questionVersion } from "./questions";
+import { checkBankQuestion, questionVersion } from "./questions";
 import { questionPrint } from "./questionUsage";
 import { copyGroups, type CopyInput } from "../src/shared/questionCopies.ts";
 
@@ -33,22 +31,10 @@ export async function publicationContent(
 
     const { topic, text, type, options } = question.fields;
     const fields = { id: { stringValue: id }, topic, text, type, options };
-    const checked = gradingQuestion(fields, key.fields.correct);
-    if (!checked)
-      return `${number}-savolning turi, variantlari yoki javob kaliti yaroqsiz. Savollar bankini tekshiring.`;
-    const policy = keyPolicy(
-      checked.type,
-      checked.correct.length,
-      checked.options.size,
-    );
-    if (policy === "one") return `${number}-savol. ${multipleHint}`;
-    if (policy === "all") allCorrect.push(number);
-    const invalid = questionContentError(
-      checked.text,
-      [...checked.options.values()],
-      topic?.stringValue ?? "",
-    );
-    if (invalid) return `${number}-savol. ${invalid}`;
+    const result = checkBankQuestion(fields, key.fields.correct);
+    const { checked } = result;
+    if (!checked) return `${number}-savol. ${result.issue}`;
+    if (result.allCorrect) allCorrect.push(number);
     const print = await questionPrint(fields);
     if (!print) return `${number}-savol matni va variantlarini tekshiring.`;
 

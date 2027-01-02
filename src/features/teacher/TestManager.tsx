@@ -681,7 +681,19 @@ function TestForm({
     groupId && !groups.some((g) => g.id === groupId) ? groupId : "";
 
   return (
-    <form onSubmit={submit} onChange={() => setDirty(true)}>
+    <form
+      onSubmit={submit}
+      onChange={(event) => {
+        // Qidiruv filtrlari qoralamaning tarkibiga kirmaydi.
+        const field = event.target;
+        if (
+          (field instanceof HTMLInputElement ||
+            field instanceof HTMLSelectElement) &&
+          field.name
+        )
+          setDirty(true);
+      }}
+    >
       <fieldset disabled={busy} style={{ minWidth: 0 }}>
         <legend>
           Qoralama uchun faqat test nomi majburiy

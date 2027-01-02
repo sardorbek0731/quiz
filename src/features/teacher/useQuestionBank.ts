@@ -4,6 +4,7 @@ import { api } from "../../shared/api";
 import type { Bank, UsageQuestion } from "./QuestionUsage";
 
 export interface BankQuestion extends UsageQuestion {
+  issue?: string;
   topic: string;
   text: string;
   type: "single" | "multiple";
@@ -109,6 +110,7 @@ export function useQuestionBank(selected: string[] = []) {
         .filter(
           (q) =>
             pins.current.includes(q.id) &&
+            changes.current.get(q.id) !== null &&
             !ids.includes(q.id) &&
             !incoming.has(q.id),
         )
@@ -125,6 +127,8 @@ export function useQuestionBank(selected: string[] = []) {
   }
   const refresh = () => load(filter, "", [], true);
   function removeRow(id: string) {
+    // O‘chirishdan oldingi so‘rov eski qatorni qaytarib qo‘ymasin.
+    cancel();
     changes.current.set(id, null);
     setBank(
       (current) =>
@@ -188,8 +192,9 @@ export function useQuestionBank(selected: string[] = []) {
   }
   function search(filters: Filter, delay = false) {
     cancel();
-    if (delay) timer.current = setTimeout(() => void load(filters), 400);
-    else void load(filters);
+    if (!delay) return void load(filters);
+    setLoading(true);
+    timer.current = setTimeout(() => void load(filters), 400);
   }
   return {
     bank,

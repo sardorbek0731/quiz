@@ -9,7 +9,11 @@ import {
   writeConflict,
 } from "./groups";
 import type { Env } from "./auth";
-import { questionDetails, questionVersion } from "./questions";
+import {
+  checkBankQuestion,
+  questionDetails,
+  questionVersion,
+} from "./questions";
 import { publicationContent } from "./publication";
 import { scheduleRecord } from "./scheduleHistory";
 import { pageKey, signText } from "./pageToken";
@@ -268,8 +272,8 @@ export async function createTest(
       if (
         !own ||
         key?.fields.teacherId?.stringValue !== teacherId ||
-        !key.fields.correct?.arrayValue?.values?.length ||
-        version !== questionVersion(question, key)
+        version !== questionVersion(question, key) ||
+        checkBankQuestion(question.fields, key.fields.correct).issue
       )
         review.push(index + 1);
     }

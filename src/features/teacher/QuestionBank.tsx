@@ -138,7 +138,7 @@ export function QuestionBank() {
     setEditing(question);
     setTopic(question.topic);
     setText(question.text);
-    setType(question.type);
+    setType(question.type === "multiple" ? "multiple" : "single");
     setOptions(question.options.map((o) => o.text));
     setCorrect(
       question.options.flatMap((o, i) =>
@@ -265,7 +265,7 @@ export function QuestionBank() {
               ? "Savol avval saqlangan. Nusxa yaratilmadi."
               : "Savol saqlandi ✅",
         );
-        if (bank) void model.refreshSaved(data.id);
+        if (bank) await model.refreshSaved(data.id);
       } else {
         if (response.status === 409) {
           const data = await response.clone().json();
@@ -421,12 +421,6 @@ export function QuestionBank() {
       >
         Variant qo'shish
       </button>
-      {!bank && (
-        <p>
-          Eski savollardagi yozilish farqlarini ham solishtirish uchun bankni
-          oching.
-        </p>
-      )}
       <button disabled={busy || !!(editing && !dirty)} onClick={() => save()}>
         {busy ? "Kutilmoqda..." : "Savolni saqlash"}
       </button>
@@ -569,6 +563,11 @@ export function QuestionBank() {
               <strong>Oxirgi saqlangan savol · </strong>
             )}
             <strong>{question.topic}:</strong> {question.text}{" "}
+            {question.issue && (
+              <p role="status">
+                {question.issue} Savolni nashrdan oldin tuzating.
+              </p>
+            )}
             {bank && (
               <QuestionUsage
                 refresh={refresh}
