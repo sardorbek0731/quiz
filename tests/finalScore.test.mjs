@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
-import { setup, req, ok } from "./quiz.mjs";
+import { setup, req, ok, newQuestionRequest } from "./quiz.mjs";
 const { createTest, handleTest } = await import("../worker/tests.ts");
 const { createQuestion, listQuestions } = await import(
   "../worker/questions.ts"
@@ -109,7 +109,7 @@ for (const policy of ["best", "latest"]) {
       for (let i = 2; i <= 30; i++) {
         await ok(
           await createQuestion(
-            req("", {
+            newQuestionRequest({
               topic: "Test",
               text: "Q" + i,
               type: "single",

@@ -1,9 +1,16 @@
 import type { ServiceEnv } from "./google";
-import { firestore, firestoreRows, writeConflict } from "./groups";
+import {
+  firestore,
+  firestoreRows,
+  orderedDocuments,
+  writeConflict,
+  type DocumentRow,
+} from "./groups";
 import type { Env } from "./auth";
 import { isId } from "./draft";
 import {
   bankHistory,
+  digest,
   questionPrint,
   questionText,
   usageTests,
@@ -20,6 +27,7 @@ import { testWrites } from "./releaseRounds";
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
 const text = (value: string) => ({ stringValue: value });
+const optionId = (index: number) => "abcdef"[index];
 
 export function optionError(options: string[]) {
   const invalid = "2 tadan 6 tagacha to'ldirilgan variant kerak";
@@ -41,14 +49,33 @@ const conflict = () =>
     409,
   );
 
+// A create always targets the same pair, including after deletion (the
+// question tombstone remains). Keep this mapping stable across releases.
+async function creationId(teacherId: string, requestId: string) {
+  const hex = await digest(["question", teacherId, requestId]);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "8" + hex.slice(13, 16),
+    "a" + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
+}
+
 async function writeTarget(
   request: Request,
   env: Env & ServiceEnv,
   teacherId: string,
 ) {
   const creating = request.method === "POST";
+  const requestId = request.headers.get("X-Question-Request") ?? "";
+  if (
+    creating &&
+    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestId)
+  )
+    return fail("Saqlash so‘rovi aniqlanmadi. Sahifani yangilang.");
   const id = creating
-    ? crypto.randomUUID()
+    ? await creationId(teacherId, requestId)
     : (new URL(request.url).searchParams.get("id") ?? "");
   if (!isId(id)) return fail("Savol topilmadi", 404);
   const root = `projects/${env.VITE_FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -119,6 +146,53 @@ export async function deleteQuestion(
   return Response.json({ ok: true });
 }
 
+async function confirmCreation(
+  env: Env & ServiceEnv,
+  teacherId: string,
+  target: { id: string; questionPath: string; keyPath: string },
+  expected: {
+    topic: string;
+    text: string;
+    type: string;
+    options: string[];
+    correct: string[];
+  },
+) {
+  const documents = [target.questionPath, target.keyPath];
+  const rows = await firestore(env, "batchGet", { documents })
+    .then(firestoreRows<DocumentRow>)
+    .catch(() => []);
+  const pair = orderedDocuments(documents, rows);
+  const question = pair?.[0].found;
+  const key = pair?.[1].found;
+  if (question?.fields?.removedBy?.stringValue === teacherId)
+    return fail("Avval saqlangan savol o‘chirilgan. Qayta yaratilmadi.", 409);
+  if (
+    !question ||
+    !key ||
+    question.fields?.teacherId?.stringValue !== teacherId ||
+    key.fields?.teacherId?.stringValue !== teacherId
+  )
+    return fail("Saqlash tasdiqlanmadi. Shu savolni qayta yuboring.", 503);
+  const actual = questionDetails(question, key);
+  if (
+    actual.topic !== expected.topic ||
+    actual.text !== expected.text ||
+    actual.type !== expected.type ||
+    actual.options.length !== expected.options.length ||
+    actual.options.some(
+      (o, i) => o.id !== optionId(i) || o.text !== expected.options[i],
+    ) ||
+    actual.correct.length !== expected.correct.length ||
+    !expected.correct.every((id) => actual.correct.includes(id))
+  )
+    return fail(
+      "Bu so‘rovdagi savol yoki kalit hozir boshqacha. Bankni tekshiring. Hech narsa o‘zgartirilmadi.",
+      409,
+    );
+  return Response.json({ id: target.id, resumed: true });
+}
+
 export async function createQuestion(
   request: Request,
   env: Env & ServiceEnv,
@@ -159,7 +233,7 @@ export async function createQuestion(
 
   const target = await writeTarget(request, env, teacherId);
   if (target instanceof Response) return target;
-  const optionId = (index: number) => "abcdef"[index];
+  const answers = correct.map(optionId);
 
   const response = await firestore(env, "commit", {
     writes: [
@@ -191,13 +265,22 @@ export async function createQuestion(
           fields: {
             teacherId: text(teacherId),
             correct: {
-              arrayValue: { values: correct.map((i) => text(optionId(i))) },
+              arrayValue: { values: answers.map(text) },
             },
           },
         },
       },
     ],
-  });
+  }).catch(() => null);
+  if (!response?.ok && request.method === "POST")
+    return confirmCreation(env, teacherId, target, {
+      topic,
+      text: question,
+      type,
+      options,
+      correct: answers,
+    });
+  if (!response) return fail("Tahrir tasdiqlanmadi. Bankni tekshiring.", 503);
   if (!response.ok) return writeError(response, "Savol saqlanmadi");
 
   return Response.json({ id: target.id }, { status: 201 });

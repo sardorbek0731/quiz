@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
-import { setup, ok, req, iso, newDraftRequest } from "./quiz.mjs";
+import {
+  setup,
+  ok,
+  req,
+  iso,
+  newDraftRequest,
+  newQuestionRequest,
+} from "./quiz.mjs";
 const { createTest, handleTest } = await import("../worker/tests.ts");
 const { createQuestion, listQuestions } = await import(
   "../worker/questions.ts"
@@ -56,11 +63,8 @@ async function fixture(t, kind = "control", mode = "full") {
     key = qid,
     correct = [1],
   ) => {
-    const request = req(
-      key,
-      { text, topic: "More", options, type: "single", correct },
-      key ? "PUT" : "POST",
-    );
+    const body = { text, topic: "More", options, type: "single", correct };
+    const request = key ? req(key, body, "PUT") : newQuestionRequest(body);
     if (key) {
       const current = (await bank()).find((q) => q.id === key);
       request.headers.set("X-Question-Revision", current.revision);
@@ -345,7 +349,13 @@ test("question comparison preserves meaningful joiners, mathematical notation an
   await setup(t, "instant");
   const save = (text, options) =>
     createQuestion(
-      req("", { topic: "T", text, options, type: "single", correct: [0] }),
+      newQuestionRequest({
+        topic: "T",
+        text,
+        options,
+        type: "single",
+        correct: [0],
+      }),
       env,
       teacher,
     );
@@ -389,7 +399,13 @@ test("superscripts remain significant even with colliding legacy fingerprints", 
   await ok(await f.open(first));
   const save = (text, options) =>
     createQuestion(
-      req("", { topic: "T", text, options, type: "single", correct: [0] }),
+      newQuestionRequest({
+        topic: "T",
+        text,
+        options,
+        type: "single",
+        correct: [0],
+      }),
       env,
       teacher,
     );
@@ -465,7 +481,7 @@ for (const field of ["text", "option"]) {
       assert.deepEqual(f.db.get("testContent/" + f.id).fields, original);
       assert.equal((await ok(await f.start(f.id, "a", "&result=1"))).score, 1);
       const invalid = await createQuestion(
-        req("", {
+        newQuestionRequest({
           text: field === "text" ? "\u200b" : "Test",
           topic: "T",
           type: "single",

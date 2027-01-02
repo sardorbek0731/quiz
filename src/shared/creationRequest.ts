@@ -15,9 +15,11 @@ export function creationRequest(identity: string, exact = false) {
   return {
     requestId,
     finish() {
+      if (pending.get(slot) !== requestId) return;
       pending.delete(slot);
       try {
-        sessionStorage.removeItem(slot);
+        if (sessionStorage.getItem(slot) === requestId)
+          sessionStorage.removeItem(slot);
       } catch {
         // Storage can be disabled in private windows.
       }

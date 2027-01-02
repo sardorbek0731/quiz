@@ -28,6 +28,11 @@ export const req = (id, body, method = "POST", query = "", attemptId) =>
     },
     body: JSON.stringify(body),
   });
+export function newQuestionRequest(body, requestId = crypto.randomUUID()) {
+  const request = req("", body);
+  request.headers.set("X-Question-Request", requestId);
+  return request;
+}
 export function newDraftRequest(body, requestId = crypto.randomUUID()) {
   const request = req("", body);
   request.headers.set("X-Draft-Request", requestId);
@@ -98,7 +103,7 @@ export async function setup(t, results, scorePolicy, analysisMode) {
   }
   await ok(
     await createQuestion(
-      req("", {
+      newQuestionRequest({
         topic: "T",
         text: "Q",
         type: "single",

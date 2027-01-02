@@ -1,5 +1,8 @@
 import { useState } from "react";
 import { api } from "../../shared/api";
+import { creationRequest } from "../../shared/creationRequest";
+import { auth } from "../../shared/firebase";
+import { useAuth } from "../auth/authContext";
 import { QuestionUsage, HistoryWarning } from "./QuestionUsage";
 import {
   useQuestionBank,
@@ -7,6 +10,10 @@ import {
 } from "./useQuestionBank";
 
 export function QuestionBank() {
+  const { user } = useAuth();
+  const [conflict, setConflict] = useState<ReturnType<
+    typeof creationRequest
+  > | null>(null);
   const { bank, loading, error, refresh } = useQuestionBank();
   const questions = bank?.questions;
   const [editing, setEditing] = useState<Question | null>(null);
@@ -57,6 +64,7 @@ export function QuestionBank() {
   }
 
   function resetForm() {
+    setConflict(null);
     setEditing(null);
     setText("");
     setOptions(["", ""]);
@@ -64,6 +72,7 @@ export function QuestionBank() {
   }
 
   function startEdit(question: Question) {
+    setConflict(null);
     setEditing(question);
     setTopic(question.topic);
     setText(question.text);
@@ -103,7 +112,15 @@ export function QuestionBank() {
 
   async function save() {
     if (!correct.length) return setMessage("To'g'ri javobni belgilang");
+    if (!user || auth.currentUser !== user)
+      return setMessage("Tizimga qayta kiring.");
+    // Keep one outstanding save per teacher in this tab, even when the
+    // form is retyped after a reload. Never store questions or keys.
+    const creation = editing
+      ? null
+      : creationRequest("question:" + user.uid, true);
     setWriting(true);
+    setConflict(null);
     setMessage("");
     try {
       const response = await api(
@@ -112,22 +129,41 @@ export function QuestionBank() {
           : "/api/teacher/questions",
         {
           method: editing ? "PUT" : "POST",
+          signal: AbortSignal.timeout(15000),
           headers: {
             "Content-Type": "application/json",
+            ...(creation && { "X-Question-Request": creation.requestId }),
             ...(editing && { "X-Question-Revision": editing.revision }),
           },
           body: JSON.stringify({ topic, text, type, options, correct }),
         },
       );
       if (response.ok) {
+        const data = await response.json();
+        if (
+          typeof data?.id !== "string" ||
+          !data.id ||
+          (editing && data.id !== editing.id)
+        )
+          throw Error();
+        creation?.finish();
         resetForm();
-        setMessage("Savol saqlandi ✅");
+        setMessage(
+          creation && data.resumed
+            ? "Savol avval saqlangan. Nusxa yaratilmadi."
+            : "Savol saqlandi ✅",
+        );
         if (bank) void refresh();
       } else {
+        if (creation && response.status === 409) setConflict(creation);
         await showError(response);
       }
     } catch {
-      setMessage("Server bilan bog'lanib bo'lmadi");
+      setMessage(
+        creation
+          ? "Saqlash tasdiqlanmadi. Shu oynada savolni o‘zgartirmay qayta yuboring."
+          : "Tahrir tasdiqlanmadi. Bankni tekshiring.",
+      );
     }
     setWriting(false);
   }
@@ -225,7 +261,19 @@ export function QuestionBank() {
           Bekor qilish
         </button>
       )}
-      {message && <p>{message}</p>}
+      {message && <p role="status">{message}</p>}
+      {conflict && (
+        <button
+          disabled={busy}
+          onClick={() => {
+            conflict.finish();
+            setConflict(null);
+            setMessage("Endi «Savolni saqlash» alohida savol yaratadi.");
+          }}
+        >
+          Alohida savol yaratishga o‘tish
+        </button>
+      )}
 
       <h2>Savollar banki{questions && ` (${questions.length})`}</h2>
       <button type="button" disabled={busy} onClick={refresh}>

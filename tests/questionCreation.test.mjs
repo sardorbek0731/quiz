@@ -1,0 +1,205 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { env, mockFirestore } from "./firestore.mjs";
+import { req, ok } from "./quiz.mjs";
+const { createQuestion, deleteQuestion, listQuestions } = await import(
+  "../worker/questions.ts"
+);
+
+const body = {
+  topic: "T",
+  text: "Q",
+  type: "multiple",
+  options: ["A", "B", "C"],
+  correct: [2, 0],
+};
+const bank = async (owner = "owner") => ok(await listQuestions(env, owner));
+function save(key, fields = {}, owner = "owner") {
+  const request = req("", { ...body, ...fields });
+  if (key !== undefined) request.headers.set("X-Question-Request", key);
+  return createQuestion(request, env, owner);
+}
+
+test("a lost reply and overlapping retries leave one unchanged question and key", async (t) => {
+  const db = mockFirestore(t);
+  // A retry issued after a deployment must still resolve the original path.
+  const key = "5bb45a0d-0680-42af-b834-113ce35937f0";
+  await save(key);
+  const before = await bank();
+  assert.equal(before[0].id, "3916dfb6-f390-8fcb-abc0-6451999f8212");
+  const results = await Promise.all([
+    save(key),
+    save(key, { text: " Q ", correct: [0, 2] }),
+  ]);
+  assert.deepEqual(await bank(), before);
+  assert.equal(before.length, 1);
+  for (const response of results) {
+    assert.equal(response.status, 200);
+    assert.equal((await ok(response)).id, before[0].id);
+  }
+  assert.ok(db.get("answerKeys/" + before[0].id));
+});
+
+test("concurrent first saves agree on one ID, fresh requests and other owners remain independent", async (t) => {
+  mockFirestore(t);
+  const key = crypto.randomUUID();
+  const results = await Promise.all(Array.from({ length: 6 }, () => save(key)));
+  assert.deepEqual(
+    results.map((r) => r.status).sort(),
+    [200, 200, 200, 200, 200, 201],
+  );
+  const ids = await Promise.all(results.map(async (r) => (await ok(r)).id));
+  assert.equal(new Set(ids).size, 1);
+  assert.notEqual((await ok(await save(key, {}, "other"))).id, ids[0]);
+  assert.notEqual((await ok(await save(crypto.randomUUID()))).id, ids[0]);
+  assert.equal((await bank()).length, 2);
+  assert.equal((await bank("other")).length, 1);
+});
+
+test("a missing or malformed request ID never creates a question", async (t) => {
+  mockFirestore(t);
+  for (const key of [undefined, "", "abc", "-".repeat(36)])
+    assert.equal((await save(key)).status, 400);
+  assert.deepEqual(await bank(), []);
+});
+
+test("different payloads racing on one request ID cannot mix a question and key", async (t) => {
+  mockFirestore(t);
+  const key = crypto.randomUUID();
+  const responses = await Promise.all([
+    save(key, { text: "First", correct: [0] }),
+    save(key, { text: "Second", correct: [1] }),
+  ]);
+  assert.deepEqual(responses.map((r) => r.status).sort(), [201, 409]);
+  const questions = await bank();
+  assert.equal(questions.length, 1);
+  const first = responses[0].status === 201;
+  assert.equal(questions[0].text, first ? "First" : "Second");
+  assert.deepEqual(questions[0].correct, first ? ["a"] : ["b"]);
+});
+
+test("a changed payload, later edit or deletion cannot be undone by an old create", async (t) => {
+  mockFirestore(t);
+  const key = crypto.randomUUID();
+  const { id } = await ok(await save(key));
+  const original = await bank();
+  for (const change of [
+    { topic: "New" },
+    { text: "Q2" },
+    { options: ["B", "A", "C"] },
+    { correct: [1] },
+    { type: "single", correct: [0] },
+  ])
+    assert.equal((await save(key, change)).status, 409);
+  assert.deepEqual(await bank(), original);
+  const edit = req(id, { ...body, correct: [1] }, "PUT");
+  edit.headers.set("X-Question-Revision", original[0].revision);
+  await ok(await createQuestion(edit, env, "owner"));
+  const edited = await bank();
+  assert.equal((await save(key)).status, 409);
+  assert.deepEqual(await bank(), edited);
+  const remove = req(id, undefined, "DELETE");
+  remove.headers.set("X-Question-Revision", edited[0].revision);
+  await ok(await deleteQuestion(remove, env, "owner"));
+  assert.equal((await save(key)).status, 409);
+  assert.deepEqual(await bank(), []);
+});
+
+test("a lost Firestore commit reply is verified, incomplete reads stay unconfirmed", async (t) => {
+  mockFirestore(t);
+  const key = crypto.randomUUID();
+  const send = globalThis.fetch;
+  let incomplete = false;
+  const mock = t.mock.method(globalThis, "fetch", async (url, init) => {
+    const response = await send(url, init);
+    if (url.endsWith(":commit")) throw Error("reply lost");
+    if (incomplete && url.endsWith(":batchGet"))
+      return Response.json((await response.json()).slice(0, 1));
+    return response;
+  });
+  const { id } = await ok(await save(key));
+  incomplete = true;
+  assert.equal((await save(key)).status, 503);
+  mock.mock.restore();
+  assert.equal((await ok(await save(key))).id, id);
+  assert.equal((await bank()).length, 1);
+});
+
+test("failure before commit can safely be retried", async (t) => {
+  mockFirestore(t);
+  const key = crypto.randomUUID();
+  const send = globalThis.fetch;
+  const mock = t.mock.method(globalThis, "fetch", (url, init) =>
+    url.endsWith(":commit")
+      ? Response.json({}, { status: 503 })
+      : send(url, init),
+  );
+  assert.equal((await save(key)).status, 503);
+  mock.mock.restore();
+  assert.deepEqual(await bank(), []);
+  assert.equal((await save(key)).status, 201);
+});
+
+test("reload reuses only the teacher's pending ID and a late reply cannot clear a new save", async (t) => {
+  mockFirestore(t);
+  const old = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const storage = new Map();
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key) => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
+    },
+  });
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, "sessionStorage", old);
+    else delete globalThis.sessionStorage;
+  });
+  const tab = await import("../src/shared/creationRequest.ts");
+  const first = tab.creationRequest("question:Owner", true);
+  await save(first.requestId);
+  assert.deepEqual([...storage.values()], [first.requestId]);
+  const reload = await import("../src/shared/creationRequest.ts?question");
+  const retry = reload.creationRequest("question:Owner", true);
+  assert.notEqual(
+    reload.creationRequest("question:owner", true).requestId,
+    first.requestId,
+  );
+  assert.equal(retry.requestId, first.requestId);
+  assert.equal((await save(retry.requestId)).status, 200);
+  retry.finish();
+  const next = reload.creationRequest("question:Owner", true);
+  first.finish();
+  retry.finish();
+  assert.notEqual(next.requestId, retry.requestId);
+  assert.equal(storage.get("quiz:create:question:Owner"), next.requestId);
+  assert.equal(
+    reload.creationRequest("question:Owner", true).requestId,
+    next.requestId,
+  );
+  assert.equal((await save(next.requestId)).status, 201);
+  assert.equal((await bank()).length, 2);
+});
+
+test("a partial pair or mismatched owner cannot confirm a save or rewrite a document", async (t) => {
+  const db = mockFirestore(t);
+  const key = crypto.randomUUID();
+  const { id } = await ok(await save(key));
+  const path = "answerKeys/" + id;
+  const original = db.get(path).fields;
+  db.put(path, { ...original, teacherId: { stringValue: "other" } });
+  assert.equal((await save(key)).status, 503);
+  assert.equal(db.get(path).fields.teacherId.stringValue, "other");
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const response = await send(url, init);
+    if (!url.endsWith(":batchGet")) return response;
+    return Response.json(
+      (await response.json()).map((row) =>
+        row.found?.name.endsWith(path) ? { missing: row.found.name } : row,
+      ),
+    );
+  });
+  assert.equal((await save(key)).status, 503);
+});

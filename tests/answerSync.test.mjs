@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
-import { setup, ok, req } from "./quiz.mjs";
+import { setup, ok, req, newQuestionRequest } from "./quiz.mjs";
 import { pendingAnswers } from "../src/features/student/pendingAnswers.ts";
 const { saveAnswer, finishAttempt, startAttempt } = await import(
   "../worker/attempts.ts"
@@ -490,7 +490,7 @@ async function twoQuestions(t, start = "10:05") {
   const f = await setup(t, "instant");
   await ok(
     await createQuestion(
-      req("", {
+      newQuestionRequest({
         topic: "T",
         text: "Q2",
         type: "multiple",

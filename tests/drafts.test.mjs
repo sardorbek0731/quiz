@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { env, mockFirestore } from "./firestore.mjs";
 import {
   newDraftRequest,
+  newQuestionRequest,
   publishReviewed,
   reviewedRequest,
   transferAttempt,
@@ -71,7 +72,7 @@ async function setup(t) {
       correct: [1],
     };
     const { id } = await ok(
-      await createQuestion(request("POST", "", question), env, teacher),
+      await createQuestion(newQuestionRequest(question), env, teacher),
     );
     questionIds.push(id);
   }
@@ -228,7 +229,7 @@ test("duplicate options are rejected before creating a question or replacing its
   );
   await ok(
     await createQuestion(
-      request("POST", "", {
+      newQuestionRequest({
         topic: "T",
         text: "Symbols",
         type: "multiple",
@@ -1095,7 +1096,7 @@ test("malformed question values cannot become a different grading key", async (t
     { topic: ["T"] },
   ]) {
     const result = await createQuestion(
-      request("POST", "", { ...question, ...bad }),
+      newQuestionRequest({ ...question, ...bad }),
       env,
       teacher,
     );

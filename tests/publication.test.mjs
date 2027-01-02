@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./firestore.mjs";
-import { newDraftRequest, setup, req, ok, iso } from "./quiz.mjs";
+import {
+  newDraftRequest,
+  newQuestionRequest,
+  setup,
+  req,
+  ok,
+  iso,
+} from "./quiz.mjs";
 
 const { createTest, handleTest } = await import("../worker/tests.ts");
 const { listQuestions, createQuestion } = await import(
@@ -36,7 +43,7 @@ async function fixture(t) {
     (
       await ok(
         await createQuestion(
-          req("", { topic: "Other", text, options, correct, type }),
+          newQuestionRequest({ topic: "Other", text, options, correct, type }),
           env,
           teacher,
         ),
